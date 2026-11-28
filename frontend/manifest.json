@@ -76,5 +76,13 @@
 			},
 			"splashScreens": {}
 		}
+	},
+	/* 鸿蒙应用包名（等价 harmony-configs/AppScope/app.json5 的 bundleName，此节点优先级更高）；
+	 * 不配置时 HBuilderX 取默认 io.dcloud.uniappx，会导致与其它 uni-app x 应用同包名互相覆盖，
+	 * 且签名描述文件（.p7b）按包名签发、必须与此处一致。 */
+	"app-harmony": {
+		"distribute": {
+			"bundleName": "com.wuzuniao.bai"
+		}
 	}
 }

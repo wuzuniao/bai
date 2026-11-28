@@ -50,12 +50,16 @@ const PAYLOAD_FILE = 'wz_biometric_vault_payload.txt'
 const DEBUG_FILE = 'wz_biometric_vault_debug.txt'
 /** GCM nonce 长度（12 字节标准值） */
 const GCM_NONCE_LEN = 12
-/** userAuth 认证结果码：用户取消（系统认证框点取消/负按钮） */
-const AUTH_RESULT_CODE_CANCEL = 12800003
-/** HUKS 错误码：密钥已失效（新录生物特征/清除锁屏密码，官方 errorcode-huks 列明场景） */
-const HUKS_ERR_KEY_INVALID = 12000012
-/** HUKS 错误码：密钥已被删除（有密文无密钥 → 密文作废） */
-const HUKS_ERR_KEY_DELETED = 12000006
+/**
+ * HUKS 错误码（取 SDK HuksExceptionErrCode 的官方语义，勿按编号猜）：
+ *   12000007 HUKS_ERR_CODE_KEY_AUTH_PERMANENTLY_INVALIDATED 密钥已过期（新录生物特征/
+ *            清除锁屏密码后密钥永久失效，即细粒度访问控制的失效场景）
+ *   12000011 HUKS_ERR_CODE_ITEM_NOT_EXIST 目标对象不存在（有密文无密钥 → 密文作废）
+ *   12000012 HUKS_ERR_CODE_EXTERNAL_ERROR 外部错误；部分版本新录指纹在此码上报设备环境异常
+ */
+const HUKS_ERR_KEY_EXPIRED = 12000007
+const HUKS_ERR_KEY_NOT_EXIST = 12000011
+const HUKS_ERR_EXTERNAL = 12000012
 
 // 错误 message 前缀三件套（与 utils/biometric.uts 的 ERR_MSG_* 双份同步，字符串本体不得改动）。
 // 仅供插件内部构造错误使用，禁止 export：vdom 模式插件 proxy 生成器对导出的字符串常量
@@ -82,8 +86,16 @@ function payloadPath(): string | null {
  */
 function debugLog(msg: string): void {
 	try {
-		const dir = UTSHarmony.getUIAbilityContext().filesDir
-		fs.appendSync(dir + '/' + DEBUG_FILE, Date.now().toString() + ' ' + msg + '\n')
+		const path = UTSHarmony.getUIAbilityContext().filesDir + '/' + DEBUG_FILE
+		// 鸿蒙 fileIo 无 appendSync（仅按 fd 的 writeSync），追加写须 READ_WRITE|APPEND|CREATE
+		// 打开——OpenMode 为 POSIX 位标志，缺 READ_WRITE/WRITE_ONLY 时访问位是 O_RDONLY，
+		// 取到的 fd 不可写（writeSync 报 EACCES）。
+		const fd = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.APPEND | fs.OpenMode.CREATE).fd
+		try {
+			fs.writeSync(fd, Date.now().toString() + ' ' + msg + '\n')
+		} finally {
+			fs.closeSync(fd)
+		}
 	} catch (e) {
 		// 诊断写盘失败不影响主流程
 	}
@@ -104,7 +116,7 @@ function errCode(e: any | null): number {
 /** 是否密钥级失效（有密文但密钥已不可用：新录生物特征/清锁屏密码/密钥被删） */
 function isKeyInvalidated(e: any | null): boolean {
 	const code = errCode(e)
-	return code == HUKS_ERR_KEY_INVALID || code == HUKS_ERR_KEY_DELETED
+	return code == HUKS_ERR_KEY_EXPIRED || code == HUKS_ERR_KEY_NOT_EXIST || code == HUKS_ERR_EXTERNAL
 }
 
 /**
@@ -257,21 +269,24 @@ function userAuthFinger(challenge: Uint8Array, title: string): Promise<Uint8Arra
 			return
 		}
 		let finished = false
-		auth.on('result', {
-			onResult: (result: userAuth.AuthResult) => {
+		// 结果回调必须是实现 IAuthCallback 接口的对象：内联对象字面量会被 UTS 生成为
+		// UTSJSONObject，ArkTS 拒绝其赋给接口形参，故先以接口类型声明局部变量再传入。
+		const callback: userAuth.IAuthCallback = {
+			onResult: (result: userAuth.UserAuthResult): void => {
 				if (finished) {
 					return
 				}
 				finished = true
-				if (result.code == 0 && result.token != null) {
+				if (result.result == userAuth.UserAuthResultCode.SUCCESS && result.token != null) {
 					resolve(result.token as Uint8Array)
-				} else if (result.code == AUTH_RESULT_CODE_CANCEL) {
-					reject(new Error(ERR_CANCEL + ' [' + result.code.toString() + ']'))
+				} else if (result.result == userAuth.UserAuthResultCode.CANCELED) {
+					reject(new Error(ERR_CANCEL + ' [' + result.result.toString() + ']'))
 				} else {
-					reject(new Error('wz_biometric_vault:auth fail [' + result.code.toString() + ']'))
+					reject(new Error('wz_biometric_vault:auth fail [' + result.result.toString() + ']'))
 				}
 			}
-		})
+		}
+		auth.on('result', callback)
 		try {
 			auth.start()
 		} catch (e) {
@@ -297,7 +312,8 @@ async function abortQuiet(handle: number): Promise<void> {
 
 /** 单次加密尝试：随机 nonce → init(空) → finish(明文) → base64(nonce++密文+tag) 落盘 */
 async function doEncryptOnce(plainToken: string): Promise<void> {
-	const nonce = cryptoFramework.createRand().generateRandSync(GCM_NONCE_LEN)
+	// 随机数接口为 createRandom()/generateRandomSync()，返回 DataBlob（data 为字节数组）
+	const nonce = cryptoFramework.createRandom().generateRandomSync(GCM_NONCE_LEN).data
 	const session = await huks.initSession(KEY_ALIAS, gcmOptions(nonce, huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT, new Uint8Array([])))
 	const result = await huks.finishSession(session.handle, gcmOptions(nonce, huks.HuksKeyPurpose.HUKS_KEY_PURPOSE_ENCRYPT, strToBytes(plainToken)))
 	const out = result.outData
@@ -331,7 +347,8 @@ async function doEncrypt(plainToken: string): Promise<void> {
 			await huks.generateKeyItem(KEY_ALIAS, genOptions())
 			return await doEncryptOnce(plainToken)
 		}
-		throw e
+		// ArkTS 不允许 throw 任意类型（catch 形参为 unknown 语义），收窄为 Error
+		throw e as Error
 	}
 }
 
