@@ -1,5 +1,6 @@
 <template>
 	<view class="page">
+	<view class="design-canvas" :style="canvasStyle">
 		<!-- 顶部返回 + 页面标题（与用户子包次级页面统一：BackButton + PageHeader） -->
 		<BackButton />
 
@@ -116,12 +117,14 @@
 			<text class="reward-toast-text">{{ toastMsg }}</text>
 		</view>
 	</view>
+	</view>
 </template>
 
 <script setup lang="uts">
 	import BackButton from '@/components/common/BackButton.uvue'
 	import PageHeader from '@/components/common/PageHeader.uvue'
 	import { getTodayMinutes, getTotalMinutes } from '@/utils/books.uts'
+	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	import { hasAccessToken } from '@/utils/request.uts'
 	import { fetchActivitySummary, postCheckin, postCheckinMakeup, claimReadingReward } from '@/api/activity.uts'
@@ -202,6 +205,13 @@
 		}
 		return tf('reward.makeupLeftN', [makeupLeft.value.toString()])
 	})
+
+	/** 多屏设计画布：窗口宽超设计宽时整页等比缩放 */
+	const canvasStyle = computed(() : string => canvasStyleOf())
+	initWindowMetrics()
+
+	/** 横竖屏/折叠切换后重新标定画布（全端可用的页面尺寸变化回调） */
+	onResize(() : void => { syncWindowMetrics() })
 
 	// 顶部留白：非 Web 端返回按钮已实高占位（状态栏 + 40px），画布只留按钮下 12px
 	const mainTop = ref(12)
@@ -815,12 +825,6 @@
 	   App 原生端 gap 不生效（实测卡片间距为 0），卡片间距改由各卡的 margin-top 承担（同值 46rpx） */
 	.main {
 		width: 100%;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 		box-sizing: border-box;
@@ -1372,7 +1376,13 @@
 
 	/* 轻提示（同阅读页样式） */
 	.reward-toast {
+		/* App 落在设计画布内参与整页缩放 */
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		left: 0;
 		right: 0;
 		top: 185rpx;

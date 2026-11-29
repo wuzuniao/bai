@@ -144,19 +144,24 @@
 		}
 	},
 	"globalStyle": {
-		/* 宽屏 rpx 冻结基准（折叠屏/PC 适配）：窗口宽超上限后 rpx 按基准宽计算，防止等比放大失控。
-		 * H5 端与 index.html 模板的 body 限宽 480px 对齐（超出后内容居中于 480px 列）；
-		 * App 端与页面内容限宽 750px 对齐；小程序端 rpx 由运行时原生换算不读取本配置，
-		 * 透传进 app.json 会触发微信 invalid window 告警，故不编译进小程序端。 */
+		/* 屏幕方向：默认 portrait 会让多屏（折叠屏展开/平板/多窗口）下的应用锁死单一方向，
+		 * 系统旋转与折叠切换都不跟随；auto = 设备自适应，跟随系统/宿主旋转。
+		 * 全端开启：各端均有 onResize 回调（uni-app x 声明 Android 3.9 / iOS 4.11 / 鸿蒙 4.61 /
+		 * 微信 4.41 / Web 4.0），旋转后由各页 onResize 重标定画布并重排 */
+		"pageOrientation": "auto",
+		/* 宽屏 rpx 基准：这里**禁止**再钳制（rpxCalcMaxDeviceWidth 取极大值即关闭冻结）。
+		 * 宽屏（折叠屏展开 / 鸿蒙多窗口 / 平板 / PC 浏览器）的「不放大」统一由 utils/layout.uts 的
+		 * 设计画布整页 scale 实现——页面仍按窗口宽用原生 rpx 渲染，再把整页缩回 480px 设计列；
+		 * 若此处同时冻结 rpx，会与画布缩放叠加成二次缩小（字号过小）。
+		 * 小程序端 rpx 由运行时原生换算不读取本配置，透传进 app.json 会触发微信 invalid window 告警，
+		 * 故不编译进小程序端。 */
 		// #ifdef WEB
-		"rpxCalcMaxDeviceWidth": 480,
-		"rpxCalcBaseDeviceWidth": 480,
-		"rpxCalcIncludeWidth": 0,
+		"rpxCalcMaxDeviceWidth": 100000,
+		"rpxCalcBaseDeviceWidth": 100000,
 		// #endif
 		// #ifdef APP
-		"rpxCalcMaxDeviceWidth": 750,
-		"rpxCalcBaseDeviceWidth": 750,
-		"rpxCalcIncludeWidth": 0,
+		"rpxCalcMaxDeviceWidth": 100000,
+		"rpxCalcBaseDeviceWidth": 100000,
 		// #endif
 		"navigationBarTextStyle": "black",
 		"navigationBarTitleText": "无足鸟古诗词学习助手",

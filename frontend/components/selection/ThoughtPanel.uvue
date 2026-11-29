@@ -4,7 +4,7 @@
 		<view v-if="cardOpen" class="thought-view-mask" @click="closeCard">
 			<view
 				class="thought-view-panel"
-				:style="'left:' + cardLeft + 'px;top:' + cardTop + 'px;width:' + cardW + 'px;background-color:' + panelBg"
+				:style="panelStyle"
 				@click="closeCard"
 			>
 				<scroll-view direction="vertical" class="thought-view-scroll" :style="'max-height:' + cardMaxH + 'px'">
@@ -15,7 +15,7 @@
 
 		<!-- 想法编辑器（多行输入框浮层：上方双引号引用高亮文本，确认后保存想法到本地存储并同步划线；点击拦截已移除避免微信端 textarea 聚焦失效） -->
 		<view v-if="editorOpen" class="thought-mask">
-			<view class="thought-dialog">
+			<view class="thought-dialog" :style="dialogStyle">
 				<text class="thought-title">{{ t('sel.thoughtTitle') }}</text>
 				<view class="thought-quote">
 					<!-- 对齐式（短行诗句，首页）：开引号固定盒悬挂行首，各行文字左缘对齐 -->
@@ -67,7 +67,7 @@
 	import type { SpanSeg, Thought } from '@/utils/readerTypesDefs.ts'
 	import { applySpanUnderlineToStorage, saveThought } from '@/utils/readerTypes.uts'
 	import { t } from '@/utils/i18n.uts'
-	import { rpxToPx } from '@/utils/layout.uts'
+	import { rpxToPx, canvasScale, canvasLeftPx } from '@/utils/layout.uts'
 	// 词典注册（划词子系统文案 + 公共段）
 	import '@/utils/locales/selectioncomp.uts'
 	import '@/utils/locales/common.uts'
@@ -104,6 +104,8 @@
 		quoteAlign: boolean
 		/** 查看卡片最大宽度（px；0=页面满宽。宿主正文限宽时传入正文宽——首页诗行正文，卡片不超上限并随页面水平居中与正文对齐） */
 		cardMaxW: number
+		/** 宿主页面是否套了多屏设计画布（true=浮层落在画布缩放坐标系内，面板按缩放比自缩放） */
+		hostScaled: boolean
 	}>()
 	const emit = defineEmits(['sync', 'dismiss', 'toast', 'thoughtViewClosed'])
 
@@ -121,6 +123,29 @@
 	/** 打开时锚定的划线段视口上下界（实测校正后重定位用） */
 	let cardSelBottom = 0
 	let cardSelTop = 0
+
+	/** 查看卡片内联样式：浮层在视口层（fixed）不受页面设计画布 transform 影响，画布内需按缩放比
+	 *  折算位置/宽度并自缩放（rpx 随窗口宽放大，缩放比 列宽 / 窗口宽 还原设计尺寸） */
+	const panelStyle = computed(() : string => {
+		const k = props.hostScaled ? canvasScale() : 1
+		const left = props.hostScaled ? canvasLeftPx() + cardLeft.value * k : cardLeft.value
+		let s = 'left:' + left + 'px;top:' + (cardTop.value * k) + 'px;width:' + (cardW.value * k) + 'px;background-color:' + props.panelBg
+		if (k != 1) {
+			s = s + ';transform:scale(' + k + ');transform-origin:0 0'
+		}
+		return s
+	})
+
+	/** 编辑器弹窗（遮罩 flex 居中）自缩放样式：缩放原点居中，保持屏幕居中 */
+	const dialogStyle = computed(() : string => {
+		const k = props.hostScaled ? canvasScale() : 1
+		if (k == 1) {
+			return ''
+		}
+		return 'transform:scale(' + k + ');transform-origin:50% 50%'
+	})
+
+
 
 	/** 按划线段视口几何定位：下方放得下置下方；否则取上下空间宽裕侧并钳制不出屏 */
 	function positionCard(selBottom : number, selTop : number) : void {
@@ -262,8 +287,14 @@
 </script>
 
 <style lang="scss">
-	/* 组件根：零尺寸占位（fixed 子浮层相对页面视口定位） */
+	/* 组件根：零尺寸占位（fixed 子浮层相对页面视口定位）。
+	   App 端钉在页面/设计画布左上角作定位层（画布整页 scale 时 fixed 子层会脱离 transform 与正文错位） */
 	.thought-root {
+		/* #ifdef APP */
+		position: absolute;
+		left: 0;
+		top: 0;
+		/* #endif */
 		width: 0;
 		height: 0;
 	}
@@ -278,6 +309,7 @@
 		z-index: 92;
 	}
 
+	/* 面板 fixed 定位在视口层 */
 	.thought-view-panel {
 		position: fixed;
 		border-radius: $bai-rounded-lg;

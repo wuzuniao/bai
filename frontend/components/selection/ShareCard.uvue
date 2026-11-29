@@ -4,7 +4,7 @@
 		<view v-if="shareOpen" class="share-mask" @click="closeShare">
 			<!-- 阻止冒泡：卡片/按钮上的点击不得穿透到遮罩触发 closeShare —— 否则点「微信分享」时
 			     会先清空待用封面（coverUrl/上行路径归空），onShareAppMessage 取不到图而回落默认封面 -->
-			<view class="share-pop" @click.stop>
+			<view class="share-pop" :style="popStyle" @click.stop>
 				<view class="share-card">
 					<text class="share-card-app">{{ t('sel.appName') }}</text>
 					<scroll-view direction="vertical" class="share-card-scroll" :style="'max-height:' + shareCardMaxH + 'px'">
@@ -58,6 +58,7 @@
 	import { t } from '@/utils/i18n.uts'
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
+	import { canvasScale } from '@/utils/layout.uts'
 	// 词典注册（划词子系统文案）
 	import '@/utils/locales/selectioncomp.uts'
 	import '@/utils/locales/common.uts'
@@ -87,8 +88,20 @@
 		logoSrc: string
 		/** 页面高度（px，预览滚动区最大高度换算） */
 		pageH: number
+		/** 宿主页面是否套了多屏设计画布（true=预览卡片按缩放比自缩放） */
+		hostScaled: boolean
 	}>()
 	const emit = defineEmits(['toast', 'shareImage'])
+
+	/** 预览卡片自缩放样式：浮层在视口层（fixed）不受页面设计画布 transform 影响，画布内按缩放比
+	 *  自缩放（居中布局，缩放原点居中即保持屏幕居中） */
+	const popStyle = computed(() : string => {
+		const k = props.hostScaled ? canvasScale() : 1
+		if (k == 1) {
+			return ''
+		}
+		return 'transform:scale(' + k + ');transform-origin:50% 50%'
+	})
 
 	/** 分享预览展开态 */
 	const shareOpen = ref(false)
@@ -935,8 +948,14 @@
 </script>
 
 <style lang="scss">
-	/* 组件根：零尺寸占位（fixed 子浮层相对页面视口定位） */
+	/* 组件根：零尺寸占位（fixed 子浮层相对页面视口定位）。
+	   App 端钉在页面/设计画布左上角作定位层（画布整页 scale 时 fixed 子层会脱离 transform 与正文错位） */
 	.share-root {
+		/* #ifdef APP */
+		position: absolute;
+		left: 0;
+		top: 0;
+		/* #endif */
 		width: 0;
 		height: 0;
 	}

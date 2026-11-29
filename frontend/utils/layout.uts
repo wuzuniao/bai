@@ -2,34 +2,124 @@
  * 页面布局尺寸计算（跨页面复用的顶部避让逻辑）
  */
 
+import { ref } from 'vue'
+
 /** 主内容限宽（px，宽屏适配）：内容列居中的上限宽度（pdfreader 正文区、书架浮层对齐等 JS 几何使用；
  *  阅读页 reader 不限宽不使用本常量）。
- *  Web 端 480 与 rpx 冻结基准（pages.json globalStyle WEB 分支）同值，卡片尺寸与原 body 480px 限宽时期一致；
- *  App 端 750 与页面 CSS 限宽同值；微信端原生 rpx 随窗口换算。
+ *  全端统一 480：Web 端即浏览器内容列上限；App 端为「设计宽」——鸿蒙折叠屏/多窗口下窗口宽可达 700+px，
+ *  原生 rpx 按窗口宽换算（且 rpxCalcMaxDeviceWidth 等冻结配置在 App 端不生效），只能把整页按窗口宽
+ *  渲染后整体缩放回设计宽（见 canvasStyleOf），本常量即该视觉列宽。
  *  注意：页面 CSS 里的 max-width 无法引用常量，以条件编译写死同值，两处必须同步修改 */
-// #ifdef WEB
 export const CONTENT_CAP_PX = 480
-// #endif
-// #ifndef WEB
-export const CONTENT_CAP_PX = 750
-// #endif
+
+/** 首页（单卡片页）画布列宽：比常规内容列宽 1.33 倍——诗词卡在 480 列内只剩窗口宽的 28%，
+ *  参考 H5 端观感（卡片约占窗口 5~6 成）取 640；档位上限只影响本页，导航/铃铛等自绘控件同页同比例 */
+export const HOME_CAP_PX = 640
+
+/** 全局窗口尺寸（px）：App 端没有 onResize 事件，鸿蒙折叠切换/启动旋转都会改变窗口尺寸，
+ *  由 initWindowMetrics 在启动后补读几次兜底；设计画布与页面几何共用本状态（避免各页各存一份）。
+ *  窄屏（窗口宽 ≤ 设计宽）时画布不介入，页面行为与改造前一致。 */
+export const winW = ref(0)
+export const winH = ref(0)
+/** 当前页设计画布列宽（px）：由 initWindowMetrics(cap) 按页设置，默认 CONTENT_CAP_PX */
+export const canvasCap = ref(CONTENT_CAP_PX)
+let winSyncInited = false
+
+/** 立即读取一次窗口尺寸（页面 onShow 调用，回前台/重进时校正） */
+export function syncWindowMetrics() : void {
+	const wi = uni.getWindowInfo()
+	winW.value = wi.windowWidth
+	winH.value = wi.windowHeight
+}
+
+/** 启动窗口尺寸补读（幂等）：App 端页面 setup 时窗口可能尚未稳定（鸿蒙启动旋转、折叠切换），
+ *  延时补读三次覆盖稳定过程；其他端 onResize 可用，补读无副作用。
+ *  cap：本页画布列宽（默认 480；首页传 HOME_CAP_PX）——画布与浮层换算共用，须与页面自身口径一致 */
+export function initWindowMetrics(cap : number = CONTENT_CAP_PX) : void {
+	canvasCap.value = cap
+	syncWindowMetrics()
+	if (winSyncInited) {
+		return
+	}
+	winSyncInited = true
+	setTimeout(() : void => { syncWindowMetrics() }, 300)
+	setTimeout(() : void => { syncWindowMetrics() }, 900)
+	setTimeout(() : void => { syncWindowMetrics() }, 1800)
+}
+
+/** 多屏「设计画布」内联样式：窗口宽超过设计宽时，整页仍按窗口宽渲染（rpx 原生口径不变），
+ *  再整体等比缩放并把布局高等比放大，使视觉列宽恒为 canvasCap（默认 CONTENT_CAP_PX）且竖向铺满窗口；
+ *  缩放的视觉高 = 布局高 × k = 窗口高（不留底部空白）。
+ *  空串表示无需缩放（窄屏/Web 窄窗），模板上等于不介入。
+ *  适用边界：全部页面（阅读页除外——分页/仿真卷曲/划词的几何与触点同口径，套缩放需改字号与触点全链）。 */
+/** 设计画布缩放比（1=不缩放）：窗口宽超列宽上限时为 列宽 / 窗口宽 */
+export function canvasScale() : number {
+	const w = canvasLayoutW()
+	const cap = canvasCap.value
+	if (w <= cap) {
+		return 1
+	}
+	return cap / w
+}
+
+/** 设计画布左缘距视口左缘（px，画布水平居中；不缩放时为 0） */
+export function canvasLeftPx() : number {
+	const w = canvasLayoutW()
+	const k = canvasScale()
+	return (w - w * k) / 2
+}
+
+/** 视口触点横坐标 → 画布布局横坐标（画布内 rect/几何均为布局口径，触点则为视口口径） */
+export function toCanvasX(x : number) : number {
+	return (x - canvasLeftPx()) / canvasScale()
+}
+
+/** 视口触点纵坐标 → 画布布局纵坐标 */
+export function toCanvasY(y : number) : number {
+	return y / canvasScale()
+}
+
+/** 窗口高（px）：未初始化时现读窗口信息 */
+export function viewportHeightPx() : number {
+	return winH.value > 0 ? winH.value : uni.getWindowInfo().windowHeight
+}
+
+/** 设计画布布局宽（px）：等于窗口宽（rpx 原生口径），未初始化时现读窗口信息 */
+export function canvasLayoutW() : number {
+	return winW.value > 0 ? winW.value : uni.getWindowInfo().windowWidth
+}
+
+/** 设计画布布局高（px）：缩放时 = 窗口高 / 缩放比（铺满视口），不缩放时 = 窗口高 */
+export function canvasLayoutH() : number {
+	const w = canvasLayoutW()
+	const h = winH.value > 0 ? winH.value : uni.getWindowInfo().windowHeight
+	const cap = canvasCap.value
+	if (w <= cap || h <= 0) {
+		return h
+	}
+	return h * w / cap
+}
+
+export function canvasStyleOf() : string {
+	const w = winW.value
+	const h = winH.value
+	const cap = canvasCap.value
+	if (w <= cap || h <= 0) {
+		return ''
+	}
+	const k = cap / w
+	return 'width:' + w + 'px;height:' + (h / k) + 'px;margin-left:' + ((w - w * k) / 2) + 'px;flex-shrink:0;transform:scale(' + k + ');transform-origin:0% 0%'
+}
 
 /**
  * rpx→px 换算（与 CSS rpx 口径一致）。
  * vdom 引擎（项目规范 3.4）下 uni.upx2px 不存在（App-Android 编译报 API 不支持），故自行换算；
- * 基准钳制与 pages.json globalStyle 的 rpxCalcMaxDeviceWidth 同口径：Web 端 480、App 端 750、
- * 小程序端不钳制（原生 rpx 即按屏宽换算）。
+ * 全端原生 rpx = 窗口宽 / 750：pages.json 的 rpx 冻结基准已去除（宽屏缩小统一由设计画布的整页
+ * scale 承担），此处按同一口径换算，得到的是布局口径 px（未缩放），与 rect 查询结果一致。
  */
 export function rpxToPx(rpx : number) : number {
-	const win = uni.getWindowInfo()
-	// #ifdef WEB
-	return rpx * Math.min(win.windowWidth, 480) / 480
-	// #endif
-	// #ifdef MP-WEIXIN
-	return rpx * win.windowWidth / 750
-	// #endif
-	// App（Android/iOS）与其他端：基准钳制 750，与 globalStyle 非 WEB 分支同口径
-	return rpx * Math.min(win.windowWidth, 750) / 750
+	// 经 canvasLayoutW()（模块级 winW ref）取窗口宽：在 computed 内调用时可随旋转/折叠重算
+	return rpx * canvasLayoutW() / 750
 }
 
 /**

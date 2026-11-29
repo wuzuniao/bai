@@ -85,9 +85,14 @@
 </script>
 
 <style lang="scss">
-	/* 定位层：悬浮于视口底部（fixed 全端一致：App 相对页面、小程序/Web 相对视口，不随内容滚动） */
+	/* 定位层：悬浮于视口底部（App 用 absolute 落在页面根/设计画布内以参与整页缩放，小程序/Web 用 fixed 相对视口） */
 	.navbar-layer {
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		left: 0;
 		right: 0;
 		bottom: 46rpx;

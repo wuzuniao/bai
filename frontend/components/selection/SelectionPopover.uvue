@@ -1,5 +1,5 @@
 <template>
-	<view class="sp-root">
+	<view class="sp-root" :style="rootStyle" @click="onRootTap">
 		<!-- 划词手柄（选区两端水滴形大手柄：拖动调节选中范围，触摸热区大于视觉体便于拖动；圆头+三角+边界竖线同色叠压连为一体——竖线贯穿整行文字、贴文字边界为手柄延伸，三角尖端指向竖线、不卡入文字行。锚点实测完成后才显示，避免位置跳变。
 		     拖动中必须保持挂载跟随手指——若随气泡一起隐藏，被拖手柄在触摸中途被卸载，微信端触摸序列随之中断，拖动即失效） -->
 		<template v-if="handlesVisible">
@@ -7,6 +7,7 @@
 				id="sel-handle-start"
 				class="sel-handle sel-handle-start"
 				:style="'left:' + handleStartLeft + 'px;top:' + handleStartTop + 'px;height:' + handleZoneH + 'px'"
+				@click.stop
 				@touchstart="onStartHandleTouchStart"
 				@touchmove="onStartHandleTouchMove"
 				@touchend="onStartHandleTouchEnd"
@@ -20,6 +21,7 @@
 				id="sel-handle-end"
 				class="sel-handle sel-handle-end"
 				:style="'left:' + handleEndLeft + 'px;top:' + handleEndTop + 'px;height:' + handleZoneH + 'px'"
+				@click.stop
 				@touchstart="onEndHandleTouchStart"
 				@touchmove="onEndHandleTouchMove"
 				@touchend="onEndHandleTouchEnd"
@@ -121,6 +123,7 @@
 			:nav-top="navTop"
 			:quote-align="quoteAlign"
 			:card-max-w="thoughtCardMaxW"
+			:host-scaled="hostScaled"
 			@sync="emit('sync')"
 			@dismiss="emit('dismiss')"
 			@toast="emit('toast', $event)"
@@ -133,6 +136,7 @@
 			:share-ctx="shareCtx"
 			:logo-src="logoSrc"
 			:page-h="pageH"
+			:host-scaled="hostScaled"
 			@toast="emit('toast', $event)"
 			@share-image="emit('shareImage', $event)"
 		/>
@@ -146,7 +150,7 @@
 	import ThoughtPanel from '@/components/selection/ThoughtPanel.uvue'
 	import ShareCard from '@/components/selection/ShareCard.uvue'
 	import { t } from '@/utils/i18n.uts'
-	import { rpxToPx } from '@/utils/layout.uts'
+	import { rpxToPx, toCanvasX, toCanvasY, canvasLayoutW, canvasLayoutH } from '@/utils/layout.uts'
 	// 词典注册（划词子系统文案）
 	import '@/utils/locales/selectioncomp.uts'
 	import '@/utils/locales/common.uts'
@@ -205,9 +209,22 @@
 		panelBg: string
 		/** 想法查看卡片内容文字色（随主题） */
 		contentColor: string
+		/** 宿主页面是否套了多屏设计画布（透传 ThoughtPanel/ShareCard：遮罩按画布尺寸铺满并随画布缩放） */
+		hostScaled: boolean
 	}>()
 
 	const emit = defineEmits(['sync', 'dismiss', 'toast', 'thoughtViewClosed', 'spanChanged', 'dragStarted', 'queryAnchors', 'shareImage'])
+
+	/** 触点视口坐标 → 浮层几何坐标：宿主套设计画布时浮层落在画布缩放坐标系内（rect 均为布局口径），
+	 *  触点仍是视口口径，须换算；无画布时恒等 */
+	function overlayX(x : number) : number {
+		return props.hostScaled ? toCanvasX(x) : x
+	}
+	function overlayY(y : number) : number {
+		return props.hostScaled ? toCanvasY(y) : y
+	}
+
+
 
 	/** ===== 想法/分享子组件引用（浮层功能内聚子组件，本组件经 ref 接线转发）。
 	 *  vdom 模式下自定义 Expose 类型 ref 会在运行时 cast 失败（项目规范 3.4），
@@ -280,6 +297,26 @@
 	const bubbleVisible = computed(() : boolean => {
 		return handlesVisible.value && !dragStartActive.value && !dragEndActive.value
 	})
+
+	/** 浮层宿主尺寸：宿主套设计画布时浮层用 absolute 落在画布坐标系内（画布 scale 只作用于子树，
+	 *  fixed 会脱离变换与正文错位）；宿主必须有实尺寸——零尺寸宿主会裁掉越界的 absolute 子层，
+	 *  故有选区时铺满画布、无选区时收回 0 尺寸让触摸穿透到正文（长按起选本身要能落到正文上）。 */
+	const rootStyle = computed(() : string => {
+		// #ifdef APP
+		if (!props.hostScaled || !handlesVisible.value) {
+			return ''
+		}
+		return 'width:' + canvasLayoutW() + 'px;height:' + canvasLayoutH() + 'px'
+		// #endif
+		return ''
+	})
+
+	/** 铺满期间宿主会拦下正文点击：点击空白即收起选区（与点正文清除选区同义） */
+	function onRootTap() : void {
+		if (selSpan.value != null) {
+			emit('dismiss')
+		}
+	}
 
 	/** 整段字符索引 → 行列（首行缩进占 2 字：首行容量 = perLine-2，续行 = perLine） */
 	function rowColOf(charIdx : number, perLine : number) : number[] {
@@ -600,14 +637,14 @@
 	/** 手柄拖动核心（触摸与 Web 鼠标桥接共用；x/y 为触点视口坐标）：
 	 *  触点按抓握偏移还原逻辑落点 → 映射段落行列 → 更新被拖端点 → 手柄逐字吸附到字符边界
 	 *  （起点柄贴字符左缘/行顶，终点柄贴字符右缘/行底；每次跨过一个字格才移动一格） */
-	function applyHandleDragAt(x : number, y : number, isEnd : boolean) : void {
+	function applyHandleDragAt(winX : number, winY : number, isEnd : boolean) : void {
 		const span = selSpan.value
 		if (span == null || dragRects.length == 0) {
 			return
 		}
 		const m = props.metrics
-		const px = x - dragGrabDX
-		const py = y - dragGrabDY
+		const px = overlayX(winX) - dragGrabDX
+		const py = overlayY(winY) - dragGrabDY
 		// 触点命中段落（纵向区间，未命中钳制首末段）
 		let idx = -1
 		for (let i = 0; i < dragRects.length; i++) {
@@ -783,7 +820,9 @@
 	}
 
 	/** 开始拖动手柄（触摸与 Web 鼠标共用）：锁定被拖端、记录抓握偏移并通知宿主刷新拖动段落矩形 */
-	function beginHandleDrag(isEnd : boolean, touchX : number, touchY : number) : void {
+	function beginHandleDrag(isEnd : boolean, winX : number, winY : number) : void {
+		const touchX = overlayX(winX)
+		const touchY = overlayY(winY)
 		const hotH = rpxToPx(HANDLE_HOT_RPX)
 		const visH = rpxToPx(HANDLE_VISUAL_RPX)
 		const m = props.metrics
@@ -1094,8 +1133,15 @@
 </script>
 
 <style lang="scss">
-	/* 组件根：零尺寸占位（不设 flex 参与宿主 flex 流挤压正文），fixed 子浮层相对页面视口定位 */
+	/* 组件根：零尺寸占位（不设 flex 参与宿主 flex 流挤压正文）。
+	   App 端钉在页面/设计画布左上角作定位层、子浮层用 absolute（多屏设计画布整页 scale 时
+	   fixed 子层会脱离 transform 与正文错位）；小程序/Web 保持 fixed 相对页面视口 */
 	.sp-root {
+		/* #ifdef APP */
+		position: absolute;
+		left: 0;
+		top: 0;
+		/* #endif */
 		width: 0;
 		height: 0;
 	}
@@ -1103,7 +1149,12 @@
 	/* 划词手柄（选区两端水滴形大手柄：圆头+三角+边界竖线同色叠压连为一体；宽度 76rpx 大于视觉体便于拖动，
 	 * 高度动态内联绑定 handleZoneH（圆头三角 50rpx + 贯穿整行文字的竖线），起点柄贴行顶、终点柄贴行底） */
 	.sel-handle {
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		width: 76rpx;
 		flex-direction: column;
 		align-items: center;
@@ -1162,7 +1213,12 @@
 
 	/* 划词气泡（Stitch: 黑底圆角 12px 内边距 12x8，操作项竖排图标+文字；位置由内联绑定——水平对准选区中心、垂直置于选区上/下侧，箭头随朝向指向选区） */
 	.selection-popover {
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		z-index: 60;
 	}
 

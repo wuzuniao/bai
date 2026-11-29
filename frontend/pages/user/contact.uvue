@@ -92,19 +92,20 @@
 	}
 
 	/* ===== 二维码区 ===== */
+	/* 300rpx（=750 设计稿 150px）：用 rpx 参与设计画布整页缩放，多屏下固定 px 会相对变小 */
 	.contact-page__qr-bg {
 		margin-top: 40rpx;
-		width: 150px;
-		height: 150px;
+		width: 300rpx;
+		height: 300rpx;
 		background-color: $bai-pale;
-		border-radius: 8px;
+		border-radius: 16rpx;
 		flex-direction: row;
 		justify-content: center;
 		align-items: center;
 	}
 
 	.contact-page__qr-img {
-		width: 150px;
-		height: 150px;
+		width: 300rpx;
+		height: 300rpx;
 	}
 </style>

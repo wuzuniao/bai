@@ -1,5 +1,6 @@
 <template>
 	<view class="settings-page">
+	<view class="design-canvas" :style="canvasStyle">
 		<!-- 站内信通知按钮（组件化：内部查询 auth 公告未读数驱动两态图标；
 		     实高占位与限宽内聚于组件（vdom 下 absolute 越界触摸失效，规范 3.4-17），
 		     宽屏时铃铛对齐内容列而非视口缘） -->
@@ -29,7 +30,9 @@
 						<view class="settings-page__kinetic-pro-wrap">
 							<text class="settings-page__kinetic-pro">{{ memberTierName }}</text>
 						</view>
-						<image v-if="avatarUrl.length > 0" class="settings-page__kinetic-avatar" :src="avatarUrl" mode="widthFix" />
+						<!-- mode 必须 aspectFill + 显式宽高：widthFix 在 App 端不按 CSS 宽渲染，
+						     会回落到图片原始尺寸（实测头像缩成十几 px 的小图标） -->
+						<image v-if="avatarUrl.length > 0" class="settings-page__kinetic-avatar" :src="avatarUrl" mode="aspectFill" />
 					</view>
 					<view class="settings-page__kinetic-panel">
 						<text class="settings-page__kinetic-name">{{ displayName }}</text>
@@ -85,6 +88,7 @@
 
 		<BottomNavBar active="mine" />
 	</view>
+	</view>
 </template>
 
 <script setup lang="uts">
@@ -94,11 +98,19 @@
 	import ListCell from '@/components/list/ListCell.uvue'
 	import { useUserStore, avatarPathOf, hasMembershipRole } from '@/stores/user.uts'
 	import { t } from '@/utils/i18n.uts'
+	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
 	// 词典注册（settings 页文案 + 公共段）
 	import '@/pages/user/locales/settings.uts'
 	import '@/utils/locales/common.uts'
 
 	const userStore = useUserStore()
+
+	/** 多屏设计画布：窗口宽超设计宽时整页等比缩放 */
+	const canvasStyle = computed(() : string => canvasStyleOf())
+	initWindowMetrics()
+
+	/** 横竖屏/折叠切换后重新标定画布（全端可用的页面尺寸变化回调） */
+	onResize(() : void => { syncWindowMetrics() })
 
 	// 通知按钮组件引用：页面显示时刷新未读状态（响应站内信页标记已读后的返回）。
 	// vdom 模式（规范 3.4）下 ref 标注为页面自定义 Expose 类型会在运行时 cast 失败
@@ -258,12 +270,6 @@
 		/* padding-top 30rpx：通知按钮已实高占位于 scroll-view 之上（文档流分离不会重叠），
 		 * 此处仅保留原设计铃铛与内容的视觉间隙；宽屏限宽居中（与 PageShell 画布同口径：Web 480 / 其余 750） */
 		width: 100%;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 		box-sizing: border-box;
@@ -400,9 +406,12 @@
 		padding: 0 16rpx;
 	}
 
-	/* 头像固定像素（原图 88x88），固定于横幅右缘 */
+	/* 头像（原图 88x88，88px 即 750 设计稿 176rpx）：必须用 rpx——多屏设计画布按窗口宽整页缩放，
+	 *   固定 px 元素不参与缩放，横幅内其余 rpx 元素放大后头像会显得过小（多屏实测）；
+	 *   宽高显式给出 + aspectFill，App 端 widthFix 不按 CSS 宽渲染会回落到图片原始尺寸 */
 	.settings-page__kinetic-avatar {
-		width: 88px;
+		width: 176rpx;
+		height: 176rpx;
 		flex-shrink: 0;
 	}
 

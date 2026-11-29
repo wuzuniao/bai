@@ -250,6 +250,7 @@
 			:page-h="pageH"
 			:metrics="metrics"
 			:anchors-from-view="false"
+			:host-scaled="false"
 			:segs="selSegs"
 			:text="selText"
 			:share-ctx="shareCtx"
@@ -3609,8 +3610,8 @@
 	}
 	/** 折叠屏展开/折叠、旋转、桌面拖宽：窗口尺寸变化后复用排版失效链（同字号变化口径）——
 	 *  实测缓存清除、重标定、钳制页码、清除选区。正文排版宽度未变（宽屏已限宽 750px）且高度未变时跳过；
-	 *  App 端暂无 onResize 事件（vapor 暂不支持），重开页面自动按新尺寸初始化 */
-	// #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
+	 *  全端均有 onResize（Android 3.9 / iOS 4.11 / 鸿蒙 4.61 / 微信 4.41 / Web 4.0），
+	 *  pages.json 已开 pageOrientation:auto 允许自由旋转，旋转/折叠切换在此重排 */
 	onResize(() : void => {
 		const win = uni.getWindowInfo()
 		if (win.windowWidth == bodyW.value && win.windowHeight == pageH.value) {
@@ -3624,7 +3625,6 @@
 		// 微信端折叠切换自愈（其他端空实现）：分页排版度量按新窗口重载（进度持久化自动恢复）
 		scheduleResizeReload(win.windowWidth, '/pages/reading/reader?bookId=' + bookId.value)
 	})
-	// #endif
 	/** 点击正文空白（Stitch: 划线段点击已处理→跳过；想法查看卡片由其全屏遮罩自行拦截点击关闭；抽屉打开→收起；划词激活→清除；设置展开→收起；否则切换菜单显隐） */
 	function onContentTap() : void {
 		// #ifdef WEB

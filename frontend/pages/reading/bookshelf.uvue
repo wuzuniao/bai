@@ -1,5 +1,6 @@
 <template>
 	<view class="page">
+	<view class="design-canvas" :style="canvasStyle">
 		<scroll-view class="scroll" :direction="dragIndex >= 0 ? 'none' : 'vertical'" :show-scrollbar="false">
 			<!-- 顶部导航：书架标题（含排序下拉）+ 内联搜索栏 + 搜索/添加按钮（小程序端与胶囊同行，右侧避让胶囊） -->
 			<view class="nav" :style="'padding-top:' + navTop + 'px' + (navRight > 0 ? ';padding-right:' + navRight + 'px' : '')">
@@ -209,6 +210,7 @@
 
 		<BottomNavBar active="bookshelf" @change="closeMenus" />
 	</view>
+	</view>
 </template>
 
 <script setup lang="uts">
@@ -222,7 +224,7 @@
 	import { ensureBookLocal } from '@/utils/cloudsync.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	import { hasAccessToken } from '@/utils/request.uts'
-	import { mpCapsuleRect, CONTENT_CAP_PX, scheduleResizeReload, rpxToPx } from '@/utils/layout.uts'
+	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, canvasStyleOf, initWindowMetrics, syncWindowMetrics, navRowHeightPx } from '@/utils/layout.uts'
 	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/utils/rewards.uts'
 	import { fetchActivitySummary, claimReadingReward } from '@/api/activity.uts'
 	import { t, tf } from '@/utils/i18n.uts'
@@ -238,6 +240,10 @@
 	// #endif
 
 	const userStore = useUserStore()
+
+	/** 多屏设计画布：窗口宽超设计宽时整页等比缩放（几何仍按窗口宽的布局口径，见 layout.uts） */
+	const canvasStyle = computed(() : string => canvasStyleOf())
+	initWindowMetrics()
 
 	/** 书架书籍（云端元数据 + 本机正文缓存合并列表，顺序即云端手动排序结果；未导入时仅显示添加格） */
 
@@ -536,9 +542,14 @@
 
 	const navTop = ref(14)
 
-	/** 顶部导航行高（px）：小程序端取胶囊高度，其余端为 40px 设计值 */
-
-	const navHeight = ref(40)
+	/** 顶部导航行高（px）：小程序端取胶囊高度；其余端随标题 rpx 行高缩放（navRowHeightPx，40px 下限）——
+	 *  固定 40px 在多屏下装不下 54rpx 行盒，App 原生端会裁掉越界的字顶/字底（实测书架标题上半被切） */
+	const navHeight = computed(() : number => {
+		// #ifdef MP-WEIXIN
+		return mpCapsuleRect()?.height ?? 32
+		// #endif
+		return navRowHeightPx()
+	})
 
 	/** 右侧胶囊避让边距（px）：操作按钮右缘置于胶囊左侧 8px；非小程序端 0（沿用样式默认 38rpx） */
 
@@ -1009,13 +1020,13 @@
 		const capsule = mpCapsuleRect()
 		if (capsule != null) {
 			navTop.value = capsule.top
-			navHeight.value = capsule.height
 			navRight.value = win.windowWidth - capsule.left + 8
 		} else if (win.statusBarHeight > 0) {
 			navTop.value = win.statusBarHeight + 14
 		}
-		// 宽屏限宽偏移：内容区居中后左缘距视口距离（≤上限宽视口恒 0）
-		capLeftPx.value = Math.max(0, Math.round((win.windowWidth - Math.min(win.windowWidth, CONTENT_CAP_PX)) / 2))
+		// 宽屏限宽偏移：内容区居中后左缘距视口距离——整页在设计画布内按窗口宽渲染（画布再整体缩放到
+		// 设计宽），画布内左缘恒为 0，故全端恒 0（保留变量供浮层对齐口径统一）
+		capLeftPx.value = 0
 	})
 
 	// 微信小程序分享：转发好友与朋友圈（封面统一 /static/share-cover.png，复制自 yao 项目）
@@ -1033,18 +1044,16 @@
 	// #endif
 
 	onShow(() => {
+		syncWindowMetrics()
 		refreshShelf()
 	})
 
-	// #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
-
+	/** 全端尺寸变化回调：重标定画布（导航避让按状态栏高度，旋转不影响）；
+	 *  微信端折叠切换自愈走 scheduleResizeReload（其他端空实现） */
 	onResize(() : void => {
-		// 微信端折叠切换自愈（其他端空实现）：布局残留按新窗口重载
-		const win = uni.getWindowInfo()
-		scheduleResizeReload(win.windowWidth, '/pages/reading/bookshelf')
+		syncWindowMetrics()
+		scheduleResizeReload(uni.getWindowInfo().windowWidth, '/pages/reading/bookshelf')
 	})
-
-	// #endif
 
 	function toggleMenu() : void {
 		menuOpen.value = !menuOpen.value
@@ -1184,12 +1193,6 @@
 	/* 顶部导航（Stitch: 左右内边距 20px，上下 14px；顶部动态避让状态栏/小程序胶囊；宽屏限宽居中） */
 	.nav {
 		width: 100%;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 		box-sizing: border-box;
@@ -1376,12 +1379,6 @@
 	/* 主内容（Stitch: 左右内边距 20px，底部预留悬浮导航区 128px；宽屏限宽居中） */
 	.main {
 		width: 100%;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 		box-sizing: border-box;

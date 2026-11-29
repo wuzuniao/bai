@@ -1,5 +1,6 @@
 <template>
 	<view class="pay-page">
+	<view class="design-canvas" :style="canvasStyle">
 		<!-- 返回按钮：固定近黑背景使用 arrow-back-light（夜间白色变体）；
 		     实高占位（margin-top 撑状态栏高度 + 按钮实高），vdom 原生渲染下 absolute 越界子元素
 		     会被裁剪致点击失效（规范 3.4），不得依赖 overflow: visible 越界；
@@ -149,6 +150,7 @@
 		</view>
 		<!-- #endif -->
 	</view>
+	</view>
 </template>
 
 <script setup lang="uts">
@@ -172,7 +174,7 @@
 	import { useUserStore } from '@/stores/user.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	// #endif
-	import { rpxToPx } from '@/utils/layout.uts'
+	import { rpxToPx, canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
 	import { t, tf } from '@/utils/i18n.uts'
 	// 词典注册（memberpay 页文案 + 公共段）
 	import '@/pages/user/locales/memberpay.uts'
@@ -187,6 +189,13 @@
 	 *  主内容 padding-top 扣除返回键层实高，保持标题区距页顶的原视觉间距（滚动区顶部留白）
 	 * （-5 与 windowHeight*0.006 为视觉校准微调量，改动前需真机核对返回键与胶囊/状态栏的相对位置；
 	 *  上方 80rpx 为返回按钮实高，样式改动需同步） */
+	/** 多屏设计画布：窗口宽超设计宽时整页等比缩放 */
+	const canvasStyle = computed(() : string => canvasStyleOf())
+	initWindowMetrics()
+
+	/** 横竖屏/折叠切换后重新标定画布（全端可用的页面尺寸变化回调） */
+	onResize(() : void => { syncWindowMetrics() })
+
 	const backTop = ref(44)
 	const mainTop = ref(90)
 	const win = uni.getWindowInfo()
@@ -356,12 +365,6 @@
 	/* ===== 返回按钮（实高占位层：限宽与主内容同口径，Web 480 / 其余 750） ===== */
 	.pay-page__back-cap {
 		width: 100%;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 	}
@@ -389,12 +392,6 @@
 	/* 主内容（宽屏限宽居中，与 PageShell 画布同口径：Web 480 / 其余 750） */
 	.pay-page__main {
 		width: 100%;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 		box-sizing: border-box;
@@ -572,7 +569,13 @@
 	/* ===== 支付确认卡片（Web 端：底部滑出半屏；配色随页面深色支付皮肤统一：
 	          #2f3131 卡底 + #e2e2e2 描边 + #acf67c 亮绿强调 + 灰阶文字，不用 $bai 主题令牌） ===== */
 	.pay-sheet__mask {
+		/* App 落在设计画布内（参与整页缩放），小程序/Web 相对视口 */
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		left: 0;
 		right: 0;
 		top: 0;
@@ -752,7 +755,12 @@
 
 	/* ===== 全屏支付成功卡片（深色支付皮肤：亮绿成功圆 + 订单明细 + 确认返回） ===== */
 	.pay-success {
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		left: 0;
 		right: 0;
 		top: 0;

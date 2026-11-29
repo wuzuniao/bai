@@ -1,5 +1,6 @@
 <template>
 	<view class="page" @touchstart="onPageTouchStart">
+	<view class="design-canvas" :style="canvasStyle">
 		<!-- 正文：逐页等比图（渲染完成后展示） -->
 		<scroll-view
 			class="content"
@@ -34,10 +35,11 @@
 			<text class="footer-text">{{ tf('pdfreader.pageN', [curPage.toString(), percentLabel]) }}</text>
 		</view>
 	</view>
+	</view>
 </template>
 
 <script setup lang="uts">
-	import { mpCapsuleRect, CONTENT_CAP_PX, scheduleResizeReload } from '@/utils/layout.uts'
+	import { mpCapsuleRect, scheduleResizeReload, canvasStyleOf, initWindowMetrics, syncWindowMetrics, navRowHeightPx } from '@/utils/layout.uts'
 	import { findBook, loadPdfProgress, savePdfProgress, updateBookReading, createReadingClock } from '@/utils/books.uts'
 	import type { PdfProgress } from '@/utils/booksDefs.ts'
 	import { openPdfSession } from '@/utils/pdfrender.uts'
@@ -71,9 +73,20 @@
 	const scrollIntoView = ref('')
 
 	/** 顶栏避让（px）：小程序端与胶囊对齐，其余端状态栏下 */
+	/** 多屏设计画布：窗口宽超设计宽时整页等比缩放（顶栏/页图/进度条同一缩放口径） */
+	const canvasStyle = computed(() : string => canvasStyleOf())
+	initWindowMetrics()
+
 	const navTop = ref(44)
-	const navHeight = ref(40)
-	/** 窗口尺寸（px，onLoad 固化；宽屏限宽 CONTENT_CAP_PX（Web 480/App 750）居中，正文区实宽取 min(窗口宽, 上限)；
+	/** 顶栏行高（px）：小程序端取胶囊高度（顶栏与胶囊对齐）；其余端随标题 rpx 行盒缩放
+	 *  （navRowHeightPx，40px 下限）——固定 40px 在多屏下装不下标题行盒，App 原生端会裁掉越界字顶/字底 */
+	const navHeight = computed(() : number => {
+		// #ifdef MP-WEIXIN
+		return mpCapsuleRect()?.height ?? 32
+		// #endif
+		return navRowHeightPx()
+	})
+	/** 窗口尺寸（px，onLoad 固化；布局口径即窗口宽，宽屏由设计画布整页缩放回 480 设计列；
 	 *  winW 用 ref 承载：折叠屏/拖宽后 pageWrapperH 随动重算） */
 	const winW = ref(0)
 	let winH = 0
@@ -254,13 +267,13 @@
 
 	onLoad((options : OnLoadOptions) : void => {
 		const win = uni.getWindowInfo()
-		winW.value = Math.min(win.windowWidth, CONTENT_CAP_PX)
+		// 布局口径 = 窗口宽（不钳制）：宽屏的缩小还原由设计画布整页 scale 承担，钳在这里会让页图与顶栏错位
+		winW.value = win.windowWidth
 		winH = win.windowHeight
 		// 小程序端顶栏与胶囊对齐，其余端状态栏下（App/Web：statusBarHeight 恒 0 时保持默认）
 		const capsule = mpCapsuleRect()
 		if (capsule != null) {
 			navTop.value = capsule.top
-			navHeight.value = capsule.height
 		} else if (win.statusBarHeight > 0) {
 			navTop.value = win.statusBarHeight
 		}
@@ -283,19 +296,19 @@
 
 	/** 折叠屏展开/折叠、旋转、桌面拖宽：更新正文区实宽，页 wrapper 高随动重算。
 	 *  页图按旧宽度渲染的位图经 aspectFit 等比缩放展示（轻微清晰度差异接受）；
-	 *  App 端暂无 onResize 事件（vapor 暂不支持），重开页面自动按新尺寸初始化 */
-	// #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
+	 *  全端均有 onResize（Android 3.9 / iOS 4.11 / 鸿蒙 4.61 / 微信 4.41 / Web 4.0） */
 	onResize(() : void => {
 		const win = uni.getWindowInfo()
-		const w = Math.min(win.windowWidth, CONTENT_CAP_PX)
+		const w = win.windowWidth
 		if (w == winW.value) {
 			return
 		}
 		winW.value = w
+		// 设计画布按新窗口尺寸重标定（canvasStyleOf 随 layout 全局窗口尺寸响应）
+		syncWindowMetrics()
 		// 微信端折叠切换自愈（其他端空实现）：页图布局按新窗口重载（进度持久化自动恢复）
 		scheduleResizeReload(win.windowWidth, '/pages/reading/pdfreader?bookId=' + bookId.value)
 	})
-	// #endif
 
 	/** 根节点触摸：记录操作时间；距上次操作超 10 分钟则上一会话以「最后操作+10min」入账并重新起算 */
 	function onPageTouchStart() : void {
@@ -390,12 +403,6 @@
 	.content {
 		flex: 1;
 		width: 100%;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 	}
@@ -434,12 +441,6 @@
 		left: 0;
 		right: 0;
 		top: 0;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 		background-color: $bai-canvas;
@@ -491,12 +492,6 @@
 		left: 0;
 		right: 0;
 		bottom: 0;
-		/* #ifdef WEB */
-		max-width: 480px;
-		/* #endif */
-		/* #ifndef WEB */
-		max-width: 750px;
-		/* #endif */
 		margin-left: auto;
 		margin-right: auto;
 		padding-top: 15rpx;

@@ -1,5 +1,6 @@
 <template>
 	<view class="page">
+	<view class="design-canvas" :style="canvasStyle">
 		<scroll-view class="scroll" direction="vertical" :show-scrollbar="false" @scroll="onScrollClear">
 			<view class="main" :style="'padding-top:' + topInset + 'px'">
 				<!-- 诗文卡片（令牌 poem-card: 白底 圆角 xl 24px 内边距 24x16） -->
@@ -66,6 +67,7 @@
 			:page-h="pageH"
 			:metrics="poemMetrics"
 			:anchors-from-view="true"
+			:host-scaled="true"
 			:segs="selSegs"
 			:text="selText"
 			:share-ctx="shareCtx"
@@ -84,6 +86,7 @@
 		<!-- 全局信息提示（复制/查询等动作反馈，固定日间样式） -->
 		<ReaderToast ref="toastRef" :night="false" />
 	</view>
+	</view>
 </template>
 
 <script setup lang="uts">
@@ -96,7 +99,7 @@
 	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PoemLine } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
-	import { scheduleResizeReload } from '@/utils/layout.uts'
+	import { scheduleResizeReload, syncWindowMetrics, canvasStyleOf, initWindowMetrics, HOME_CAP_PX, toCanvasX, rpxToPx } from '@/utils/layout.uts'
 	import { t } from '@/utils/i18n.uts'
 	// #ifdef MP-WEIXIN
 	import { buildShareAppContent } from '@/utils/shareCover.uts'
@@ -113,13 +116,19 @@
 	/** 页面尺寸（px，气泡钳制与子组件布局） */
 	const pageW = ref(0)
 	const pageH = ref(0)
+	/** 多屏设计画布：首页用更宽的列宽上限（HOME_CAP_PX）——诗词卡是整页主体，480 列内只剩窗口 3 成。
+	 *  须先于下方 topInset 的 rpx 换算（rpxToPx 依赖已初始化的窗口宽） */
+	const canvasStyle = computed(() : string => canvasStyleOf())
+	initWindowMetrics(HOME_CAP_PX)
+
 	// 窗口信息 setup 顶层同步初始化：划词气泡组件 setup 求值早于页面 onLoad，
 	// 气泡单/双行判定与定位钳制依赖 pageW/pageH 就绪（与阅读页同模式）。
 	// UTS script setup 顶层不支持裸块语句与跨语句空值智能转换，故直接平铺并显式命名
 	const initialWin = uni.getWindowInfo()
-	let initialTop = 48
+	// 状态栏下空隙用 rpx（与画布同口径缩放）：多屏下固定 px 会被缩到看不出，卡片紧贴状态栏显得顶死
+	let initialTop = rpxToPx(32)
 	if (initialWin.statusBarHeight > 0) {
-		initialTop = initialWin.statusBarHeight + 1
+		initialTop = initialWin.statusBarHeight + rpxToPx(32)
 	}
 	// #ifdef MP-WEIXIN
 	// 小程序端避开右上角胶囊按钮（胶囊规格：高 32px、top = 状态栏 + 4~8px，
@@ -185,6 +194,9 @@
 	 *  判定基于窗口宽（诗卡突破内容列限宽自适应扩展）；微信小程序窗口宽不受页面控制，
 	 *  窗口不变（约 390-470px）则恒窄屏。 */
 	const WIDE_MIN_W = 640
+	/** 宽屏诗卡上限（px，布局口径）：与首页 640 列宽配合——视觉宽 = 720 × 640/窗口宽，
+	 *  三屏（1108）实测约占窗口 37%，与 H5 参考截图（卡片 37% / 导航胶囊 40%）一致；
+	 *  列宽 480 时同样公式只剩 28%，故列宽与上限必须成对调整 */
 	const WIDE_CARD_MAX_W = 720
 	const WIDE_CARD_PAD = 24
 	const isWide = computed(() : boolean => pageW.value >= WIDE_MIN_W)
@@ -192,19 +204,10 @@
 	const wideUnitW = computed(() : number => Math.floor((wideCardW.value - WIDE_CARD_PAD * 2) / (LINE_CHAR_COUNT * 2)))
 	const cardStyle = computed(() : string => isWide.value ? 'width:' + wideCardW.value + 'px;padding:' + WIDE_CARD_PAD + 'px' : '')
 
-	/** rpx→px 换算因子（按端派生，与 uni.upx2px 的冻结基准换算同式；
-	 *  微信端原生 rpx=窗口宽/750；App 端 rpx 冻结上限 750；Web 端 rpx 冻结上限 480，因子须与
-	 *  pages.json globalStyle 的冻结基准一致，否则划词换算与 CSS 渲染错位） */
-	const rpxF = computed(() : number => {
-		let base = pageW.value
-		// #ifdef WEB
-		base = Math.min(base, 480)
-		// #endif
-		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
-		base = Math.min(base, 750)
-		// #endif
-		return base / 750
-	})
+	/** rpx→px 换算因子：全端原生 rpx = 窗口宽 / 750（pages.json 不再钳制基准，宽屏的缩小还原
+	 *  由设计画布的整页 scale 承担，布局与量测口径一致；factor 须与 rpx 原生口径同式，
+	 *  否则划词换算与 CSS 渲染错位） */
+	const rpxF = computed(() : number => pageW.value / 750)
 
 	const wideCharLH = computed(() : number => Math.round(wideUnitW.value * 1.24))
 	const widePinyinLH = computed(() : number => Math.max(12, Math.round(wideUnitW.value * 0.48)))
@@ -586,7 +589,8 @@
 	}
 
 	function onLineLongPressAt(ri : number, pressX : number) : void {
-		const clientX = pressX
+		// 触点为视口口径、行/字矩形为画布布局口径：画布缩放时先换算（不缩放时恒等）
+		const clientX = toCanvasX(pressX)
 		uni.createSelectorQuery().selectAll('.poem-line').boundingClientRect((res : any) : void => {
 			const rects = res == null ? null : (res as NodeInfo[])
 			if (rects == null || ri >= rects.length) {
@@ -687,9 +691,10 @@
 	}
 
 	/** 折叠屏展开/折叠、旋转、桌面拖宽：窗口尺寸变化后更新页面尺寸并重建排版度量（rpx 换算系数随窗口宽变化），
-	 *  清除进行中的选区。App 端暂无 onResize 事件，由 onShow 比对窗口尺寸兜底（回前台时尺寸已变则重标定） */
+	 *  清除进行中的选区。除 onResize 外，onShow 也比对窗口尺寸兜底（回前台时尺寸已变则重标定） */
 	function syncViewport() : void {
 		const win = uni.getWindowInfo()
+		syncWindowMetrics()
 		if (win.windowWidth == pageW.value && win.windowHeight == pageH.value) {
 			return
 		}
@@ -700,11 +705,11 @@
 		// 微信端折叠切换自愈（其他端空实现）：布局残留错乱按新窗口重载
 		scheduleResizeReload(pageW.value, '/pages/index/index')
 	}
-	// #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
+	/** 全端尺寸变化回调（Android 3.9 / iOS 4.11 / 鸿蒙 4.61 / 微信 4.41 / Web 4.0 均支持）：
+	 *  旋转、折叠展开、桌面拖宽后重标定画布与页面几何 */
 	onResize(() : void => {
 		syncViewport()
 	})
-	// #endif
 
 	// #ifdef WEB
 	/** 桌面端无 touch 事件：鼠标桥接诗行长按（按下诗行 350ms 未移动即触发，对齐 uni-app longpress 时长） */
@@ -851,6 +856,10 @@
 
 	onShow(() => {
 		syncViewport()
+		// App 端无 onResize：启动与回前台后窗口尺寸可能仍在变化（鸿蒙折叠切换/启动旋转），延时补读几次兜底
+		setTimeout(() : void => { syncViewport() }, 300)
+		setTimeout(() : void => { syncViewport() }, 900)
+		setTimeout(() : void => { syncViewport() }, 1800)
 		loadHomeNotes()
 	})
 </script>
@@ -866,10 +875,9 @@
 	}
 
 	/* 主内容容器（Figma: 左右边距 16px；底部预留悬浮导航区，滚动到底时卡片与导航保持 24px 间距；
-	   限宽居中——首页主内容仅诗卡，WEB 端放宽到 750 以承载宽屏「每行一句」诗卡自适应扩展） */
+	   宽度上限由设计画布的整页缩放承担，此处不再限宽） */
 	.main {
 		width: 100%;
-		max-width: 750px;
 		margin-left: auto;
 		margin-right: auto;
 		box-sizing: border-box;
