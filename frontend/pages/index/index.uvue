@@ -1,19 +1,15 @@
 <template>
 	<view class="page">
-	<!-- 设计画布：只承载底部导航与提示层——导航与其他页共用 480 列宽与缩放，视觉尺寸一致。
-	     画布先渲染（在下层），卡片展示区后渲染覆盖其上，画布不会拦截诗句区域的触摸 -->
-	<view class="design-canvas" :style="canvasStyle">
-		<BottomNavBar active="home" />
-	</view>
-	<!-- 诗文展示区（画布外：宽度按窗口自适应、字号由宽高推导，不受 480 设计列宽限制）。
-	     卡片高度 = 单页剩余高度；内容放不下时（单/双屏）卡片内滚动。
-	     展示区铺到页面顶部（内部用 padding 让出状态栏留白），划词浮层的定位原点与 rect 同口径 -->
+	<!-- 诗文展示区（画布外：宽度按窗口自适应、字号由宽高推导，三屏/H5 才展开两句并排的大字版式）。
+	     卡片高度只由内容决定（行距固定），装得下时在导航上方竖向居中；手机端换行成 16 行后
+	     整页滚动、可滚到导航胶囊之下。展示区铺到页面顶部（内部用 padding 让出状态栏与居中留白），
+	     划词浮层的定位原点与 rect 同口径 -->
 	<view class="poem-stage" :style="stageStyle">
 		<scroll-view class="poem-scroll" direction="vertical" :show-scrollbar="false" @scroll="onScrollClear">
 			<view class="poem-inner" :style="innerStyle">
 				<!-- 诗文卡片（令牌 poem-card: 白底 圆角 xl 24px 内边距 24x16） -->
 				<view class="poem-card" :style="cardStyle">
-					<!-- 诗文主体：渲染行模型（窄屏 16 行每行 7 字；宽屏 8 行每行一句=并置两个笔记行 16 单元），
+					<!-- 诗文主体：渲染行模型（紧凑态手机 16 行每行 7 字；两句并排态 8 行=并置两个笔记行 16 单元），
 					     单元 id 恒按笔记行号编码（poem-unit-<origin>-<col>），划词协议跨模式一致 -->
 					<view class="poem-body">
 						<view
@@ -64,6 +60,12 @@
 			</view>
 		</scroll-view>
 	</view>
+	<!-- 底部导航（独立「缩放条带」画布：与其他页共用 480 列宽与缩放，导航自身尺寸按列宽派生，视觉与书架/我的页一致）。
+	     渲染在卡片之后（浮于内容之上），手机端换行后的诗句可滚动到导航胶囊之下；
+	     条带只占导航自身的视觉高度，不会把整块诗句区域的触摸挡住（零尺寸父层会被原生端裁掉越界子层，故给实高） -->
+	<view class="nav-strip" :style="navStripStyle">
+		<BottomNavBar active="home" />
+	</view>
 	<!-- 划词气泡（复用阅读页 SelectionPopover：选区/手柄拖动与五项动作内聚；划线/想法写首页诗虚拟书 0，
 	     锚点实测与拖动行矩形由本页查询回传，选区变化经 spanChanged 镜像驱动行内高亮）。
 	     页面根层（无祖先 transform，与阅读页同构）：rect/触点/几何同为视口 px -->
@@ -108,7 +110,7 @@
 	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PoemLine } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
-	import { scheduleResizeReload, syncWindowMetrics, canvasStyleOf, initWindowMetrics } from '@/utils/layout.uts'
+	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX } from '@/utils/layout.uts'
 	import { t } from '@/utils/i18n.uts'
 	// #ifdef MP-WEIXIN
 	import { buildShareAppContent } from '@/utils/shareCover.uts'
@@ -125,9 +127,22 @@
 	/** 页面尺寸（px，视口口径：卡片区在画布外，浮层与划词几何都按窗口坐标系） */
 	const pageW = ref(0)
 	const pageH = ref(0)
-	/** 多屏设计画布：只承载底部导航（与其他页共用 480 列宽与缩放，导航视觉尺寸一致）；
-	 *  诗词卡片在画布外按窗口宽高自适应，不受列宽限制 */
-	const canvasStyle = computed(() : string => canvasStyleOf())
+	/** 导航缩放条带（px，布局口径）：多屏时整条带按 480/CONTENT_CAP 缩放并把布局高放大，
+	 *  使导航视觉尺寸与其他页一致；窄屏不缩放，仅按列宽口径给出条带高。
+	 *  条带贴页面底边、以底边为缩放原点（内容可滚到导航之下，导航始终浮在内容之上）。
+	 *  高度取 160rpx：必须容得下导航本体（胶囊 104rpx + 底距 46rpx），否则条带高度会挤压胶囊、
+	 *  导航比别的页矮一截；160rpx 下条带顶端只比胶囊顶高 10rpx，不会额外遮挡诗句正文 */
+	const NAV_STRIP_RPX = 160
+	const navStripStyle = computed(() : string => {
+		const k = canvasScale()
+		const w = canvasLayoutW()
+		// 条带高与导航自身尺寸同口径（列宽），折叠/旋转后不会停在旧窗口宽
+		const columnH = Math.round(NAV_STRIP_RPX * Math.min(w, CONTENT_CAP_PX) / 750)
+		if (k >= 1) {
+			return 'height:' + columnH + 'px'
+		}
+		return 'width:' + w + 'px;height:' + Math.ceil(NAV_STRIP_RPX * w / 750) + 'px;margin-left:' + ((w - w * k) / 2) + 'px;transform:scale(' + k + ');transform-origin:0% 100%'
+	})
 	initWindowMetrics()
 
 	// 窗口信息 setup 顶层同步初始化：划词气泡组件 setup 求值早于页面 onLoad，
@@ -198,57 +213,67 @@
 	const contentColor = READER_THEME_LIGHT.maskTextColor
 
 	/** ===== 自适应排版（卡片已移出设计画布，全部尺寸按窗口 px 推导） =====
-	 *  宽屏（窗口 ≥640px）= 8 行、每行一句（并置两个笔记行共 16 单元），单元宽取「宽度约束」与
-	 *  「高度约束」较小者：字号尽量大且 8 行诗句+落款刚好装进单页剩余高度（不滚动），
-	 *  卡片宽度随之贴合诗句并水平居中；
-	 *  窄屏 = 16 行、每行 7 字 + 标点（8 单元），单元宽只由宽度决定（诗句铺满可用宽），
-	 *  内容高于剩余高度时卡片内滚动。 */
-	const WIDE_MIN_W = 640
-	const isWide = computed(() : boolean => pageW.value >= WIDE_MIN_W)
-	/** 每行单元数（单元含行尾标点：宽屏 16 = 两句，窄屏 8 = 一句） */
-	const unitsPerLine = computed(() : number => isWide.value ? LINE_CHAR_COUNT * 2 : LINE_CHAR_COUNT)
-	/** 渲染行数（诗 16 句：宽屏两两并排 8 行，窄屏 16 行） */
-	const rowCount = computed(() : number => isWide.value ? 8 : 16)
+	 *  卡片宽 = min(可用宽, 诗句宽 + 2×内边距)（贴合诗句，不另设列宽上限——双屏 712px 用满可用宽）。
+	 *  版式全端统一：**每行一整句**（16 单元 = 两句 7 字 + 逗号/句号，行末以句号收尾）共 8 行。
+	 *  字号按「卡片可用宽」分两档：
+	 *  - 手机档（可用宽 < 420px）：压到 18px（产品指定「接近导航文字」的紧凑字号），
+	 *    16 格约 288px、卡片约 316px 几乎铺满；
+	 *  - 宽档（双屏 / 三屏 / 平板 / 桌面）：取「宽度约束」与「高度约束」较小者（双屏 37 / 三屏 39）。
+	 *  卡片高度只由内容决定（行距固定，不随窗口高度伸缩）：装得下时在导航上方竖向居中，
+	 *  内容超高时整页滚动，可滚到导航胶囊之下。 */
+	/** 手机档判定（卡片可用宽）：低于此值字号压到 PHONE_MAX_UNIT_W */
+	const PHONE_CARD_W = 420
+	/** 手机档字号上限（px，产品指定） */
+	const PHONE_MAX_UNIT_W = 18
 
-	/** 设计比例（390 宽基准）：卡片外边距 / 内边距与行高比例，按窗口宽等比放大并设上下限 */
+	/** 设计比例（390 宽基准）：卡片外边距 / 内边距，按窗口宽等比放大并设上下限 */
 	const OUTER_GAP_RATIO = 16 / 390
 	const PAD_X_RATIO = 16 / 390
 	const PAD_Y_RATIO = 24 / 390
-	/** 底部导航占位（px）：胶囊高 50 + 底距 24 + 与卡片间距 18（导航在画布内视觉尺寸恒定） */
-	const NAV_SPACE = 100
+	/** 行距（u）：行盒 1.68u（拼音区 0.4 + 汉字行 1.28）+ 行间空 0.17u——固定密度，不随卡片高度伸缩 */
+	const LINE_PITCH_U = 1.85
+	/** 导航占位（rpx 设计值，按列宽换算视觉尺寸）：胶囊顶（底距 46 + 胶囊高 104）+ 与正文间距 20 */
+	const NAV_RESERVE_RPX = 170
 
 	const outerGap = computed(() : number => Math.max(12, Math.round(pageW.value * OUTER_GAP_RATIO)))
 	const padX = computed(() : number => Math.min(28, Math.max(12, Math.round(pageW.value * PAD_X_RATIO))))
-	/** 卡片上下内边距：与左右同量级（大屏上取 22）——上下留白只保留这一层，多余高度靠行距弹性吃掉 */
+	/** 卡片上下内边距：与左右同量级（大屏上取 22）——卡片上下留白只保留这一层 */
 	const padY = computed(() : number => Math.min(22, Math.max(12, Math.round(pageW.value * PAD_Y_RATIO))))
-	/** 单页卡片高度（窗口高 - 顶部留白 - 底部导航占位） */
-	const stageH = computed(() : number => Math.max(160, pageH.value - topInset.value - NAV_SPACE))
-	/** 卡片宽上限（border-box，含内边距）：窗口宽 - 2×外边距 */
+	/** 卡片宽上限（border-box，含内边距）：窗口宽 - 2×外边距（不另设列宽上限，双屏即用满可用宽） */
 	const maxCardW = computed(() : number => Math.max(120, pageW.value - 2 * outerGap.value))
+	/** 手机档：字号压到 18px（16 格约 288px，卡片贴合诗句约 316px，不溢出） */
+	const isPhoneCard = computed(() : boolean => maxCardW.value < PHONE_CARD_W)
+	/** 每行单元数：恒 16（两句并排 = 一行一整句，行末标点即句号） */
+	const unitsPerLine = computed(() : number => LINE_CHAR_COUNT * 2)
+	/** 是否两句并排渲染（8 行）：渲染行模型与划词「合并行」换算都按此判断 */
+	const twoSentencesPerRow = computed(() : boolean => unitsPerLine.value > LINE_CHAR_COUNT)
+	/** 渲染行数（诗 16 句两两并排 = 8 行） */
+	const rowCount = computed(() : number => twoSentencesPerRow.value ? 8 : 16)
+	/** 导航视觉占位（px）：导航在缩放条带内，视觉尺寸只由列宽决定（折叠/旋转后同样正确） */
+	const navReserve = computed<number>(() : number => Math.round(NAV_RESERVE_RPX * Math.min(pageW.value, CONTENT_CAP_PX) / 750))
+	/** 卡片可用区高度：页面高 - 顶部状态栏留白 - 导航占位 */
+	const availH = computed<number>(() : number => Math.max(160, pageH.value - topInset.value - navReserve.value))
+	/** 正文可用高度（高度约束换算字号用）：可用区 - 上下内边距 */
+	const contentH = computed<number>(() : number => Math.max(100, availH.value - 2 * padY.value))
 	/** 宽度约束下的单元宽（= 字号） */
 	const widthUnitW = computed(() : number => Math.floor((maxCardW.value - 2 * padX.value) / unitsPerLine.value))
-	/** 行距权重（u）：偶数句上方 0.058 紧凑、成组句上方 0.275 拉开；权重和用于把富余高度按比例摊到行距 */
-	const GAP_INNER_U = 0.058
-	const GAP_OUTER_U = 0.275
-	const GAP_WEIGHT_U = 1.057
 	/** 落款块高（u）：上方间距 0.5 + 文字行高 0.42 */
 	const INSCRIPTION_U = 0.92
-	/** 内容总高（以单元宽 u 为单位）：行高 1.68u + 交替行距 + 落款块 */
+	/** 内容总高（以单元宽 u 为单位）：行数 × 固定行距 + 落款块 */
 	function contentUnitH() : number {
-		const rows = rowCount.value
-		let h = rows * 1.68
-		for (let k = 1; k < rows; k++) {
-			h += (k % 2 == 1 ? GAP_INNER_U : GAP_OUTER_U)
-		}
-		return h + INSCRIPTION_U
+		return rowCount.value * LINE_PITCH_U + INSCRIPTION_U
 	}
-	/** 高度约束下的单元宽：8 行诗句 + 落款刚好装进卡片可用高度 */
-	const heightUnitW = computed<number>(() : number => Math.floor((stageH.value - 2 * padY.value) / contentUnitH()))
-	/** 最终单元宽 = 字号：宽屏取宽/高约束较小者，窄屏只按宽度（高度不足由滚动承担） */
-	const unitW = computed<number>(() : number => isWide.value ? Math.max(12, Math.min(widthUnitW.value, heightUnitW.value)) : Math.max(12, widthUnitW.value))
-	/** 卡片宽：宽屏贴合诗句（≤ 上限，居中），窄屏铺满可用宽 */
-	const cardW = computed<number>(() : number => isWide.value ? Math.min(maxCardW.value, unitsPerLine.value * unitW.value + 2 * padX.value) : maxCardW.value)
+	/** 高度约束下的单元宽：诗句 + 落款刚好装进正文可用高度 */
+	const heightUnitW = computed<number>(() : number => Math.floor(contentH.value / contentUnitH()))
+	/** 最终单元宽 = 字号：取宽/高约束较小者，手机档再压到 18px（卡片已贴合诗句，不会溢出） */
+	const unitW = computed<number>(() : number => {
+		const byBox = Math.min(widthUnitW.value, heightUnitW.value)
+		const capped = isPhoneCard.value ? Math.min(byBox, PHONE_MAX_UNIT_W) : byBox
+		return Math.max(12, capped)
+	})
 	const lineW = computed<number>(() : number => unitsPerLine.value * unitW.value)
+	/** 卡片宽：贴合诗句（≤ 可用宽，居中）；手机档诗句约 288px，卡片约 316px 几乎铺满 */
+	const cardW = computed<number>(() : number => Math.min(maxCardW.value, lineW.value + 2 * padX.value))
 	/** 卡片圆角（px）：设计稿 16px/390 卡宽 ≈ 4%，画布外 rpx 会被窗口宽放大（32rpx 在三屏成 47px，明显过大），
 	 *  故按卡宽比例取 px 并限幅 */
 	const cardRadius = computed<number>(() : number => Math.max(12, Math.min(26, Math.round(cardW.value * 0.04))))
@@ -256,19 +281,25 @@
 	const pinyinLH = computed<number>(() : number => Math.round(unitW.value * 0.4))
 	const charLH = computed<number>(() : number => Math.round(unitW.value * 1.28))
 	const lineH = computed<number>(() : number => pinyinLH.value + charLH.value)
+	/** 行间空（px）：固定密度（行距 1.85u - 行盒 1.68u），不随卡片高度伸缩 */
+	const lineGap = computed<number>(() : number => Math.max(0, Math.round(unitW.value * (LINE_PITCH_U - 1.68))))
+	/** 卡片内容高（px，按行距估算）：行数 × 行距 + 落款块，用于在导航上方竖向居中 */
+	const cardH = computed<number>(() : number => Math.round(rowCount.value * unitW.value * LINE_PITCH_U + unitW.value * INSCRIPTION_U) + 2 * padY.value)
+	/** 卡片上方留白：可用区内竖向居中；内容超出可用区时不留（从状态栏留白下开始，整页滚动） */
+	const cardTopPad = computed<number>(() : number => topInset.value + Math.max(0, Math.round((availH.value - cardH.value) / 2)))
 
 	/** 展示区 / 滚动内容 / 卡片 / 落款 的内联样式（vapor 模板只读数据属性）。
-	 *  展示区从页面顶铺到导航上方（定位原点与 rect 同口径，划词浮层取其坐标），
-	 *  顶部状态栏留白由滚动内容的 padding-top 承担 */
-	const stageStyle = computed<string>(() : string => 'left:0;right:0;top:0;height:' + (pageH.value - NAV_SPACE) + 'px')
-	const innerStyle = computed<string>(() : string => 'min-height:' + (pageH.value - NAV_SPACE) + 'px;padding-top:' + topInset.value + 'px')
-	const cardStyle = computed<string>(() : string => 'width:' + cardW.value + 'px;min-height:' + stageH.value + 'px;padding-top:' + padY.value + 'px;padding-right:' + padX.value + 'px;padding-bottom:' + padY.value + 'px;padding-left:' + padX.value + 'px;border-radius:' + cardRadius.value + 'px')
+	 *  展示区从页面顶铺到底边（定位原点与 rect 同口径，划词浮层取其坐标），
+	 *  顶部状态栏留白与竖向居中留白由滚动内容的 padding-top 承担；底部留出导航占位，
+	 *  使末行诗句/落款能滚到导航胶囊之上（手机端换行后整页滚动） */
+	const stageStyle = computed<string>(() : string => 'left:0;right:0;top:0;height:' + pageH.value + 'px')
+	const innerStyle = computed<string>(() : string => 'padding-top:' + cardTopPad.value + 'px;padding-bottom:' + navReserve.value + 'px')
+	const cardStyle = computed<string>(() : string => 'width:' + cardW.value + 'px;padding-top:' + padY.value + 'px;padding-right:' + padX.value + 'px;padding-bottom:' + padY.value + 'px;padding-left:' + padX.value + 'px;border-radius:' + cardRadius.value + 'px')
 	const inscriptionStyle = computed<string>(() : string => 'margin-top:' + Math.round(unitW.value * 0.5) + 'px;font-size:' + Math.max(10, Math.round(unitW.value * 0.28)) + 'px;line-height:' + Math.max(14, Math.round(unitW.value * 0.42)) + 'px')
 
-	/** 行距（px）：由 CSS `justify-content: space-between` 均分剩余高度（卡片固定占满单页），
-	 *  故行间不再写死 margin——写死会在字号取整后留下几十像素白边 */
+	/** 行间留白（px）：固定密度行距，首行不留（卡片高度由内容决定，不再靠均分剩余高度） */
 	function gapTopOf(k : number) : number {
-		return 0
+		return k <= 0 ? 0 : lineGap.value
 	}
 	/** 排版度量（划词换算）：诗行单行无缩进，行盒高 = 拼音区 + 汉字行高，字步进 = 单元宽；
 	 *  perLine 借用阅读页「首行容量 = perLine - 2」公式：首页无缩进容量恒满行，取行单元数 + 2，
@@ -286,7 +317,7 @@
 	/** 想法查看卡片宽度上限（px）：卡片内容宽——卡片居中，内容区居中，想法卡与诗句左右对齐 */
 	const thoughtCardMaxW = computed<number>(() : number => lineW.value)
 
-	/** ===== 渲染行模型（窄屏与宽屏同一套模板/协议） ===== */
+	/** ===== 渲染行模型（单句一行与两句并排同一套模板/协议） ===== */
 	type PoemRenderUnit = {
 		/** 笔记行号（origin 空间 0-15，单元 id 与划线/想法数据按此编码） */
 		origin : number
@@ -314,9 +345,16 @@
 	 *  字号取单元宽 1.0 倍：全角字形宽≈字号，字间近无缝，整行诗句刚好铺满卡片内容宽。
 	 *  标点排版：标点单元贴单元底（flex-end），底部与汉字底对齐（无下坠区） */
 	const unitStyleOf = computed<string>(() : string => 'width:' + unitW.value + 'px;margin-right:0px')
-	/** 拼音字号受单元宽硬约束：最长拼音约 6 个字符（含声调字符），拉丁字形宽约 0.5em，
-	 *  取 0.3 倍单元宽可单行放下（更大实测在「chuàng/zhǎng」等长拼音上换行，把行盒撑高） */
-	const pinyinStyleOf = computed<string>(() : string => 'width:100%;text-align:center;font-size:' + Math.max(9, Math.round(unitW.value * 0.3)) + 'px;line-height:' + pinyinLH.value + 'px;padding-top:0px;padding-bottom:0px')
+	/** 拼音字号：受单元宽硬约束——最长拼音 5 个字符（含声调），拉丁字形宽约 0.5em，
+	 *  放得下的上限约为 单元宽/2.6；基准比例 0.3u，再按「手机档下限 6px」抬高（产品要求拼音可读），
+	 *  但绝不越过可容纳上限（越界会换行把行盒撑高、行距错乱） */
+	const pinyinFont = computed<number>(() : number => {
+		const byRatio = Math.round(unitW.value * 0.3)
+		const maxFit = Math.floor(unitW.value / 2.6)
+		const floorPx = Math.min(6, Math.max(4, maxFit))
+		return Math.max(floorPx, Math.min(byRatio, maxFit))
+	})
+	const pinyinStyleOf = computed<string>(() : string => 'width:100%;text-align:center;font-size:' + pinyinFont.value + 'px;line-height:' + pinyinLH.value + 'px;padding-top:0px;padding-bottom:0px')
 	const charStyleOf = computed<string>(() : string => 'font-size:' + unitW.value + 'px;line-height:' + charLH.value + 'px')
 	const punctTextStyleOf = computed<string>(() : string => 'font-size:' + Math.max(10, Math.round(unitW.value * 0.42)) + 'px;line-height:' + Math.max(14, Math.round(unitW.value * 0.42)) + 'px')
 	/** 标点单元：贴单元底（与汉字底对齐），显式高度 = 整行行盒高（防大字号被裁剪成小点） */
@@ -439,12 +477,12 @@
 		return { sel: sel, underline: underline, thought: thought } as PoemLineBands
 	}
 
-	/** 渲染行序列：窄屏 = 16 行（每行 7 字 + 标点单元）；宽屏 = 8 行（每行一句 = 两笔记行并置 16 单元）。
+	/** 渲染行序列：单句一行 = 16 行（每行 7 字 + 标点单元）；两句并排 = 8 行（两笔记行并置 16 单元）。
 	 *  单元样式两模式同口径（px 由 unitW 派生），行样式含宽度与句组行距 */
 	const renderLines = computed<PoemRenderLine[]>(() : PoemRenderLine[] => {
 		const lines : PoemRenderLine[] = []
 		const src = poemLines.value
-		if (!isWide.value) {
+		if (!twoSentencesPerRow.value) {
 			for (let li = 0; li < src.length; li++) {
 				const line = src[li]
 				const units : PoemRenderUnit[] = []
@@ -554,16 +592,16 @@
 
 	/** ===== 渲染函数（选区高亮与划线/想法装饰；条带样式经 renderLines 预计算，模板直读属性） ===== */
 
-	/** 笔记行号 → 渲染行索引（宽屏合并行：两 origin 同属一个渲染行） */
+	/** 笔记行号 → 渲染行索引（两句并排的合并行：两 origin 同属一个渲染行） */
 	function lineIndexOfOrigin(origin : number) : number {
-		return isWide.value ? Math.floor(origin / 2) : origin
+		return twoSentencesPerRow.value ? Math.floor(origin / 2) : origin
 	}
 
 
 	/** ===== 划词协议（选区状态在气泡组件，锚点实测与拖动行矩形由本页查询回传） ===== */
 
 	/** 行矩形 → 拖动映射缓存项（行间 margin 空隙以上一行下界补齐消除死区）。
-	 *  宽屏合并行：一个渲染行并置两个笔记段——len=16、firstLen=8、secondOrigin=后段行号，
+	 *  两句并排的合并行：一个渲染行并置两个笔记段——len=16、firstLen=8、secondOrigin=后段行号，
 	 *  气泡组件触点字符索引超前段长度时切分到后段（无合并时两字段为 -1，行为不变） */
 	function buildDragRects(rects : NodeInfo[]) : ParaRect[] {
 		const dragRects : ParaRect[] = []
@@ -575,7 +613,7 @@
 			const rTop = rects[ri].top ?? 0
 			const rBottom = rects[ri].bottom ?? 0
 			const rRight = rects[ri].right ?? 0
-			if (isWide.value && units.length > LINE_CHAR_COUNT) {
+			if (units.length > LINE_CHAR_COUNT) {
 				dragRects.push({
 					cid: 0,
 					origin: units[0].origin,
@@ -670,14 +708,14 @@
 
 	/** 终点字符的视觉右界（px，相对所在渲染行左缘；toRights 下发给划词组件）：
 	 *  与 selBandStyleOf/decoBandStyleOf 右缘同公式——单元等宽，行内序号须按 origin 属前/后段换算
-	 *  （宽屏合并行后段 +8 单元），行尾标点 = 整行单元宽之和。
+	 *  （两句并排时后段 +8 单元），行尾标点 = 整行单元宽之和。
 	 *  组件 view 锚点模式优先采用该值（锚点 right=单元盒右缘，比视觉右界窄） */
 	function endUnitRightPx(n : SelSpan) : number {
 		const u = poemMetrics.value.charW
 		if (n.toEnd >= LINE_CHAR_COUNT - 1) {
 			return u * unitsPerLine.value
 		}
-		const idx = isWide.value ? (n.toOrigin % 2) * LINE_CHAR_COUNT + n.toEnd : n.toEnd
+		const idx = twoSentencesPerRow.value ? (n.toOrigin % 2) * LINE_CHAR_COUNT + n.toEnd : n.toEnd
 		return (idx + 1) * u
 	}
 
@@ -915,28 +953,37 @@
 		background-color: $bai-canvas-soft;
 	}
 
-	/* 诗文展示区（设计画布外）：绝对定位占满单页剩余高度——顶部让出状态栏留白、底部让出导航占位；
+	/* 诗文展示区（设计画布外）：绝对定位铺满整页（滚动内容可到导航之下）；
 	   宽高由内联样式按窗口尺寸推导，卡片在其内水平居中 */
 	.poem-stage {
 		position: absolute;
 	}
 
-	/* 卡片滚动容器：内容高于展示区时（单/双屏）在卡片内滚动 */
+	/* 导航缩放条带：贴页面底边，承载底部导航（多屏时由内联样式整条缩放并放大布局高，高度恒为列宽口径）。
+	   须带实高：App 原生端零尺寸父层会裁掉越界的绝对定位子层，导航胶囊会只剩残段 */
+	.nav-strip {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 76px;
+	}
+
+	/* 整页滚动容器：手机端诗句换行后内容高于可用区，滚动时诗句可穿过导航胶囊之下 */
 	.poem-scroll {
 		height: 100%;
 	}
 
-	/* 竖向居中：宽屏内容高度恰为展示区高度，窄屏内容撑开后可滚动；
-	   border-box 使 min-height（展示区高）含顶部状态栏留白 padding */
+	/* 竖向留白全部由内联 padding 承担（顶部状态栏 + 居中留白、底部导航占位），
+	   不用 justify-content 居中——内容超高时居中会把首行顶出滚动区外 */
 	.poem-inner {
 		box-sizing: border-box;
 		flex-direction: column;
 		align-items: center;
-		justify-content: center;
 	}
 
-	/* 诗文卡片（白底；宽度/内边距/最小高度/圆角全部由内联样式按窗口尺寸推导，border-box 使宽度含内边距）。
-	   不设 justify-content：竖向填满由 .poem-body 的 flex:1 承担，避免居中算法在字号取整后留出上下白边 */
+	/* 诗文卡片（白底；宽度/内边距/圆角由内联样式按窗口尺寸推导，border-box 使宽度含内边距）。
+	   高度只由内容决定（行距固定），不再撑满页面——避免正文下方留出大片白底 */
 	.poem-card {
 		box-sizing: border-box;
 		flex-direction: column;
@@ -944,13 +991,10 @@
 		background-color: $bai-canvas;
 	}
 
-	/* 诗文主体：撑满卡片剩余高度（落款固定在底部），行间由 space-between 均分——
-	   字号取整后的余量自动变成行距，顶部/底部只留卡片 padding */
+	/* 诗文主体：按固定行距自然堆叠（行间留白由 .poem-line 的 margin-top 提供），不参与剩余高度分配 */
 	.poem-body {
-		flex: 1;
 		flex-direction: column;
 		align-items: center;
-		justify-content: space-between;
 	}
 
 	/* 诗行：宽度与行距由内联样式按单元宽推导；relative 作为选区高亮条（absolute）的定位基准 */
@@ -974,10 +1018,24 @@
 		font-family: $bai-font-pinyin;
 	}
 
-	/* 汉字（墨黑衬线；行高由内联样式给 ≥1.25 倍字号，防原生端字形上缘裁剪） */
+	/* 汉字（墨黑衬线；行高由内联样式给 ≥1.25 倍字号，防原生端字形上缘裁剪）。
+	   App 端 font-family 不支持逗号回退栈、只接受系统已有的单个字体名（官方文档）：
+	   - HarmonyOS：serif 泛型名与 Noto Serif CJK 家族名实测均不解析（回落黑体），
+	     由 App.uvue onLaunch 用 @ohos.font 把系统字体目录的 NotoSerifCJK-Regular.ttc
+	     （思源宋体同源字形）注册为 family「appSerif」后引用；
+	   - Android/iOS：serif 泛型名 = 系统衬线（Android 即 Noto Serif CJK）；
+	   - 其余端走令牌 $bai-font-serif 的完整回退链 */
 	.poem-char {
 		color: $bai-ink;
+		/* #ifdef APP-HARMONY */
+		font-family: appSerif;
+		/* #endif */
+		/* #ifdef APP-ANDROID || APP-IOS */
+		font-family: serif;
+		/* #endif */
+		/* #ifndef APP */
 		font-family: $bai-font-serif;
+		/* #endif */
 	}
 
 	/* 行尾标点单元：宽度/高度内联（等宽贴底，与汉字底对齐；高度 = 整行行盒高防大字号裁剪） */
@@ -987,7 +1045,15 @@
 
 	.poem-punct {
 		color: $bai-ink;
+		/* #ifdef APP-HARMONY */
+		font-family: appSerif;
+		/* #endif */
+		/* #ifdef APP-ANDROID || APP-IOS */
+		font-family: serif;
+		/* #endif */
+		/* #ifndef APP */
 		font-family: $bai-font-serif;
+		/* #endif */
 	}
 
 	/* 底部铭文（令牌 poem-meta: 元信息思源黑体，灰色；字号/间距由内联样式按单元宽推导） */

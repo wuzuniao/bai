@@ -1,19 +1,20 @@
 <template>
-	<view class="navbar-layer">
-		<view class="navbar-pill">
+	<view class="navbar-layer" :style="layerStyle">
+		<view class="navbar-pill" :style="pillStyle">
 			<view
 				v-for="(item, index) in items"
 				:key="item.key"
 				class="nav-btn"
 				:class="item.key == active ? 'nav-btn-active' : 'nav-btn-idle'"
+				:style="item.key == active ? btnActiveStyle : btnIdleStyle"
 				@click="onTap(index)"
 			>
 				<image
 					class="nav-icon"
 					:src="item.key == active ? item.iconActive : item.icon"
-					:style="'width:' + item.iconWidth + 'rpx;height:' + item.iconHeight + 'rpx'"
+					:style="iconStyles[index]"
 				/>
-				<text class="nav-text" :class="item.key == active ? 'nav-text-active' : ''">{{ navText(item.key) }}</text>
+				<text class="nav-text" :class="item.key == active ? 'nav-text-active' : ''" :style="item.key == active ? textActiveStyle : textIdleStyle">{{ navText(item.key) }}</text>
 			</view>
 		</view>
 	</view>
@@ -21,6 +22,7 @@
 
 <script setup lang="uts">
 	import type { BottomNavItem } from './navItemDefs.ts'
+	import { rpxToPx } from '@/utils/layout.uts'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（底部导航文案）
 	import '@/utils/locales/common.uts'
@@ -72,20 +74,83 @@
 
 	const emit = defineEmits(['change'])
 
+	/** 切页动画进行中标记：动画期间丢弃连点（防重复压栈；约 400ms 覆盖默认转场时长） */
+	let switching = false
+
+	/** 目标路径是否即该页面（route 可能带或不带前导斜杠，两种写法都认） */
+	function routeMatches(route : string, target : string) : boolean {
+		return route == target || '/' + route == target
+	}
+
+	/** ===== 尺寸全部按 rpx→px 换算后内联下发（不再用 CSS rpx） =====
+	 *  原因：App 端 rpx 在页面创建时按当时窗口宽换算并固化，折叠展开/旋转后已存在页面的 rpx
+	 *  不会重算（首页是常驻根页、不会重建，切到别的尺寸后导航会明显偏大/偏小）；
+	 *  本组 computed 依赖 layout.uts 的 winW（onResize 时更新），窗口尺寸一变即按新宽重算。
+	 *  这些 px 是「布局口径」——导航在页面设计画布/首页缩放条带内，仍由外层 transform 缩放。 */
+	const rpxPx = computed<number>(() : number => rpxToPx(1))
+	/** 定位层：底距 46rpx */
+	const layerStyle = computed<string>(() : string => 'bottom:' + Math.round(rpxPx.value * 46) + 'px')
+	/** 胶囊容器：padding 13rpx 20rpx */
+	const pillStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 13) + 'px ' + Math.round(rpxPx.value * 20) + 'px')
+	/** 导航项左右外边距 12rpx（英文文案较宽，收紧边距保证中英文均收进胶囊宽度） */
+	const btnMarginStyle = computed<string>(() : string => ';margin-left:' + Math.round(rpxPx.value * 12) + 'px;margin-right:' + Math.round(rpxPx.value * 12) + 'px')
+	/** 激活项：padding 20rpx 30rpx */
+	const btnActiveStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 20) + 'px ' + Math.round(rpxPx.value * 30) + 'px' + btnMarginStyle.value)
+	/** 未激活项：padding 20rpx 22rpx */
+	const btnIdleStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 20) + 'px ' + Math.round(rpxPx.value * 22) + 'px' + btnMarginStyle.value)
+	/** 文案：字号 27rpx / 行高 38rpx（激活项左侧间距 15rpx，未激活 12rpx） */
+	const textStyleBase = computed<string>(() : string => 'font-size:' + Math.round(rpxPx.value * 27) + 'px;line-height:' + Math.round(rpxPx.value * 38) + 'px')
+	const textActiveStyle = computed<string>(() : string => textStyleBase.value + ';margin-left:' + Math.round(rpxPx.value * 15) + 'px')
+	const textIdleStyle = computed<string>(() : string => textStyleBase.value + ';margin-left:' + Math.round(rpxPx.value * 12) + 'px')
+	/** 图标尺寸（逐项 rpx 宽度/高度换算，与 items 顺序对应） */
+	const iconStyles = computed<string[]>(() : string[] => {
+		const r = rpxPx.value
+		const out : string[] = []
+		for (let i = 0; i < items.length; i++) {
+			const it = items[i]
+			out.push('width:' + Math.round(it.iconWidth * r) + 'px;height:' + Math.round(it.iconHeight * r) + 'px')
+		}
+		return out
+	})
+
 	function onTap(index: number) : void {
 		// 每次点击均通知页面（如书架页借此关闭浮层菜单）
 		emit('change', index)
-		if (items[index].key == props.active) {
+		if (items[index].key == props.active || switching) {
 			return
 		}
-		// 统一经 reLaunch 进入目标页：关闭全部页面后重开目标，任一入口均为全新实例、
-		// 页面栈恒为单层（无栈残留导致的回退旧实例/动画方向不一），与 BackButton 空栈回首页同模式
-		uni.reLaunch({ url: items[index].path })
+		const target = items[index].path
+		// 目标页已在页面栈中：直接回退到它（不重建页面，复用已渲染的内容，切换零白屏）
+		const stack = getCurrentPages()
+		let found = -1
+		for (let i = 0; i < stack.length; i++) {
+			if (routeMatches(stack[i].route, target)) {
+				found = i
+				break
+			}
+		}
+		if (found >= 0) {
+			const delta = stack.length - 1 - found
+			if (delta > 0) {
+				switching = true
+				setTimeout(() : void => { switching = false }, 400)
+				uni.navigateBack({ delta: delta })
+			}
+			return
+		}
+		// 首次进入该 tab：navigateTo 压栈（原页保留在下层，新页渲染完成前屏幕上仍是旧页；
+		// 与 reLaunch/redirectTo 的「先关旧页再建新页」不同——首页含 300+ 文本节点，重建首帧约需 240ms，
+		// 那段时间整屏只剩页面背景色，即用户看到的「闪屏」）。
+		// 栈深最多三（三个 tab 各一层）：回切已在栈中的 tab 走上面 navigateBack，不重建页面
+		switching = true
+		setTimeout(() : void => { switching = false }, 400)
+		uni.navigateTo({ url: target })
 	}
 </script>
 
 <style lang="scss">
-	/* 定位层：悬浮于视口底部（App 用 absolute 落在页面根/设计画布内以参与整页缩放，小程序/Web 用 fixed 相对视口） */
+	/* 定位层：悬浮于视口底部（App 用 absolute 落在页面根/设计画布内以参与整页缩放，小程序/Web 用 fixed 相对视口）。
+	   底距/内边距/字号等尺寸不写在 CSS 里（rpx 在 App 端于页面创建时冻结），改由组件内联 px 下发 */
 	.navbar-layer {
 		/* #ifndef APP */
 		position: fixed;
@@ -95,7 +160,6 @@
 		/* #endif */
 		left: 0;
 		right: 0;
-		bottom: 46rpx;
 		flex-direction: row;
 		justify-content: center;
 	}
@@ -104,23 +168,15 @@
 	.navbar-pill {
 		flex-direction: row;
 		align-items: center;
-		padding: 13rpx 20rpx;
 		background-color: $bai-canvas;
 		border-radius: $bai-rounded-pill;
 		border: 1px solid rgba($bai-mute, 0.1);
-	}
-
-	/* 导航项：左右各留 12rpx（英文文案较宽，收紧边距保证中英文均收进胶囊宽度） */
-	.nav-btn {
-		margin-left: 12rpx;
-		margin-right: 12rpx;
 	}
 
 	/* 激活项：墨黑胶囊（Figma: padding 10x20, gap 8, 背景 墨黑令牌；水平内边距收紧防英文溢出） */
 	.nav-btn-active {
 		flex-direction: row;
 		align-items: center;
-		padding: 20rpx 30rpx;
 		background-color: $bai-ink;
 		border-radius: $bai-rounded-pill;
 	}
@@ -129,14 +185,10 @@
 	.nav-btn-idle {
 		flex-direction: row;
 		align-items: center;
-		padding: 20rpx 22rpx;
 		border-radius: $bai-rounded-pill;
 	}
 
 	.nav-text {
-		margin-left: 12rpx;
-		font-size: 27rpx;
-		line-height: 38rpx;
 		font-weight: 600;
 		color: $bai-ink;
 		lines: 1;
@@ -144,7 +196,6 @@
 	}
 
 	.nav-text-active {
-		margin-left: 15rpx;
 		color: $bai-on-primary;
 	}
 </style>

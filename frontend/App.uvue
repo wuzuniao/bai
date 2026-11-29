@@ -4,6 +4,9 @@
 	import { applyCloudPreferences } from '@/utils/books.uts'
 	import { hasAccessToken } from '@/utils/request.uts'
 	import { initLocale, t } from '@/utils/i18n.uts'
+	// #ifdef APP-HARMONY
+	import font from '@ohos.font'
+	// #endif
 	// 词典注册（公共段：导航/验证码/通用按钮）
 	import '@/utils/locales/common.uts'
 	// #ifdef APP-ANDROID || APP-HARMONY
@@ -12,6 +15,9 @@
 
 	onLaunch(() => {
 		console.log('App Launch')
+		// #ifdef APP-HARMONY
+		registerAppSerifFont()
+		// #endif
 		// 恢复上次语言选择（profile 语言开关持久化于 app_locale）
 		initLocale()
 		// WEB 端 SSO 恢复已收敛至 store 初始化（stores/user.uts loadUserFromStorage：
@@ -59,6 +65,22 @@
 	onExit(() => {
 		console.log('App Exit')
 	})
+	// #endif
+
+	// #ifdef APP-HARMONY
+	/** 注册系统衬线字体（Noto Serif CJK = 思源宋体同源字形，系统字体目录内置）为应用内 family
+	 *  「appSerif」，供诗词卡片正文/标点使用——鸿蒙端 font-family 不解析 serif 泛型名与
+	 *  Noto Serif CJK 家族名（实测均回落黑体），只能走 registerFont 运行时注册。
+	 *  FontOptions 字段为 familySrc（字体文件路径，系统目录建议 file:// 前缀）+ familyName；
+	 *  注册失败（设备无此文件等）时 CSS 名字落空、回落默认黑体，功能不受影响 */
+	function registerAppSerifFont() : void {
+		try {
+			let opts : font.FontOptions = { familySrc: 'file:///system/fonts/NotoSerifCJK-Regular.ttc', familyName: 'appSerif' }
+			font.registerFont(opts)
+		} catch (e) {
+			// 静默：注册失败沿用默认黑体
+		}
+	}
 	// #endif
 </script>
 

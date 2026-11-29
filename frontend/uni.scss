@@ -51,6 +51,11 @@ $bai-rounded-pill: 9999px; // 状态胶囊/圆形
 /* ─── 字体族（DESIGN_bai.md typography；小程序端降级系统字体） ─── */
 $bai-font-ui: 'Source Han Sans SC', 'Noto Sans SC', sans-serif; // 界面思源黑体
 $bai-font-serif: 'Source Han Serif SC', 'Noto Serif SC', '思源宋体', 'Songti SC', 'STSong', 'SimSun', serif; // 宋体栈：思源宋体优先，回落标准宋体
+// 注意：App 端 font-family 不支持逗号回退栈、只接受系统已有的单个字体名（官方文档），本令牌整串解析失败
+// 会静默回落默认黑体——App 端需按端单写：Android/iOS 用 serif（系统衬线 = Noto Serif CJK，思源宋体同源字形）；
+// HarmonyOS 的 serif 泛型名与 Noto Serif CJK 家族名实测均不解析，由 App.uvue onLaunch 用 @ohos.font 把
+// /system/fonts/NotoSerifCJK-Regular.ttc 注册为 family「appSerif」后引用（FontOptions 字段 = familySrc + familyName），
+// 写法见 index.uvue 的 .poem-char 与 ReaderControl.uvue 的 .listen-text
 $bai-font-pinyin: 'Source Han Sans SC', 'Noto Sans SC', 'Noto Sans', sans-serif; // 诗词拼音注音（黑体拉丁/音标字形完整，防回退错位）
 
 /* ─── 阴影（层级规范：静态卡片无阴影靠表层对比；以下仅浮层/悬浮件提升阴影） ─── */
