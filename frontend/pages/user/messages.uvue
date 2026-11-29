@@ -4,6 +4,7 @@
 		<!-- 顶部返回按钮 -->
 		<BackButton />
 
+		<scroll-view class="messages-page__scroll" direction="vertical" :show-scrollbar="false" @scrolltolower="onScrollBottom">
 		<view class="messages-page__canvas" :style="'padding-top:' + mainTop + 'px'">
 			<!-- 页面标题区 -->
 			<PageHeader :title="t('messages.title')" :desc="t('messages.desc')" />
@@ -71,6 +72,7 @@
 				</template>
 			</view>
 		</view>
+		</scroll-view>
 	</view>
 	</view>
 </template>
@@ -83,7 +85,8 @@
 	 *  - 数据来源：auth /api/v1/announcements（直连，未读按用户+项目独立维护）
 	 *  - 未读公告：左侧高亮竖条 + 浅色底；点击未读卡片标记已读（幂等）
 	 *  - 全部已读：一键将当前项目全部未读公告标记已读（仅存在未读时显示）
-	 *  - 分页加载：懒加载触底加载下一页（onReachBottom），无时间窗口限制
+	 *  - 分页加载：scroll-view 触底加载下一页（页面原生滚动在微信端不可用：page 高恒为
+	 *    100% 且 view 默认裁剪溢出内容，故自管滚动容器）
 	 *  - 加载中/空数据/加载失败三种状态反馈，失败可点击重试
 	 */
 	import BackButton from '@/components/common/BackButton.uvue'
@@ -213,13 +216,13 @@
 		loadAnnouncements(true)
 	})
 
-	// 触底加载下一页
-	onReachBottom(() => {
+	// 触底加载下一页（scroll-view 触底；loadingMore 兼作重复触发的防抖）
+	function onScrollBottom() : void {
 		if (hasMore.value && !loadingMore.value && !loading.value) {
 			page.value += 1
 			loadAnnouncements(false)
 		}
-	})
+	}
 </script>
 
 <style lang="scss">
@@ -235,7 +238,12 @@
 		box-sizing: border-box;
 	}
 
-	/* ===== 主内容画布（结构与 help.uvue 一致；顶部留白由内联动态值提供；宽屏限宽居中）===== */
+	/* 滚动容器：高度由设计画布剩余高度决定（返回键实高占位在其上方） */
+	.messages-page__scroll {
+		flex: 1;
+	}
+
+	/* ===== 主内容画布（结构与 help.uvue 一致；顶部留白由内联动态值提供）===== */
 	.messages-page__canvas {
 		width: 100%;
 		margin-left: auto;
@@ -244,9 +252,6 @@
 		padding-right: 48rpx;
 		padding-bottom: 64rpx;
 		box-sizing: border-box;
-		/* #ifndef APP */
-		min-height: 100vh;
-		/* #endif */
 	}
 
 	/* ===== 工具栏：分类（公告）+ 全部已读 ===== */

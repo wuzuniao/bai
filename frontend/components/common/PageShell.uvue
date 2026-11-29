@@ -1,5 +1,5 @@
 <template>
-	<view class="page-shell">
+	<view class="page-shell" :style="shellStyle">
 		<view class="design-canvas" :style="canvasStyle">
 			<BackButton />
 			<scroll-view class="page-shell__scroll" direction="vertical" :show-scrollbar="false" @scrolltolower="onScrollBottom">
@@ -20,7 +20,7 @@
 	 * 裁剪见规范 3.4）、画布左右 48rpx/底部 64rpx 内边距与 PageHeader。
 	 * center=true 用于登录/注册/找回等表单页（画布垂直居中 + 占满视口高）；
 	 * title 传空串时不渲染 PageHeader（标题在卡片内的页面）。
-	 * 站内信页为原生滚动（onReachBottom 触底分页）不适用本组件；reward 页边距
+	 * 站内信页自管骨架（scroll-view 触底分页）不适用本组件；reward 页边距
 	 * 为 Stitch 390 基准（38rpx）亦不套用。
 	 * scrolltolower 事件向上转发：宿主页触底懒加载分页（如阅读统计页排行列表），
 	 * 不监听的页面无影响。
@@ -54,6 +54,15 @@
 	const canvasStyle = computed(() : string => canvasStyleOf())
 	initWindowMetrics()
 
+	/** 组件根高度（px，布局口径）：微信端自定义组件宿主节点高度由内容决定，页面根的 flex:1 传不进来，
+	 *  `.page-shell` 的 flex:1 就失去参照 → 内部 scroll-view 高度被内容撑开、整页滚不动（2026-11-29
+	 *  微信端实测：帮助页内容被视口裁切且无法滚动）。故由组件自身撑满：canvasLayoutH() 在宽屏时返回
+	 *  缩放前布局高（窗口高/缩放比），与画布内联 height 同口径，缩放后视觉恰为一屏 */
+	const shellStyle = computed(() : string => {
+		const h = canvasLayoutH()
+		return h > 0 ? 'height:' + h + 'px' : ''
+	})
+
 	/** 横竖屏/折叠切换后重新标定画布（全端可用的页面尺寸变化回调） */
 	onResize(() : void => { syncWindowMetrics() })
 
@@ -80,16 +89,34 @@
 
 <style lang="scss">
 	.page-shell {
+		display: flex;
+		flex-direction: column;
 		flex: 1;
 		position: relative;
 		background-color: $bai-canvas-soft;
+	}
+
+	/* 设计画布高度传递：微信端自定义组件样式隔离，App.uvue 的全局 .design-canvas 规则不进入本组件，
+	   缺失时画布按内容定高、内部 scroll-view 拿不到滚动高度（与全局同款三值，改一处须同步另一处）。
+	   display/flex-direction 显式声明：组件内节点不继承 uvue 基础样式（view 默认 flex column 的假设
+	   在自定义组件里不可靠），缺 display 时下面三个 flex 值全部无效 */
+	.design-canvas {
+		display: flex;
+		flex-direction: column;
+		flex-grow: 1;
+		flex-shrink: 1;
+		flex-basis: auto;
 	}
 
 	.page-shell__scroll {
 		flex: 1;
 	}
 
+	/* display 同样需显式声明：组件内节点拿不到 uvue 基础样式，缺它时
+	   flex-direction/居中（center 模式）与纵向堆叠均不成立 */
 	.page-shell__canvas {
+		display: flex;
+		flex-direction: column;
 		width: 100%;
 		margin-left: auto;
 		margin-right: auto;
@@ -97,7 +124,6 @@
 		padding-right: 48rpx;
 		padding-bottom: 64rpx;
 		box-sizing: border-box;
-		flex-direction: column;
 	}
 
 	/* 表单页画布：垂直居中并占满视口（登录/注册/找回；App 不支持 100vh，最小高度由 appViewportH 内联注入） */

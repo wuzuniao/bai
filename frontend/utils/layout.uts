@@ -12,10 +12,6 @@ import { ref } from 'vue'
  *  注意：页面 CSS 里的 max-width 无法引用常量，以条件编译写死同值，两处必须同步修改 */
 export const CONTENT_CAP_PX = 480
 
-/** 首页（单卡片页）画布列宽：比常规内容列宽 1.33 倍——诗词卡在 480 列内只剩窗口宽的 28%，
- *  参考 H5 端观感（卡片约占窗口 5~6 成）取 640；档位上限只影响本页，导航/铃铛等自绘控件同页同比例 */
-export const HOME_CAP_PX = 640
-
 /** 全局窗口尺寸（px）：App 端没有 onResize 事件，鸿蒙折叠切换/启动旋转都会改变窗口尺寸，
  *  由 initWindowMetrics 在启动后补读几次兜底；设计画布与页面几何共用本状态（避免各页各存一份）。
  *  窄屏（窗口宽 ≤ 设计宽）时画布不介入，页面行为与改造前一致。 */
@@ -34,7 +30,7 @@ export function syncWindowMetrics() : void {
 
 /** 启动窗口尺寸补读（幂等）：App 端页面 setup 时窗口可能尚未稳定（鸿蒙启动旋转、折叠切换），
  *  延时补读三次覆盖稳定过程；其他端 onResize 可用，补读无副作用。
- *  cap：本页画布列宽（默认 480；首页传 HOME_CAP_PX）——画布与浮层换算共用，须与页面自身口径一致 */
+ *  cap：本页画布列宽（默认 CONTENT_CAP_PX）——画布与浮层换算共用，须与页面自身口径一致 */
 export function initWindowMetrics(cap : number = CONTENT_CAP_PX) : void {
 	canvasCap.value = cap
 	syncWindowMetrics()

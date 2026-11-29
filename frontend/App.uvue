@@ -71,4 +71,18 @@
 	.uni-column {
 		flex-direction: column;
 	}
+
+	/* 设计画布包裹层（utils/layout.uts 的 canvasStyleOf 宿主）：必须把页面高度继续向下传递。
+	   各页根节点（.page / .settings-page / .page-shell 等）都是 flex:1 的列容器，画布是其流内子项；
+	   画布若只按内容定高，内部 scroll-view 的 flex:1 就失去高度参照（高度被内容撑开），
+	   微信小程序端 view 默认 overflow:hidden，结果整页既滚不动也看不到溢出部分（2026-11-29 微信端实测）。
+	   shrink 必须为 1：内容高于视口时画布要收缩回容器高（内部 scroll-view 才有滚动高度），
+	   默认值 0（uvue 基础样式）会让画布被内容撑高、活动页等长页面滚不动。
+	   宽屏时画布宽高由内联样式固定（布局高 = 窗口高/缩放比，大于视口）且内联 flex-shrink:0，
+	   故基准尺寸必须保持 auto（若用 flex:1 的 0 基准会忽略内联 height，画布塌回视口高，缩放后底部留白）。 */
+	.design-canvas {
+		flex-grow: 1;
+		flex-shrink: 1;
+		flex-basis: auto;
+	}
 </style>

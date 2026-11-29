@@ -39,7 +39,7 @@
 									<text class="chapter-label" :style="'color:' + labelColor">{{ chapterAt(cid).label }}</text>
 								</view>
 								<text class="chapter-title" :style="'color:' + titleColor">{{ chapterAt(cid).contentTitle }}</text>
-								<view class="chapter-divider"></view>
+								<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
 							</view>
 							<view class="novel-body">
 								<view
@@ -86,7 +86,7 @@
 								<text class="chapter-label" :style="'color:' + labelColor">{{ chapterLabel }}</text>
 							</view>
 							<text class="chapter-title" :style="'color:' + titleColor">{{ contentTitle }}</text>
-							<view class="chapter-divider"></view>
+							<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
 						</view>
 						<view class="novel-body">
 							<view
@@ -142,7 +142,7 @@
 								<text class="chapter-label" :style="'color:' + labelColor">{{ prevChapterLabel }}</text>
 							</view>
 							<text class="chapter-title" :style="'color:' + titleColor">{{ prevChapterTitle }}</text>
-							<view class="chapter-divider"></view>
+							<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
 						</view>
 						<view class="novel-body">
 							<view
@@ -185,7 +185,7 @@
 								<text class="chapter-label" :style="'color:' + labelColor">{{ nextChapterLabel }}</text>
 							</view>
 							<text class="chapter-title" :style="'color:' + titleColor">{{ nextChapterTitle }}</text>
-							<view class="chapter-divider"></view>
+							<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
 						</view>
 						<view class="novel-body">
 							<view
@@ -323,7 +323,7 @@
 						<text class="chapter-label">{{ chapterAt(hcid).label }}</text>
 					</view>
 					<text class="chapter-title">{{ chapterAt(hcid).contentTitle }}</text>
-					<view class="chapter-divider"></view>
+					<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
 				</view>
 			</view>
 			<view v-for="mcid in measureParas" :key="'mc' + mcid">
@@ -4578,7 +4578,7 @@
 		width: 92rpx;
 		height: 8rpx;
 		border-radius: $bai-rounded-pill;
-		background-color: $bai-ink;
+		/* 颜色由运行时主题注入（内联 titleColor）：日间墨色、夜间浅色、纸张深褐随标题同色 */
 		opacity: 0.9;
 	}
 

@@ -298,15 +298,15 @@
 		return handlesVisible.value && !dragStartActive.value && !dragEndActive.value
 	})
 
-	/** 浮层宿主尺寸：宿主套设计画布时浮层用 absolute 落在画布坐标系内（画布 scale 只作用于子树，
-	 *  fixed 会脱离变换与正文错位）；宿主必须有实尺寸——零尺寸宿主会裁掉越界的 absolute 子层，
-	 *  故有选区时铺满画布、无选区时收回 0 尺寸让触摸穿透到正文（长按起选本身要能落到正文上）。 */
+	/** 浮层宿主尺寸：App 端子浮层用 absolute 落在宿主坐标系内——宿主必须有实尺寸，
+	 *  零尺寸宿主会裁掉越界的 absolute 子层；故有选区时铺满页面（pageW×pageH），
+	 *  无选区时收回 0 尺寸让触摸穿透到正文（长按起选本身要能落到正文上）。 */
 	const rootStyle = computed(() : string => {
 		// #ifdef APP
-		if (!props.hostScaled || !handlesVisible.value) {
+		if (!handlesVisible.value) {
 			return ''
 		}
-		return 'width:' + canvasLayoutW() + 'px;height:' + canvasLayoutH() + 'px'
+		return 'width:' + props.pageW + 'px;height:' + props.pageH + 'px'
 		// #endif
 		return ''
 	})
@@ -397,14 +397,17 @@
 	 *  取错右缘会把手柄甩到行尾/字头——宽度不在单字量级即判不可用，退回真实行边界估算。
 	 *  NodeInfo 字段在类型上可空，Kotlin 侧禁止可空值参与算术，统一 ?? 0 兜底 */
 	function anchorUsable(a : NodeInfo, para : NodeInfo, m : TextMetrics) : boolean {
-		const aTop = a.top ?? 0
-		const aHeight = a.height ?? 0
-		const aLeft = a.left ?? 0
-		const aWidth = (a.right ?? 0) - aLeft
-		const pTop = para.top ?? 0
-		const pLeft = para.left ?? 0
-		const pRight = para.right ?? 0
-		const pBottom = para.bottom ?? 0
+		// 宿主矩形一律经 overlay 换算为浮层坐标（布局口径）：套设计画布时 boundingClientRect 返回的是
+		// 视口口径（祖先 transform 已生效，鸿蒙三屏实测 rect.left=373.5vp 对应画布布局 137px），
+		// 不缩放时 overlayX/Y 恒等——与段落矩形的边界比较必须同口径，否则锚点恒判不可用
+		const aTop = overlayY(a.top ?? 0)
+		const aHeight = overlayY(a.bottom ?? 0) - aTop
+		const aLeft = overlayX(a.left ?? 0)
+		const aWidth = overlayX(a.right ?? 0) - aLeft
+		const pTop = overlayY(para.top ?? 0)
+		const pLeft = overlayX(para.left ?? 0)
+		const pRight = overlayX(para.right ?? 0)
+		const pBottom = overlayY(para.bottom ?? 0)
 		// 下限取 0.28 字：首页诗行尾标点单元仅 27rpx（约 0.4 字宽）需通过；0 宽异常矩形仍被拒
 		if (aWidth > m.charW * 2 || aWidth < m.charW * 0.28) {
 			return false
@@ -421,7 +424,7 @@
 
 	/** 段落实际行数（元素高度/行高反推）的最大行序号，用于钳制异常行号 */
 	function maxRowOf(para : NodeInfo, lineH : number) : number {
-		const rows = Math.round((para.height ?? 0) / lineH)
+		const rows = Math.round((overlayY(para.bottom ?? 0) - overlayY(para.top ?? 0)) / lineH)
 		return Math.max(0, rows - 1)
 	}
 
@@ -525,6 +528,11 @@
 			}
 			// 估算兜底：真实行边界优先（起点用起点段、终点用终点段——跨段时两段行断点不同，
 			// 拿起点段的断点算终点会整行错位），无实测断点时退回段内行列×排版常量
+			// 段落矩形换算为浮层坐标（布局口径）：宿主套设计画布时 rect 是视口口径（见 anchorUsable）
+			const fpLeft = overlayX(fp.left ?? 0)
+			const fpTop = overlayY(fp.top ?? 0)
+			const epLeft = overlayX(ep.left ?? 0)
+			const epTop = overlayY(ep.top ?? 0)
 			const sc = fromLineEnds != null ? rowColOfExact(span.fromStart, fromLineEnds, fromSliceFrom) : rowColSliced(span.fromStart, fromSliceFrom, m.perLine)
 			// 终点按末字符自身行列换算（+1 会落到下一行行首，单字选区拖到行尾时手柄跑到下一行左侧）
 			const ec = toLineEnds != null ? rowColOfExact(span.toEnd, toLineEnds, toSliceFrom) : rowColSliced(span.toEnd, toSliceFrom, m.perLine)
@@ -532,11 +540,11 @@
 			let endRow = ec[0]
 			// 段落绝对行号：toLineEnds/toLineRights 是整段逐行数组，切片口径行号须加回切片起始行
 			const absEndRow = toLineEnds != null ? ec[0] + absLineOf(toSliceFrom, toLineEnds) : -1
-			let startX = (fp.left ?? 0) + (fromSliceFrom == 0 && startRow == 0 ? m.indentPx : 0) + sc[1] * spacingOfRow(sc[1], m.perLine)
-			let endX = (ep.left ?? 0) + (toSliceFrom == 0 && endRow == 0 ? m.indentPx : 0) + (ec[1] + 1) * spacingOfRow(ec[1], m.perLine)
+			let startX = fpLeft + (fromSliceFrom == 0 && startRow == 0 ? m.indentPx : 0) + sc[1] * spacingOfRow(sc[1], m.perLine)
+			let endX = epLeft + (toSliceFrom == 0 && endRow == 0 ? m.indentPx : 0) + (ec[1] + 1) * spacingOfRow(ec[1], m.perLine)
 			// 选区终点恰在原生行尾时直接吸附真实行右缘，消除按均分列宽估算的末端误差
 			if (toLineRights != null && toLineEnds != null && absEndRow >= 0 && absEndRow < toLineRights.length && absEndRow < toLineEnds.length && span.toEnd == toLineEnds[absEndRow]) {
-				endX = (ep.left ?? 0) + (toLineRights[absEndRow] ?? 0)
+				endX = epLeft + (toLineRights[absEndRow] ?? 0)
 			}
 			// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
 			// 末字符右缘统一从真实行右界倒推：行宽含「”」「，」等窄字形的实际推进宽，
@@ -545,24 +553,24 @@
 			if (toLineEnds != null && toLineRights != null && absEndRow >= 0 && absEndRow < toLineEnds.length && absEndRow < toLineRights.length) {
 				const remain = toLineEnds[absEndRow] - span.toEnd
 				if (remain >= 0) {
-					endX = (ep.left ?? 0) + (toLineRights[absEndRow] ?? 0) - remain * m.charW
+					endX = epLeft + (toLineRights[absEndRow] ?? 0) - remain * m.charW
 				}
 			}
 			// 逐字推进宽（StaticLayout.getPrimaryHorizontal 缓存，段落坐标含缩进）：字符边界精确到字形，
 			// 窄引号/标点的推进宽 ≠ charW，均分/行右倒推口径的残差在此归零
 			if (fromCharX != null && span.fromStart >= 0 && span.fromStart < fromCharX.length) {
-				startX = (fp.left ?? 0) + fromCharX[span.fromStart]
+				startX = fpLeft + fromCharX[span.fromStart]
 			}
 			const endBound = span.toEnd + 1
 			if (toCharX != null && endBound >= 0 && endBound < toCharX.length) {
-				endX = (ep.left ?? 0) + toCharX[endBound]
+				endX = epLeft + toCharX[endBound]
 			}
 			// #endif
 			// 行号钳制进段落实际行数（矩形高度反推），异常值不至飞出段落
 			startRow = Math.max(0, Math.min(startRow, maxRowOf(fp, m.lineH)))
 			endRow = Math.max(0, Math.min(endRow, maxRowOf(ep, m.lineH)))
-			let startTop = (fp.top ?? 0) + startRow * m.lineH
-			let endBottom = (ep.top ?? 0) + (endRow + 1) * m.lineH
+			let startTop = fpTop + startRow * m.lineH
+			let endBottom = epTop + (endRow + 1) * m.lineH
 			// 锚点实测优先：X/Y 均直接使用真实字符边界，不再把实测结果折算回估算行高。
 			// App 原生端嵌套 text 的锚点矩形 X 含首行缩进平移、Y 为行盒口径，不可作正文划词真源；
 			// 首页诗的字符单元是 view，实测矩形精确（anchorsFromView=true）——该端只取其 x，y 仍用行估算
@@ -575,28 +583,28 @@
 			// #endif
 			if (useAnchor && anchorStart != null && anchorUsable(anchorStart, fp, m)) {
 				const asN = anchorStart!
-				startX = asN.left ?? 0
+				startX = overlayX(asN.left ?? 0)
 				if (!props.anchorsFromView) {
-					startTop = asN.top ?? 0
+					startTop = overlayY(asN.top ?? 0)
 				}
 			}
 			if (useAnchor && anchorEnd != null && anchorUsable(anchorEnd, ep, m)) {
 				const aeN = anchorEnd!
-				endX = aeN.right ?? 0
+				endX = overlayX(aeN.right ?? 0)
 				if (!props.anchorsFromView) {
-					endBottom = aeN.bottom ?? 0
+					endBottom = overlayY(aeN.bottom ?? 0)
 				}
 			}
 			// view 锚点宿主（首页诗）经 toRights 下发终点字符的「视觉右界」（字符=步进边界含单元右距、
 			// 行尾标点=内容右缘，与高亮条/拖动吸附同公式）：锚点 right=单元盒右缘，比视觉右界少 15rpx 右距，
 			// 直接采用会让松手落定比拖动预览/高亮右缘缩进半个字距——此处覆盖为视觉右界
 			if (props.anchorsFromView && useAnchor && toLineRights != null && toLineRights.length > 0) {
-				endX = (ep.left ?? 0) + (toLineRights[0] ?? 0)
+				endX = epLeft + (toLineRights[0] ?? 0)
 			}
 			// 兜底：末字符右缘不得越出段落矩形右界（首页诗行尾标点单元窄于字格步进，
 			// 按列宽前推会把手柄推到标点右侧之外；正文段落右界恒 ≥ 文本右缘，无副作用）
-			const epRight = ep.right ?? 0
-			if (epRight > (ep.left ?? 0) && endX > epRight) {
+			const epRight = overlayX(ep.right ?? 0)
+			if (epRight > epLeft && endX > epRight) {
 				endX = epRight
 			}
 			handleStartLeft.value = startX - hotH / 2
@@ -608,13 +616,13 @@
 		} else if (anchorStart != null && anchorEnd != null) {
 			const asN = anchorStart!
 			const aeN = anchorEnd!
-			// 跨章/段落矩形缺失：退回锚点绝对坐标
-			handleStartLeft.value = (asN.left ?? 0) - hotH / 2
-			handleStartTop.value = (asN.top ?? 0) - visH
-			handleEndLeft.value = (aeN.right ?? 0) - hotH / 2
-			handleEndTop.value = (aeN.bottom ?? 0) - m.lineH
-			selTopPx.value = asN.top ?? 0
-			selBottomPx.value = aeN.bottom ?? 0
+			// 跨章/段落矩形缺失：退回锚点绝对坐标（同样按视口→布局换算）
+			handleStartLeft.value = overlayX(asN.left ?? 0) - hotH / 2
+			handleStartTop.value = overlayY(asN.top ?? 0) - visH
+			handleEndLeft.value = overlayX(aeN.right ?? 0) - hotH / 2
+			handleEndTop.value = overlayY(aeN.bottom ?? 0) - m.lineH
+			selTopPx.value = overlayY(asN.top ?? 0)
+			selBottomPx.value = overlayY(aeN.bottom ?? 0)
 		} else {
 			return
 		}
@@ -1013,10 +1021,16 @@
 		// .in(proxy) 变体的回调入参为 any（与不带 in 的重载签名不同），内部再 as NodeInfo 收窄；
 		// NodeInfo 字段可空，Kotlin 侧禁可空比较/赋值给非空变量，统一 ?? 0 兜底
 		uni.createSelectorQuery().in(proxy).select('.popover-body').boundingClientRect((res : any) : void => {
-			const rect = res as NodeInfo
-			if (rect != null && (rect.width ?? 0) > 0 && (rect.height ?? 0) > 0) {
-				popoverW = rect.width ?? 0
-				popoverH = rect.height ?? 0
+			const rect = res as NodeInfo | null
+			if (rect == null) {
+				return
+			}
+			// 尺寸同样按视口→布局换算（套画布时 rect 是缩放后的视口尺寸，气泡定位/钳制用布局口径）
+			const w = overlayX(rect.right ?? 0) - overlayX(rect.left ?? 0)
+			const h = overlayY(rect.bottom ?? 0) - overlayY(rect.top ?? 0)
+			if (w > 0 && h > 0) {
+				popoverW = w
+				popoverH = h
 				popoverMeasured = true
 				relocate()
 			}
