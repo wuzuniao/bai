@@ -1,8 +1,10 @@
 <template>
 	<view class="page-shell" :style="shellStyle">
 		<view class="design-canvas" :style="canvasStyle">
-			<BackButton />
 			<scroll-view class="page-shell__scroll" direction="vertical" :show-scrollbar="false" @scrolltolower="onScrollBottom">
+				<!-- 返回键随内容滚动（放在滚动区内、不固定占住顶部）：滚动后内容直达视口顶部，
+				     不再有「与页面同色的灰色顶栏」把正文裁在下面 -->
+				<BackButton />
 				<view class="page-shell__canvas" :class="center ? 'page-shell__canvas--center' : ''" :style="'padding-top:' + mainTop + 'px' + (center && viewportH > 0 ? ';min-height:' + viewportH + 'px' : '')">
 					<PageHeader v-if="title.length > 0" :title="title" :desc="desc" />
 					<slot />
@@ -16,8 +18,9 @@
 	/**
 	 * PageShell —— 次级页面骨架组件（返回按钮 + 滚动画布 + 页头）
 	 * --------------------------------------------------------------------------
-	 * 收敛 user 子包与活动页共用的页面壳：BackButton 定位（组件实高占位，vdom 越界
-	 * 裁剪见规范 3.4）、画布左右 48rpx/底部 64rpx 内边距与 PageHeader。
+	 * 收敛 user 子包与活动页共用的页面壳：BackButton（组件实高占位，vdom 越界裁剪见
+	 * 规范 3.4；置于滚动区内随内容滚动，不固定占住顶部）、画布左右 48rpx/底部 64rpx
+	 * 内边距与 PageHeader。
 	 * center=true 用于登录/注册/找回等表单页（画布垂直居中 + 占满视口高）；
 	 * title 传空串时不渲染 PageHeader（标题在卡片内的页面）。
 	 * 站内信页自管骨架（scroll-view 触底分页）不适用本组件；reward 页边距
@@ -43,7 +46,7 @@
 
 	const emit = defineEmits(['scrolltolower'])
 
-	// 画布顶部留白：非 Web 端返回按钮已实高占位（状态栏 + 40px），画布只留按钮下 12px
+	// 画布顶部留白：非 Web 端返回按钮实高占位（状态栏 + 40px，位于滚动区内随内容滚动），画布只留按钮下 12px
 	const mainTop = ref(12)
 	// Web 端不渲染返回键，页头距顶 32px
 	// #ifdef WEB

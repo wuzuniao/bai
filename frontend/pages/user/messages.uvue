@@ -1,10 +1,9 @@
 <template>
 	<view class="messages-page">
 	<view class="design-canvas" :style="canvasStyle">
-		<!-- 顶部返回按钮 -->
-		<BackButton />
-
 		<scroll-view class="messages-page__scroll" direction="vertical" :show-scrollbar="false" @scrolltolower="onScrollBottom">
+		<!-- 顶部返回按钮：置于滚动区内随内容滚动，不固定占住顶部（无灰色顶栏遮挡正文） -->
+		<BackButton />
 		<view class="messages-page__canvas" :style="'padding-top:' + mainTop + 'px'">
 			<!-- 页面标题区 -->
 			<PageHeader :title="t('messages.title')" :desc="t('messages.desc')" />

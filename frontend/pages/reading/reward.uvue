@@ -1,10 +1,10 @@
 <template>
 	<view class="page">
 	<view class="design-canvas" :style="canvasStyle">
-		<!-- 顶部返回 + 页面标题（与用户子包次级页面统一：BackButton + PageHeader） -->
-		<BackButton />
-
 		<scroll-view class="scroll" direction="vertical" :show-scrollbar="false">
+			<!-- 顶部返回 + 页面标题（与用户子包次级页面统一：BackButton + PageHeader）；
+			     返回键置于滚动区内随内容滚动，不固定占住顶部（无灰色顶栏遮挡正文） -->
+			<BackButton />
 			<view class="main" :style="'padding-top:' + mainTop + 'px'">
 				<PageHeader :title="tr('reward.title')" :desc="tr('reward.desc')" />
 				<!-- 资产总览卡（Stitch: 今日已获 + 总资产三项） -->

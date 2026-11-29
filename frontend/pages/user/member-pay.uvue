@@ -1,23 +1,23 @@
 <template>
 	<view class="pay-page">
 	<view class="design-canvas" :style="canvasStyle">
-		<!-- 返回按钮：固定近黑背景使用 arrow-back-light（夜间白色变体）；
-		     实高占位（margin-top 撑状态栏高度 + 按钮实高），vdom 原生渲染下 absolute 越界子元素
-		     会被裁剪致点击失效（规范 3.4），不得依赖 overflow: visible 越界；
-		     定位层限宽与主内容同口径，宽屏时按钮对齐内容列而非视口缘；
-		     Web 端不渲染（浏览器自带返回，与 BackButton 同口径） -->
-		<view class="pay-page__back-cap">
-			<!-- #ifndef WEB -->
-			<view class="pay-page__back" :style="'margin-top:' + backTop + 'px'" @click="goBack">
-				<image class="pay-page__back-icon" src="/static/icons/arrow-back-light.svg" mode="aspectFit" />
-			</view>
-			<!-- #endif -->
-		</view>
-
 		<!-- 主内容：标题区 / 权益卡 / 价格区。
 		     内容总高固定（约 1124rpx），9:16 屏上超出可视区；普通 view + flex:1 居中会让内容
 		     上下溢出并被容器裁剪（APP 实测标题上半截被裁），故外层改为滚动容器：短屏滚动可达、长屏无滚动 -->
 		<scroll-view class="pay-page__scroll" direction="vertical" :show-scrollbar="false">
+			<!-- 返回按钮：固定近黑背景使用 arrow-back-light（夜间白色变体）；
+			     实高占位（margin-top 撑状态栏高度 + 按钮实高），vdom 原生渲染下 absolute 越界子元素
+			     会被裁剪致点击失效（规范 3.4），不得依赖 overflow: visible 越界；
+			     定位层限宽与主内容同口径，宽屏时按钮对齐内容列而非视口缘；
+			     置于滚动区内随内容滚动（不固定占住顶部，与其余子页同口径）；
+			     Web 端不渲染（浏览器自带返回，与 BackButton 同口径） -->
+			<view class="pay-page__back-cap">
+				<!-- #ifndef WEB -->
+				<view class="pay-page__back" :style="'margin-top:' + backTop + 'px'" @click="goBack">
+					<image class="pay-page__back-icon" src="/static/icons/arrow-back-light.svg" mode="aspectFit" />
+				</view>
+				<!-- #endif -->
+			</view>
 			<view class="pay-page__main" :style="'padding-top:' + mainTop + 'px'">
 				<view class="pay-page__heading">
 					<text class="pay-page__title">{{ t('memberpay.planName') }}</text>
