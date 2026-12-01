@@ -926,20 +926,52 @@
 		console.log('导入失败书籍：' + failedNames.join('、'))
 	}
 
+	// #ifdef APP-HARMONY
+	/**
+	 * 鸿蒙 chooseFile 会把选中文件复制到 uni-media 缓存并改名 `${时间戳}-${序号}-${原名}`，
+	 * 返回的 tempFiles[i].name 即该临时名（见运行时 uni-media app-harmony 实现），
+	 * 导入前剥掉前两段数字前缀还原原始文件名，否则书名会带上一串时间戳
+	 */
+	function originalFileName(fileName : string) : string {
+		const first = fileName.indexOf('-')
+		if (first <= 0) {
+			return fileName
+		}
+		const second = fileName.indexOf('-', first + 1)
+		if (second <= first + 1) {
+			return fileName
+		}
+		for (let i = 0; i < second; i++) {
+			if (i == first) {
+				continue
+			}
+			const c = fileName.charCodeAt(i)
+			if (c < 0x30 || c > 0x39) {
+				return fileName
+			}
+		}
+		return fileName.substring(second + 1)
+	}
+	// #endif
+
 	function startImport() : void {
 		if (importing.value) {
 			return
 		}
 		plusMenuOpen.value = false
 		closeMenus()
-		// #ifdef MP-WEIXIN || APP-ANDROID || APP-IOS
+		// #ifdef MP-WEIXIN || APP-ANDROID || APP-IOS || APP-HARMONY
 		uni.chooseFile({
 			count: 9,
 			success: (res : ChooseFileSuccess) => {
 				const items : PickedFileItem[] = []
 				for (let i = 0; i < res.tempFiles.length; i++) {
 					const f = res.tempFiles[i]
-					items.push({ name: f.name, path: f.path, size: f.size } as PickedFileItem)
+					let pickedName = f.name
+					// #ifdef APP-HARMONY
+					pickedName = originalFileName(f.name)
+					// #endif
+					items.push({ name: pickedName, path: f.path, size: f.size } as PickedFileItem)
 				}
 				handlePickedFiles(items)
 			},
@@ -1232,9 +1264,16 @@
 		transform: rotate(180deg);
 	}
 
-	/* 浮层遮罩：全屏透明，点击外部关闭菜单 */
+	/* 浮层遮罩：全屏透明，点击外部关闭菜单。
+	   App 端（含鸿蒙）必须 absolute——fixed 在原生端会脱离画布 transform 层并抢走菜单项的点击
+	   （表现为点菜单项只关菜单、执行不到回调），见项目规范 3.3 浮层约束 */
 	.menu-mask {
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		left: 0;
 		right: 0;
 		top: 0;
@@ -1786,8 +1825,14 @@
 	}
 
 	/* ===== 删除确认弹窗（ex-modal-card：白底 圆角 xl 提升阴影；遮罩半透明墨色） ===== */
+	/* App 端遮罩同样用 absolute（fixed 是拦触摸的浮层黑洞，见 .menu-mask 注释） */
 	.delete-mask {
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		left: 0;
 		right: 0;
 		top: 0;

@@ -17,7 +17,7 @@ import { scanCatalogFromText, saveCatalogForBook } from './bookcatalog.uts'
 // 分章正文（仅 APP 端；目录缓存与正文换代时同步作废旧排版缓存）
 import { splitBookToChapters } from './bookchapters.uts'
 import { clearSavedLayouts } from './paginationcache.uts'
-// #ifdef MP-WEIXIN
+// #ifdef MP-WEIXIN || APP-HARMONY
 import { decodeGbkBytes } from './gbk'
 // #endif
 // #ifdef APP
@@ -173,8 +173,80 @@ function readTextFileChunkedMp(path : string) : Promise<string> {
 }
 // #endif
 
+// #ifdef APP-HARMONY
+/** 字节区间转 latin1 形字符串（每字符=一字节，GBK 码表解码的输入形态） */
+function latin1OfBytes(bytes : Uint8Array, start : number, end : number) : string {
+	let s = ''
+	for (let i = start; i < end; i++) {
+		s += String.fromCharCode(bytes[i])
+	}
+	return s
+}
 
-/** 读取文本文件并自动识别编码（utf-8 优先，含替换符时按 GBK 重读；微信/Android 分块读规避大文件整读内存峰值，iOS 端整读无分块） */
+/**
+ * 鸿蒙端字节流是否为合法 UTF-8（只看前 READ_CHUNK_BYTES；样本恰在字符中间截断时按合法处理）。
+ * 必须按字节校验：鸿蒙 readFileSync(path,'utf-8') 遇到非法 UTF-8 不做替换字符降级，而是按码位直映
+ * 0x80-0xFF，looksMisencoded 的 U+FFFD 探测在本端失效（2026-12-01 实测 GBK 书被当成 UTF-8 导入成乱码）。
+ */
+function isUtf8Sample(bytes : Uint8Array) : boolean {
+	const n = Math.min(bytes.length, READ_CHUNK_BYTES)
+	let i = 0
+	while (i < n) {
+		const b = bytes[i]
+		if (b < 0x80) {
+			i += 1
+			continue
+		}
+		let need = 0
+		if (b >= 0xC2 && b <= 0xDF) {
+			need = 1
+		} else if (b >= 0xE0 && b <= 0xEF) {
+			need = 2
+		} else if (b >= 0xF0 && b <= 0xF4) {
+			need = 3
+		} else {
+			return false
+		}
+		if (i + need >= n) {
+			break
+		}
+		for (let k = 1; k <= need; k++) {
+			const c = bytes[i + k]
+			if (c < 0x80 || c > 0xBF) {
+				return false
+			}
+		}
+		i += need + 1
+	}
+	return true
+}
+
+/**
+ * 鸿蒙端 GBK 解码：按块交纯数据码表解码。
+ * 不能用 TextDecoder('gbk')——鸿蒙运行时 TextDecoder 忽略 encoding 参数（恒按 UTF-8 解码，见 uni-app x
+ * 运行时 text-codec.ets），GBK 会解成乱码。块尾若落在 GBK 双字节首字节上则截 1 字节到下一块配对。
+ */
+function decodeGbkHarmony(bytes : Uint8Array) : string {
+	const size = bytes.length
+	let text = ''
+	let pos = 0
+	while (pos < size) {
+		let len = Math.min(READ_CHUNK_BYTES, size - pos)
+		if (pos + len < size) {
+			const tail = bytes[pos + len - 1]
+			if (tail >= 0x81 && tail <= 0xFE) {
+				len -= 1
+			}
+		}
+		text += decodeGbkBytes(latin1OfBytes(bytes, pos, pos + len))
+		pos += len
+	}
+	return text
+}
+// #endif
+
+
+/** 读取文本文件并自动识别编码（utf-8 优先，含替换符时按 GBK 重读；微信/Android/鸿蒙分块读规避大文件整读内存峰值，iOS 端整读无分块） */
 export function readTextFile(path : string) : Promise<string> {
 	// #ifdef MP-WEIXIN
 	return new Promise<string>((resolve, reject) => {
@@ -240,6 +312,32 @@ export function readTextFile(path : string) : Promise<string> {
 			return
 		}
 		reject(new Error(t('bookparse.encodingUnsupported')))
+	})
+	// #endif
+	// #ifdef APP-HARMONY
+	return new Promise<string>((resolve, reject) => {
+		try {
+			const fsm = uni.getFileSystemManager()
+			// 先取原始字节判编码（省略 encoding 时鸿蒙返回 ArrayBuffer），UTF-8 才走 utf-8 读文本
+			const raw = fsm.readFileSync(path)
+			if (raw == null) {
+				reject(new Error(t('bookparse.readFail')))
+				return
+			}
+			const bytes = new Uint8Array(raw as ArrayBuffer)
+			if (isUtf8Sample(bytes)) {
+				const text = fsm.readFileSync(path, 'utf-8')
+				if (text == null) {
+					reject(new Error(t('bookparse.readFail')))
+					return
+				}
+				resolve(text as string)
+				return
+			}
+			resolve(decodeGbkHarmony(bytes))
+		} catch (e) {
+			reject(new Error(t('bookparse.readFail')))
+		}
 	})
 	// #endif
 	// #ifdef WEB
