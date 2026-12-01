@@ -86,15 +86,16 @@ class ReadingNote(Base):
         BIGINT, nullable=False, comment="所属书籍（user_books.id）"
     )
     note_type: Mapped[int] = mapped_column(TINYINT(1), nullable=False, comment="0=划线 1=想法")
-    # 划线定位（type=0）
+    # 历史「按段」划线定位列（type=0，已废弃不再写入）：划线现与想法同构，
+    # 用下方 from_*/to_* 列存跨段选区端点；旧行在 list_notes 读取时逐区间归一化返回
     cid: Mapped[int] = mapped_column(
-        nullable=False, default=0, server_default="0", comment="划线章 id"
+        nullable=False, default=0, server_default="0", comment="[历史] 划线章 id"
     )
     origin: Mapped[int] = mapped_column(
-        nullable=False, default=0, server_default="0", comment="划线段索引"
+        nullable=False, default=0, server_default="0", comment="[历史] 划线段索引"
     )
     ranges: Mapped[list[list[int]] | None] = mapped_column(
-        JSON, nullable=True, comment="段内字符闭区间"
+        JSON, nullable=True, comment="[历史] 段内字符闭区间（新行为 NULL）"
     )
     # 想法选区（type=1，跨章起点/终点）
     from_cid: Mapped[int] = mapped_column(

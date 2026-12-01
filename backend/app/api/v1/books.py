@@ -124,7 +124,7 @@ async def upsert_underline(
     user_id: int = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """划线按「章+段」upsert（ranges 空数组=整段划线取消）"""
+    """划线按「跨段选区端点」幂等切换（enabled=true 新增/保持、false 取消；与想法同构）"""
     result = await svc.upsert_underline(db, user_id, book_id, data)
     if result is None:
         raise _404()

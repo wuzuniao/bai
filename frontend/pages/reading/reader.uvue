@@ -304,7 +304,7 @@
 		</view>
 
 		<!-- 全局信息提示（组件化：文案/显隐/自动消失计时内聚 ReaderToast） -->
-		<ReaderToast ref="toastRef" :night="nightMode" />
+		<ReaderToast ref="toastRef" :night="nightMode" :scale="1" />
 
 		<!-- 模式切换定位遮罩（翻页 → 滚动：阅读底色全屏盖住「章首渲染 → 锚点定位」中间跳变，定位确认或超时后收起；低于控制面板层级不挡设置操作） -->
 		<view v-if="switchMask" class="switch-mask" :style="'background-color:' + readerBg"></view>
@@ -371,7 +371,7 @@
 	import { layoutSignature, loadSavedLayout, saveLayout } from '@/utils/paginationcache.uts'
 	// #endif
 	import type { Chapter, Paragraph, Bookmark, Thought, UnderlineEntry, NoteRecord, ShareQuoteCtx, SelSpan, SpanSeg, TextMetrics, ParaRect, ParaBand, ParaGeom, CharProbePara, ReaderSettings } from '@/utils/readerTypesDefs.ts'
-	import { fontOptionOf, loadStoredFontKey, setActiveBookId, loadUnderlines, loadThoughts, findUnderlineEntry, loadBookmarks, loadSettings, defaultPageTurn, fallbackPageTurn, buildNoteRecords, buildShareQuoteCtx, fetchNotesToCache, fetchBookmarksToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, buildSpanSegs } from '@/utils/readerTypes.uts'
+	import { fontOptionOf, loadStoredFontKey, setActiveBookId, loadUnderlines, loadThoughts, underlineAt, underlineRangesIn, loadBookmarks, loadSettings, defaultPageTurn, fallbackPageTurn, buildNoteRecords, buildShareQuoteCtx, fetchNotesToCache, fetchBookmarksToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PageSlice, ParaLineLayout } from '@/utils/paginationDefs.ts'
 	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx } from '@/utils/pagination.uts'
 	// #ifdef APP-ANDROID
@@ -615,10 +615,13 @@
 		})
 	}
 	const underlineStore = ref<UnderlineEntry[]>([])
-	/** 读取章+段落的划线区间（无则空列表） */
+	/** 读取章+段落的划线区间（跨段单条记录与本段求交，多条划线可覆盖同段；无则空列表） */
 	function rangesAt(cid : number, origin : number) : number[][] {
-		const e = findUnderlineEntry(underlineStore.value, cid, origin)
-		return e != null ? e.ranges : [] as number[][]
+		const paras = paragraphsOf(cid)
+		if (origin < 0 || origin >= paras.length) {
+			return [] as number[][]
+		}
+		return underlineRangesIn(underlineStore.value, cid, origin, paras[origin].text.length - 1)
 	}
 	/**
 	 * 云端笔记拉取并落当前书籍缓存（划线/想法/书签；云端为准覆盖本地，容错收口 readerTypes）。
@@ -1170,11 +1173,12 @@
 			paragraphsOf(cids[i])
 		}
 	}
-	/** 带笔记（划线/想法）的章 id 列表（笔记卡片的引用文本取自对应章段落） */
+	/** 带笔记（划线/想法）的章 id 列表（笔记卡片的引用文本取自对应章段落；跨段划线起止章都要） */
 	function noteChapterIds() : number[] {
 		const cids : number[] = []
 		for (let i = 0; i < underlineStore.value.length; i++) {
-			cids.push(underlineStore.value[i].cid)
+			cids.push(underlineStore.value[i].fromCid)
+			cids.push(underlineStore.value[i].toCid)
 		}
 		for (let i = 0; i < thoughts.value.length; i++) {
 			cids.push(thoughts.value[i].fromCid)
@@ -3546,22 +3550,8 @@
 					span = spanOfThought(hit)
 				}
 				if (span == null) {
-					const uEntry = findUnderlineEntry(underlineStore.value, spanCid, pi)
-					if (uEntry != null) {
-						for (const u of uEntry.ranges) {
-							if (charIdx >= u[0] && charIdx <= u[1]) {
-								span = {
-									fromCid: spanCid,
-									fromOrigin: pi,
-									fromStart: u[0],
-									toCid: spanCid,
-									toOrigin: pi,
-									toEnd: u[1]
-								} as SelSpan
-								break
-							}
-						}
-					}
+					// 划线为跨段单条记录：命中的是整条划线（可能跨段跨章），直接恢复其完整选区
+					span = underlineAt(underlineStore.value, spanCid, pi, charIdx)
 				}
 				if (span == null) {
 					span = {

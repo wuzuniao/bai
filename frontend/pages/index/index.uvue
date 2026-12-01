@@ -96,7 +96,7 @@
 		@share-image="onCardShareImage"
 	/>
 	<!-- 全局信息提示（复制/查询等动作反馈，固定日间样式；画布外——画布 transform 会让 fixed 层脱离错位） -->
-	<ReaderToast ref="toastRef" :night="false" />
+	<ReaderToast ref="toastRef" :night="false" :scale="toastScale" />
 	</view>
 </template>
 
@@ -107,7 +107,7 @@
 	import { READER_THEME_LIGHT } from '@/utils/theme.uts'
 	import { useUserStore, avatarSrcOf } from '@/stores/user.uts'
 	import type { SelSpan, SpanSeg, TextMetrics, ParaRect, ShareQuoteCtx, Thought, UnderlineEntry, Paragraph } from '@/utils/readerTypesDefs.ts'
-	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
+	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, underlineAt, underlineRangesIn, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PoemLine } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
 	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX } from '@/utils/layout.uts'
@@ -387,7 +387,8 @@
 		return 'left:' + ciStart * step + 'px;width:' + (ciEnd - ciStart + 1) * step + 'px'
 	}
 
-	/** 行选区覆盖区间（origin 空间：该行被覆盖的字符闭区间 [start, end]；无覆盖返回 null） */
+	/** 行选区覆盖区间（origin 空间：该行被覆盖的字符闭区间 [start, end]；无覆盖返回 null）。
+	 *  端点一律钳制进本行字符位 [0, 7]——越界坐标（历史脏数据/其他书籍笔记误写）不得把高亮条拉出卡片 */
 	function lineSelRange(origin : number) : number[] | null {
 		const s = selSpan.value
 		if (s == null) {
@@ -397,30 +398,38 @@
 		if (origin < n.fromOrigin || origin > n.toOrigin) {
 			return null
 		}
-		return [origin == n.fromOrigin ? n.fromStart : 0, origin == n.toOrigin ? n.toEnd : LINE_CHAR_COUNT - 1]
+		const st = Math.max(0, Math.min(origin == n.fromOrigin ? n.fromStart : 0, LINE_CHAR_COUNT - 1))
+		const en = Math.max(st, Math.min(origin == n.toOrigin ? n.toEnd : LINE_CHAR_COUNT - 1, LINE_CHAR_COUNT - 1))
+		return [st, en]
 	}
 
 
-	/** 行内想法条带区间（origin 空间：跨行想法在该行的投影，单段闭区间） */
+	/** 行内想法条带区间（origin 空间：跨行想法在该行的投影，单段闭区间；端点钳制进本行字符位）。
+	 *  只画虚拟书 0 的想法——镜像虽已过滤，渲染层仍显式判 cid（其他书籍的 origin 落在 0-15 时
+	 *  曾把整行/跨行蓝线画到首页诗上，即「长按后高亮位置错乱」的数据来源） */
 	function lineThoughtBands(origin : number) : number[][] {
 		const bands : number[][] = []
 		for (const t of thoughts.value) {
+			if (t.fromCid != 0 || t.toCid != 0) {
+				continue
+			}
 			if (t.fromOrigin <= origin && origin <= t.toOrigin) {
-				bands.push([t.fromOrigin == origin ? t.fromStart : 0, t.toOrigin == origin ? t.toEnd : LINE_CHAR_COUNT - 1])
+				const st = Math.max(0, Math.min(t.fromOrigin == origin ? t.fromStart : 0, LINE_CHAR_COUNT - 1))
+				const en = Math.max(st, Math.min(t.toOrigin == origin ? t.toEnd : LINE_CHAR_COUNT - 1, LINE_CHAR_COUNT - 1))
+				bands.push([st, en])
 			}
 		}
 		return bands
 	}
 
-	/** 行内划线条带区间（origin 空间：划线记录的字符区间对剔除想法覆盖段——想法优先，
-	 *  被想法覆盖的区域只显示正蓝想法线、不残留灰色划线） */
+	/** 行内划线条带区间（origin 空间：跨段单条划线与本行求交剔除想法覆盖段——想法优先，
+	 *  被想法覆盖的区域只显示正蓝想法线、不残留灰色划线；区间端点钳制进本行字符位） */
 	function lineUnderlineBands(origin : number) : number[][] {
 		let ranges : number[][] = [] as number[][]
-		for (const e of underlines.value) {
-			if (e.cid == 0 && e.origin == origin) {
-				ranges = e.ranges
-				break
-			}
+		for (const r of underlineRangesIn(underlines.value, 0, origin, LINE_CHAR_COUNT - 1)) {
+			const st = Math.max(0, Math.min(r[0], LINE_CHAR_COUNT - 1))
+			const en = Math.max(st, Math.min(r[1], LINE_CHAR_COUNT - 1))
+			ranges.push([st, en])
 		}
 		for (const b of lineThoughtBands(origin)) {
 			const next : number[][] = [] as number[][]
@@ -672,9 +681,14 @@
 			const unit = units[ci]
 			let span : SelSpan
 			const hit = thoughtAt(thoughts.value, 0, unit.origin, unit.col)
+			// 划线命中（想法优先：想法线覆盖区不参与划线判定，与渲染层剔除口径一致）
+			const ul = hit == null ? underlineAt(underlines.value, 0, unit.origin, unit.col) : null
 			if (hit != null) {
 				// 长按列命中想法区间：恢复该想法的完整选区（含划线区域）
 				span = spanOfThought(hit)
+			} else if (ul != null) {
+				// 长按列命中划线：划线为跨段单条记录，直接恢复其完整选区（含跨句/跨行端点）
+				span = ul
 			} else {
 				span = {
 					fromCid: 0,
@@ -708,14 +722,13 @@
 
 	/** 终点字符的视觉右界（px，相对所在渲染行左缘；toRights 下发给划词组件）：
 	 *  与 selBandStyleOf/decoBandStyleOf 右缘同公式——单元等宽，行内序号须按 origin 属前/后段换算
-	 *  （两句并排时后段 +8 单元），行尾标点 = 整行单元宽之和。
+	 *  （两句并排时后段 +8 单元）。行尾标点（toEnd=7）即该句第 8 单元右缘，与字单元同公式；
+	 *  不得再特判成「整行单元宽」——两句并排时前段句末会把手柄推到整行右端（尾柄落整行结尾的根因）。
 	 *  组件 view 锚点模式优先采用该值（锚点 right=单元盒右缘，比视觉右界窄） */
 	function endUnitRightPx(n : SelSpan) : number {
 		const u = poemMetrics.value.charW
-		if (n.toEnd >= LINE_CHAR_COUNT - 1) {
-			return u * unitsPerLine.value
-		}
-		const idx = twoSentencesPerRow.value ? (n.toOrigin % 2) * LINE_CHAR_COUNT + n.toEnd : n.toEnd
+		const col = Math.max(0, Math.min(n.toEnd, LINE_CHAR_COUNT - 1))
+		const idx = twoSentencesPerRow.value ? (n.toOrigin % 2) * LINE_CHAR_COUNT + col : col
 		return (idx + 1) * u
 	}
 
@@ -743,8 +756,16 @@
 			})
 	}
 
-	/** 拖动开始（组件 emit dragStarted）：幂等刷新行矩形缓存（长按已预查，此处防御布局变化） */
+	/** 拖动开始（组件 emit dragStarted）：进入行点击抑制期（1.2s 自动解除，覆盖两次拖动之间的空档）
+	 *  + 幂等刷新行矩形缓存（长按已预查，此处防御布局变化） */
 	function onDragStarted() : void {
+		lineDragRecent = true
+		if (lineTapClearTimer >= 0) {
+			clearTimeout(lineTapClearTimer)
+		}
+		lineTapClearTimer = setTimeout(() => {
+			lineDragRecent = false
+		}, 1200)
 		uni.createSelectorQuery().selectAll('.poem-line').boundingClientRect((res : any) : void => {
 			const rects = res == null ? null : (res as NodeInfo[])
 			if (rects == null) {
@@ -754,9 +775,23 @@
 		}).exec()
 	}
 
-	/** 选区变化镜像（组件 spanChanged：建立/拖动/清除同步） */
+
+
+	/** 选区变化镜像（组件 spanChanged：建立/拖动/清除同步）。
+	 *  必须克隆为**新对象**再入镜像：拖动全程组件在原 span 上原地改端点（同一引用），直接赋值会让
+	 *  selSpan 引用不变 → renderLines computed 不重算 → 高亮停旧值/丢渲染（2026-12-01 实测：
+	 *  拖动中手柄跟手但高亮不更新、松手后高亮消失）。
+	 *  同时刷新行点击抑制计时：松手合成的 click 延迟不定，窗口须从最后一次变化起算 */
 	function onSpanChanged(s : SelSpan | null) : void {
 		selSpan.value = s
+		if (lineDragRecent) {
+			if (lineTapClearTimer >= 0) {
+				clearTimeout(lineTapClearTimer)
+			}
+			lineTapClearTimer = setTimeout(() => {
+				lineDragRecent = false
+			}, 1000)
+		}
 	}
 
 	/** 清除选区（选区真源在组件，守卫避免滚动高频触发重复复位） */
@@ -857,11 +892,21 @@
 	})
 	// #endif
 
+	/** 拖动刚结束标志：鸿蒙 App 端拖动手柄松手后会在 up 落点合成一次 click，落点大概率落在诗行上
+	 *  → 行点击会当作「点正文清除选区」，把拖动结果整段清掉。
+	 *  由组件经 dragStarted 上报的时间戳驱动（见 onDragStarted），800ms 自动过期；
+	 *  不给页面根挂 touchstart（会改变手势竞争，实测导致诗行长按失灵） */
+	let lineDragRecent = false
+	let lineTapClearTimer = -1
+
 	/** 行点击：选区打开时清除（长按松手不触发 click，无冲突）；无选区时行级预筛想法后
 	 *  按点击字符单元查表换算 origin/列精判命中——弹查看卡片（锚定该行上下，与阅读页点击查看同语义） */
 	function onPoemTap(ri : number, e : any) : void {
 		// vdom 模板 $event 为 Any（项目规范 3.4），内部断言为指针事件
 		const pe = e as UniPointerEvent
+		if (lineDragRecent) {
+			return
+		}
 		// #ifdef WEB
 		// 鼠标长按命中时吞掉随后的合成 click（防止气泡出现即被行点击清除选区）
 		if (webLineTapSuppressed) {
@@ -912,10 +957,43 @@
 
 	/** ===== 首页诗笔记（虚拟书 0：进入页面锁定虚拟书，登录态云端拉取覆盖缓存，未登录/失败静默保缓存） ===== */
 
-	/** 重读笔记镜像（划线/想法装饰刷新） */
+	/** 重读笔记镜像（划线/想法装饰刷新）。
+	 *  首页镜像只收虚拟书 0 的笔记，且坐标须满足首页诗不变量（行 origin ∈ [0, 15]、列 ∈ [0, 7]）：
+	 *  其他书籍的笔记（阅读页写到同 key 的历史数据）与越界坐标只可能让首页画错线/命错区间，
+	 *  一律丢弃（只过滤镜像，不改写存储） */
 	function reloadNotesMirror() : void {
-		underlines.value = loadUnderlines()
-		thoughts.value = loadThoughts()
+		const us : UnderlineEntry[] = [] as UnderlineEntry[]
+		const lineCount = poemLines.value.length
+		for (const e of loadUnderlines()) {
+			if (e.fromCid != 0 || e.toCid != 0) {
+				continue
+			}
+			const fromOk = e.fromOrigin >= 0 && e.fromOrigin < lineCount && e.fromStart >= 0 && e.fromStart <= LINE_CHAR_COUNT - 1
+			const toOk = e.toOrigin >= 0 && e.toOrigin < lineCount && e.toEnd >= 0 && e.toEnd <= LINE_CHAR_COUNT - 1
+			if (fromOk && toOk) {
+				us.push({
+					fromCid: e.fromCid,
+					fromOrigin: e.fromOrigin,
+					fromStart: e.fromStart,
+					toCid: e.toCid,
+					toOrigin: e.toOrigin,
+					toEnd: e.toEnd
+				} as UnderlineEntry)
+			}
+		}
+		underlines.value = us
+		const ts : Thought[] = [] as Thought[]
+		for (const t of loadThoughts()) {
+			if (t.fromCid != 0 || t.toCid != 0) {
+				continue
+			}
+			const fromOk = t.fromOrigin >= 0 && t.fromOrigin < poemLines.value.length && t.fromStart >= 0 && t.fromStart <= LINE_CHAR_COUNT - 1
+			const toOk = t.toOrigin >= 0 && t.toOrigin < poemLines.value.length && t.toEnd >= 0 && t.toEnd <= LINE_CHAR_COUNT - 1
+			if (fromOk && toOk) {
+				ts.push(t)
+			}
+		}
+		thoughts.value = ts
 	}
 
 	/** 气泡写入（划线/写想法）后重读（组件 emit sync） */
@@ -930,6 +1008,13 @@
 		await fetchNotesToCache(VIRTUAL_BOOK_ID)
 		reloadNotesMirror()
 	}
+
+	/** 浮层设计缩放比：卡片在画布外，宽屏 rpx 按窗口宽无钳制放大（三屏 1.477 倍），
+	 *  提示卡片/分享预览按设计列宽口径缩回；窄屏恒 1 行为不变 */
+	const toastScale = computed(() : number => {
+		const w = canvasLayoutW()
+		return w <= CONTENT_CAP_PX ? 1 : CONTENT_CAP_PX / w
+	})
 
 	/** 气泡动作提示（复制成功/失败、查询占位，经阅读提示卡片组件展示） */
 	function showToast(msg : string) : void {

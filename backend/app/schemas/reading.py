@@ -73,21 +73,27 @@ class BookOrderBatch(BaseModel):
 
 
 class UnderlineUpsert(BaseModel):
-    """划线按「章+段」upsert（ranges 为扁平数组 [s1,e1,s2,e2,...]；空数组=整段划线取消，删除该行）"""
+    """划线按「跨段选区端点」幂等切换（与想法同构，一条划线一条记录）：
+    enabled=true 不存在则新增（已存在无操作），enabled=false 存在则删除该行"""
 
-    cid: int = Field(ge=0, le=100000)
-    origin: int = Field(ge=0, le=1000000)
-    ranges: list[int] = Field(max_length=200)
+    from_cid: int = Field(ge=0, le=100000)
+    from_origin: int = Field(ge=0, le=1000000)
+    from_start: int = Field(ge=0, le=10**7)
+    to_cid: int = Field(ge=0, le=100000)
+    to_origin: int = Field(ge=0, le=1000000)
+    to_end: int = Field(ge=0, le=10**7)
+    enabled: bool = True
 
-    @field_validator("ranges")
-    @classmethod
-    def validate_ranges(cls, v: list[int]) -> list[int]:
-        if len(v) % 2 != 0:
-            raise ValueError("划线扁平区间长度须为偶数")
-        for i in range(0, len(v), 2):
-            if v[i] < 0 or v[i + 1] < v[i] or v[i + 1] > 10**7:
-                raise ValueError("划线区间须满足 start <= end")
-        return v
+    @model_validator(mode="after")
+    def validate_order(self) -> "UnderlineUpsert":
+        """起点须不晚于终点（章/段/字符字典序）"""
+        if (self.from_cid, self.from_origin, self.from_start) > (
+            self.to_cid,
+            self.to_origin,
+            self.to_end,
+        ):
+            raise ValueError("划线起点须不晚于终点")
+        return self
 
 
 class ThoughtCreate(BaseModel):

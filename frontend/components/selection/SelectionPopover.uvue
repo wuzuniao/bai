@@ -6,30 +6,30 @@
 			<view
 				id="sel-handle-start"
 				class="sel-handle sel-handle-start"
-				:style="'left:' + handleStartLeft + 'px;top:' + handleStartTop + 'px;height:' + handleZoneH + 'px'"
+				:style="'left:' + handleStartLeft + 'px;top:' + handleStartTop + 'px;height:' + handleZoneH + 'px;' + handleHotStyle"
 				@click.stop
 				@touchstart="onStartHandleTouchStart"
 				@touchmove="onStartHandleTouchMove"
 				@touchend="onStartHandleTouchEnd"
 				@touchcancel="onStartHandleTouchEnd"
 			>
-				<view class="sel-handle-drop"></view>
-				<view class="sel-handle-tip sel-handle-tip-down"></view>
-				<view class="sel-handle-line sel-handle-line-start" :style="'height:' + handleLineH + 'px'"></view>
+				<view class="sel-handle-drop" :style="handleDropStyle"></view>
+				<view class="sel-handle-tip" :style="handleTipDownStyle"></view>
+				<view :style="handleLineFullStyle(-4)"></view>
 			</view>
 			<view
 				id="sel-handle-end"
 				class="sel-handle sel-handle-end"
-				:style="'left:' + handleEndLeft + 'px;top:' + handleEndTop + 'px;height:' + handleZoneH + 'px'"
+				:style="'left:' + handleEndLeft + 'px;top:' + handleEndTop + 'px;height:' + handleZoneH + 'px;' + handleHotStyle"
 				@click.stop
 				@touchstart="onEndHandleTouchStart"
 				@touchmove="onEndHandleTouchMove"
 				@touchend="onEndHandleTouchEnd"
 				@touchcancel="onEndHandleTouchEnd"
 			>
-				<view class="sel-handle-line" :style="'height:' + handleLineH + 'px'"></view>
-				<view class="sel-handle-tip sel-handle-tip-up"></view>
-				<view class="sel-handle-drop"></view>
+				<view :style="handleLineFullStyle(0)"></view>
+				<view class="sel-handle-tip" :style="handleTipUpStyle"></view>
+				<view class="sel-handle-drop" :style="handleDropStyle"></view>
 			</view>
 		</template>
 		<!-- 划词气泡（Stitch: 黑底圆角 12px 内边距 12x8，操作项竖排图标+文字；位置由内联绑定——水平对准选区中心、垂直置于选区上/下侧，箭头随朝向指向选区） -->
@@ -37,77 +37,77 @@
 			v-if="bubbleVisible"
 			class="selection-popover"
 			:style="'left:' + popoverLeft + 'px;top:' + popoverTop + 'px'"
-			@click="emit('dismiss')"
+			@click="onPopoverTap"
 		>
 			<!-- 气泡在选区下方时三角贴体顶朝上 -->
 			<view
 				v-if="below"
-				class="popover-arrow popover-arrow-above"
-				:style="'margin-left:' + arrowLeft + 'px;background-color:' + bg"
+				class="popover-arrow"
+				:style="arrowAboveStyle"
 			></view>
-			<view class="popover-body" :class="twoLine ? 'popover-body-two' : ''" :style="'background-color:' + bg">
+			<view class="popover-body" :class="twoLine ? 'popover-body-two' : ''" :style="popoverBodyStyle">
 				<template v-if="twoLine">
 					<view class="popover-row">
-						<view class="popover-btn" @click="onAction($event, 'copy')">
-							<image class="popover-icon" src="/static/icons/popover-copy.svg" />
-							<text class="popover-text">{{ t('sel.copy') }}</text>
+						<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'copy')">
+							<image :style="popoverIconStyle" src="/static/icons/popover-copy.svg" />
+							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.copy') }}</text>
 						</view>
-						<view class="popover-divider"></view>
-						<view class="popover-btn" @click="onAction($event, 'idea')">
-							<image class="popover-icon" src="/static/icons/popover-idea.svg" />
-							<text class="popover-text">{{ t('sel.thought') }}</text>
+						<view class="popover-divider" :style="popoverDividerStyle"></view>
+						<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'idea')">
+							<image :style="popoverIconStyle" src="/static/icons/popover-idea.svg" />
+							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.thought') }}</text>
 						</view>
-						<view class="popover-divider"></view>
-						<view class="popover-btn" @click="onAction($event, 'underline')">
-							<image class="popover-icon" src="/static/icons/popover-underline.svg" />
-							<text class="popover-text">{{ t('sel.underline') }}</text>
+						<view class="popover-divider" :style="popoverDividerStyle"></view>
+						<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'underline')">
+							<image :style="popoverIconStyle" src="/static/icons/popover-underline.svg" />
+							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.underline') }}</text>
 						</view>
 					</view>
-					<view class="popover-divider-h"></view>
+					<view class="popover-divider-h" :style="popoverDividerHStyle"></view>
 					<view class="popover-row">
-						<view class="popover-btn" @click="onAction($event, 'query')">
-							<image class="popover-icon" src="/static/icons/popover-query.svg" />
-							<text class="popover-text">{{ t('sel.query') }}</text>
+						<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'query')">
+							<image :style="popoverIconStyle" src="/static/icons/popover-query.svg" />
+							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.query') }}</text>
 						</view>
-						<view class="popover-divider"></view>
-						<view class="popover-btn" @click="onAction($event, 'share')">
-							<image class="popover-icon" src="/static/icons/popover-share.svg" />
-							<text class="popover-text">{{ t('sel.share') }}</text>
+						<view class="popover-divider" :style="popoverDividerStyle"></view>
+						<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'share')">
+							<image :style="popoverIconStyle" src="/static/icons/popover-share.svg" />
+							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.share') }}</text>
 						</view>
 					</view>
 				</template>
 				<template v-else>
-					<view class="popover-btn" @click="onAction($event, 'copy')">
-						<image class="popover-icon" src="/static/icons/popover-copy.svg" />
-						<text class="popover-text">{{ t('sel.copy') }}</text>
+					<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'copy')">
+						<image :style="popoverIconStyle" src="/static/icons/popover-copy.svg" />
+						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.copy') }}</text>
 					</view>
-					<view class="popover-divider"></view>
-					<view class="popover-btn" @click="onAction($event, 'idea')">
-						<image class="popover-icon" src="/static/icons/popover-idea.svg" />
-						<text class="popover-text">{{ t('sel.thought') }}</text>
+					<view class="popover-divider" :style="popoverDividerStyle"></view>
+					<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'idea')">
+						<image :style="popoverIconStyle" src="/static/icons/popover-idea.svg" />
+						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.thought') }}</text>
 					</view>
-					<view class="popover-divider"></view>
-					<view class="popover-btn" @click="onAction($event, 'underline')">
-						<image class="popover-icon" src="/static/icons/popover-underline.svg" />
-						<text class="popover-text">{{ t('sel.underline') }}</text>
+					<view class="popover-divider" :style="popoverDividerStyle"></view>
+					<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'underline')">
+						<image :style="popoverIconStyle" src="/static/icons/popover-underline.svg" />
+						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.underline') }}</text>
 					</view>
-					<view class="popover-divider"></view>
-					<view class="popover-btn" @click="onAction($event, 'query')">
-						<image class="popover-icon" src="/static/icons/popover-query.svg" />
-						<text class="popover-text">{{ t('sel.query') }}</text>
+					<view class="popover-divider" :style="popoverDividerStyle"></view>
+					<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'query')">
+						<image :style="popoverIconStyle" src="/static/icons/popover-query.svg" />
+						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.query') }}</text>
 					</view>
-					<view class="popover-divider"></view>
-					<view class="popover-btn" @click="onAction($event, 'share')">
-						<image class="popover-icon" src="/static/icons/popover-share.svg" />
-						<text class="popover-text">{{ t('sel.share') }}</text>
+					<view class="popover-divider" :style="popoverDividerStyle"></view>
+					<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'share')">
+						<image :style="popoverIconStyle" src="/static/icons/popover-share.svg" />
+						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.share') }}</text>
 					</view>
 				</template>
 			</view>
 			<!-- 气泡在选区上方时三角贴体底朝下 -->
 			<view
 				v-if="!below"
-				class="popover-arrow popover-arrow-below"
-				:style="'margin-left:' + arrowLeft + 'px;background-color:' + bg"
+				class="popover-arrow"
+				:style="arrowBelowStyle"
 			></view>
 		</view>
 
@@ -128,6 +128,7 @@
 			@dismiss="emit('dismiss')"
 			@toast="emit('toast', $event)"
 			@thought-view-closed="emit('thoughtViewClosed')"
+			@overlay-changed="onOverlayChanged"
 		/>
 
 		<!-- 分享卡片子组件（预览浮层 + canvas 导出内聚：打开快照/绘制/存相册经 ref 与事件接线） -->
@@ -139,6 +140,7 @@
 			:host-scaled="hostScaled"
 			@toast="emit('toast', $event)"
 			@share-image="emit('shareImage', $event)"
+			@overlay-changed="onOverlayChanged"
 		/>
 	</view>
 </template>
@@ -150,7 +152,8 @@
 	import ThoughtPanel from '@/components/selection/ThoughtPanel.uvue'
 	import ShareCard from '@/components/selection/ShareCard.uvue'
 	import { t } from '@/utils/i18n.uts'
-	import { rpxToPx, toCanvasX, toCanvasY, canvasLayoutW, canvasLayoutH } from '@/utils/layout.uts'
+	import { rpxToPx, toCanvasX, toCanvasY, canvasLayoutW, CONTENT_CAP_PX } from '@/utils/layout.uts'
+	import { READER_THEME_LIGHT } from '@/utils/theme.uts'
 	// 词典注册（划词子系统文案）
 	import '@/utils/locales/selectioncomp.uts'
 	import '@/utils/locales/common.uts'
@@ -224,6 +227,36 @@
 		return props.hostScaled ? toCanvasY(y) : y
 	}
 
+	/** ===== 浮层 UI 设计缩放（宽屏巨大化修复） =====
+	 *  首页诗与阅读页都是画布外宿主（无整页 scale）：CSS rpx 在宽屏按窗口宽无钳制放大
+	 *  （鸿蒙端实测 rpx=n/750×窗口宽vp）——三屏 1108vp 时手柄圆头 50rpx 悬出 73.9vp≈1.13 行高，
+	 *  圆头完全盖在上一行文字上，观感即「选中的不是按的字」；气泡 21rpx 文字放大 3 倍成巨字。
+	 *  浮层不参与页面画布缩放，视觉尺寸须自行按设计列宽口径（CONTENT_CAP_PX，与设计画布同源）
+	 *  缩回；窄屏恒 1，行为不变。computed 内取值（canvasLayoutW 读 winW ref）才有折叠/旋转响应式 */
+	const overlayScale = computed<number>(() : number => {
+		const w = canvasLayoutW()
+		return w <= CONTENT_CAP_PX ? 1 : CONTENT_CAP_PX / w
+	})
+	/** rpx 设计值 → 浮层内联 px（经 overlayScale 缩回设计口径；模板视觉尺寸一律经此下发） */
+	function uiPx(rpx : number) : number {
+		return Math.round(rpxToPx(rpx) * overlayScale.value)
+	}
+	/** 气泡圆角（px）：设计令牌 rounded-lg(31rpx) 经 uiPx 缩回设计口径——宽屏不再按 rpx 无钳制
+	 *  放大（原 31rpx 三屏达 46px，四角明显大于诗词卡片）；手机档 ≈14px 与卡片 13px 对齐 */
+	const popoverRadiusPx = computed<number>(() : number => uiPx(31))
+	/** 手柄色（$bai-mute 同源运行时值——SCSS 变量不可入内联样式串） */
+	const handleColor = READER_THEME_LIGHT.mutedColor
+	/** 气泡体/图标/文字/分隔线内联样式（rpx 设计值经 uiPx，宽屏缩回设计口径） */
+	const popoverBodyStyle = computed<string>(() : string => 'background-color:' + props.bg + ';border-radius:' + popoverRadiusPx.value + 'px;padding:' + uiPx(12) + 'px ' + uiPx(15) + 'px')
+	const popoverIconStyle = computed<string>(() : string => 'width:' + uiPx(31) + 'px;height:' + uiPx(31) + 'px')
+	const popoverTextStyle = computed<string>(() : string => 'margin-top:' + uiPx(6) + 'px;font-size:' + uiPx(21) + 'px')
+	const popoverDividerStyle = computed<string>(() : string => 'margin-left:' + uiPx(6) + 'px;margin-right:' + uiPx(6) + 'px;height:' + uiPx(46) + 'px')
+	/** 操作项内边距与行间水平分隔线（同口径缩回） */
+	const popoverBtnStyle = computed<string>(() : string => 'padding:' + uiPx(6) + 'px ' + uiPx(14) + 'px')
+	const popoverDividerHStyle = computed<string>(() : string => 'height:1px;margin:' + uiPx(10) + 'px ' + uiPx(15) + 'px')
+	/** 箭头方块（旋转 45° 在类里）：尺寸 20rpx、颜色同气泡体 */
+	const arrowSizeStyle = computed<string>(() : string => 'width:' + uiPx(20) + 'px;height:' + uiPx(20) + 'px;background-color:' + props.bg)
+
 
 
 	/** ===== 想法/分享子组件引用（浮层功能内聚子组件，本组件经 ref 接线转发）。
@@ -243,13 +276,11 @@
 	let popoverW = 0
 	let popoverH = 0
 	let popoverMeasured = false
-	const POPOVER_EST_W = 230
-	const POPOVER_EST_H = 52
 	/** 气泡双行布局：五项单行所需宽超过屏宽可用宽时切换，按屏宽判定一次 */
 	const twoLine = ref(false)
-	// 气泡单/双行判定（UTS script setup 顶层不支持裸块语句，块内变量提升并改名）
-	const twoLineNeedW = rpxToPx(449) + 24
-	const twoLineAvailW = props.pageW - rpxToPx(48)
+	// 气泡单/双行判定（UTS script setup 顶层不支持裸块语句，块内变量提升并改名）；需求/可用宽均按设计口径折算
+	const twoLineNeedW = uiPx(449) + uiPx(24)
+	const twoLineAvailW = props.pageW - uiPx(48)
 	twoLine.value = twoLineNeedW > twoLineAvailW
 
 	/** ===== 划词子系统（选区状态/手柄/逐字拖动吸附内聚；正文锚点与段落矩形由宿主查询回传） ===== */
@@ -266,14 +297,31 @@
 	/** 选区几何（px，视口坐标，气泡定位用）：估算即时填充，锚点实测后覆盖为真实值 */
 	const selTopPx = ref(0)
 	const selBottomPx = ref(0)
-	/** 手柄热区尺寸（rpx）：HOT 仅作热区宽度（水平居中用）；VISUAL 为圆头+三角视觉体高度（= 热区顶/底到文字边界的距离）。
-	 *  热区高度动态 = VISUAL + 行高（边界竖线贯穿整行文字），内联绑定 handleZoneH */
+	/** 手柄热区尺寸（rpx 设计值）：HOT 仅作热区宽度（水平居中用）；VISUAL 为圆头+三角视觉体高度（= 热区顶/底到文字边界的距离）。
+	 *  热区高度动态 = VISUAL + 行高（边界竖线贯穿整行文字），内联绑定 handleZoneH；
+	 *  视觉体高度经 uiPx 缩回设计口径（宽屏下行高来自宿主排版度量，不随 rpx 放大） */
 	const HANDLE_HOT_RPX = 76
 	const HANDLE_VISUAL_RPX = 50
-	/** 手柄热区高度（px，动态）：圆头+三角 50rpx + 贯穿整行的边界竖线（行高）；宽度仍 76rpx */
-	const handleZoneH = computed(() : number => rpxToPx(HANDLE_VISUAL_RPX) + props.metrics.lineH)
+	/** 手柄热区高度（px，动态）：圆头+三角 50rpx（设计口径）+ 贯穿整行的边界竖线（行高） */
+	const handleZoneH = computed(() : number => uiPx(HANDLE_VISUAL_RPX) + props.metrics.lineH)
 	/** 边界竖线高度（px）：整行行高 + 4rpx 搭接量（超出行高的部分藏进三角尖端，衔接无缝） */
-	const handleLineH = computed(() : number => props.metrics.lineH + rpxToPx(4))
+	const handleLineH = computed(() : number => props.metrics.lineH + uiPx(4))
+	/** 手柄视觉体（圆头+三角+竖线）尺寸内联样式（rpx 设计值见原样式类注释，宽屏经 uiPx 缩回；
+	 *  置于 HANDLE_* 与 handleLineH、arrowLeft 定义之后——vdom 无提升） */
+	const handleDropStyle = computed<string>(() : string => 'width:' + uiPx(34) + 'px;height:' + uiPx(34) + 'px')
+	/** 三角 border hack：底边 30rpx（左右透明边各 15）、尖高 25rpx；tip-down 顶边实色、tip-up 底边实色；
+	 *  搭接：tip-down 以 -9rpx 搭圆头；tip-up 以 -9rpx 搭圆头、-4rpx 搭竖线（圆头+三角有效高 50rpx=VISUAL） */
+	const handleTipDownStyle = computed<string>(() : string => 'border-left-width:' + uiPx(15) + 'px;border-left-style:solid;border-left-color:transparent;border-right-width:' + uiPx(15) + 'px;border-right-style:solid;border-right-color:transparent;border-top-width:' + uiPx(25) + 'px;border-top-style:solid;border-top-color:' + handleColor + ';margin-top:-' + uiPx(9) + 'px')
+	const handleTipUpStyle = computed<string>(() : string => 'border-left-width:' + uiPx(15) + 'px;border-left-style:solid;border-left-color:transparent;border-right-width:' + uiPx(15) + 'px;border-right-style:solid;border-right-color:transparent;border-bottom-width:' + uiPx(25) + 'px;border-bottom-style:solid;border-bottom-color:' + handleColor + ';margin-top:-' + uiPx(4) + 'px;margin-bottom:-' + uiPx(9) + 'px')
+	/** 边界竖线完整内联样式（高度含行高搭接；起点柄 -4rpx 上搭入三角、终点柄 0） */
+	function handleLineFullStyle(marginTop : number) : string {
+		return 'height:' + handleLineH.value + 'px;width:' + uiPx(2) + 'px;margin-top:' + (marginTop < 0 ? '-' : '') + uiPx(Math.abs(marginTop)) + 'px;background-color:' + handleColor
+	}
+	/** 手柄热区宽度（内联：视觉尺寸随设计口径缩回，宽屏不再放大） */
+	const handleHotStyle = computed<string>(() : string => 'width:' + uiPx(HANDLE_HOT_RPX) + 'px')
+	/** 箭头朝向样式：尺寸/颜色 + 露尖半格 margin ±10rpx + margin-left 内联指向焦点 */
+	const arrowAboveStyle = computed<string>(() : string => arrowSizeStyle.value + ';margin-left:' + arrowLeft.value + 'px;margin-bottom:-' + uiPx(10) + 'px')
+	const arrowBelowStyle = computed<string>(() : string => arrowSizeStyle.value + ';margin-left:' + arrowLeft.value + 'px;margin-top:-' + uiPx(10) + 'px')
 	/** 手柄拖动状态（触摸目标在 touchstart 时锁定，move/end 持续派发至该手柄；响应式供气泡显隐联动） */
 	const dragStartActive = ref(false)
 	const dragEndActive = ref(false)
@@ -298,12 +346,19 @@
 		return handlesVisible.value && !dragStartActive.value && !dragEndActive.value
 	})
 
+	/** 想法/分享浮层打开态（子组件上行）：打开时宿主链同样需要实尺寸（fixed 改 absolute 后
+	 *  遮罩落在宿主坐标系内，0×0 宿主会裁掉遮罩且点击全失效——鸿蒙实测 fixed 浮层「拦下触摸
+	 *  却不派发点击」的触摸黑洞，查看卡片/分享预览打开后无法关闭） */
+	const thoughtOverlayOpen = ref(false)
+	function onOverlayChanged(open : boolean) : void {
+		thoughtOverlayOpen.value = open
+	}
 	/** 浮层宿主尺寸：App 端子浮层用 absolute 落在宿主坐标系内——宿主必须有实尺寸，
-	 *  零尺寸宿主会裁掉越界的 absolute 子层；故有选区时铺满页面（pageW×pageH），
-	 *  无选区时收回 0 尺寸让触摸穿透到正文（长按起选本身要能落到正文上）。 */
+	 *  零尺寸宿主会裁掉越界的 absolute 子层；故有选区或想法/分享浮层打开时铺满页面（pageW×pageH），
+	 *  否则收回 0 尺寸让触摸穿透到正文（长按起选本身要能落到正文上）。 */
 	const rootStyle = computed(() : string => {
 		// #ifdef APP
-		if (!handlesVisible.value) {
+		if (!handlesVisible.value && !thoughtOverlayOpen.value) {
 			return ''
 		}
 		return 'width:' + props.pageW + 'px;height:' + props.pageH + 'px'
@@ -311,11 +366,34 @@
 		return ''
 	})
 
+	/** 拖动刚结束标志：鸿蒙 App 端手柄拖动松手后会在 up 落点合成一次 click（落点已离开手柄，
+	 *  手柄上的 @click.stop 拦不到，会冒泡到铺满根触发 dismiss——实测事件序列
+	 *  手柄touchstart→手柄touchend→根click，是「拖动后选区自动消失」的根因之一）。
+	 *  用标志而非时间窗：下一次触摸开始（根 touchstart 冒泡）才解除，click 延迟多久都能拦住 */
+	let dragTapSuppressed = false
+	function guardTapAfterDrag() : void {
+		dragTapSuppressed = true
+		setTimeout(() => {
+			dragTapSuppressed = false
+		}, 800)
+	}
+
 	/** 铺满期间宿主会拦下正文点击：点击空白即收起选区（与点正文清除选区同义） */
 	function onRootTap() : void {
+		if (dragTapSuppressed) {
+			return
+		}
 		if (selSpan.value != null) {
 			emit('dismiss')
 		}
+	}
+
+	/** 点气泡本体收起（同受拖动抑制约束：拖动松手落点在气泡上时不得收起） */
+	function onPopoverTap() : void {
+		if (dragTapSuppressed) {
+			return
+		}
+		emit('dismiss')
 	}
 
 	/** 整段字符索引 → 行列（首行缩进占 2 字：首行容量 = perLine-2，续行 = perLine） */
@@ -374,8 +452,8 @@
 		if (s.fromOrigin != s.toOrigin || s.fromCid != s.toCid) {
 			return
 		}
-		const hotH = rpxToPx(HANDLE_HOT_RPX)
-		const visH = rpxToPx(HANDLE_VISUAL_RPX)
+		const hotH = uiPx(HANDLE_HOT_RPX)
+		const visH = uiPx(HANDLE_VISUAL_RPX)
 		const m = props.metrics
 		// 选区同段内才能按排版估算；段长为建立选区时宿主提供的起点段文本长度
 		const len = beginParaLen
@@ -513,8 +591,8 @@
 	 *  此时按所在端的真实行边界换算行/列（跨段选区两端行断点不同，必须分别传入） */
 	function setAnchors(span : SelSpan, anchorStart : NodeInfo | null, anchorEnd : NodeInfo | null, fromPara : NodeInfo | null, toPara : NodeInfo | null, fromSliceFrom : number, toSliceFrom : number, fromLineEnds : number[] | null, toLineEnds : number[] | null, toLineRights : number[] | null, fromCharX : number[] | null, toCharX : number[] | null) : void {
 		const m = props.metrics
-		const hotH = rpxToPx(HANDLE_HOT_RPX)
-		const visH = rpxToPx(HANDLE_VISUAL_RPX)
+		const hotH = uiPx(HANDLE_HOT_RPX)
+		const visH = uiPx(HANDLE_VISUAL_RPX)
 		const sameChapter = span.fromCid == span.toCid
 		// UTS 无跨语句空值智能转换（Kotlin 侧不生效），可空入参先经 ! 归一为非空局部值，
 		// NodeInfo 字段读取统一 ?? 0（可空值参与算术/赋给非空字段均编译失败）
@@ -804,8 +882,8 @@
 			}
 		}
 		// 逐字吸附：被拖端落在新字符的左/右缘与行顶/行底，箭头焦点同步吸附点
-		const hotH = rpxToPx(HANDLE_HOT_RPX)
-		const visH = rpxToPx(HANDLE_VISUAL_RPX)
+		const hotH = uiPx(HANDLE_HOT_RPX)
+		const visH = uiPx(HANDLE_VISUAL_RPX)
 		selFocusX.value = snapX
 		if (isEnd) {
 			handleEndLeft.value = snapX - hotH / 2
@@ -831,8 +909,8 @@
 	function beginHandleDrag(isEnd : boolean, winX : number, winY : number) : void {
 		const touchX = overlayX(winX)
 		const touchY = overlayY(winY)
-		const hotH = rpxToPx(HANDLE_HOT_RPX)
-		const visH = rpxToPx(HANDLE_VISUAL_RPX)
+		const hotH = uiPx(HANDLE_HOT_RPX)
+		const visH = uiPx(HANDLE_VISUAL_RPX)
 		const m = props.metrics
 		if (isEnd) {
 			dragGrabDX = touchX - (handleEndLeft.value + hotH / 2)
@@ -864,6 +942,7 @@
 
 	function onStartHandleTouchEnd() : void {
 		dragStartActive.value = false
+		guardTapAfterDrag()
 		emit('queryAnchors')
 	}
 
@@ -882,6 +961,7 @@
 
 	function onEndHandleTouchEnd() : void {
 		dragEndActive.value = false
+		guardTapAfterDrag()
 		emit('queryAnchors')
 	}
 
@@ -986,15 +1066,15 @@
 		}
 		const selTop = selTopPx.value
 		const selBottom = selBottomPx.value
-		const w = popoverW > 0 ? popoverW : (twoLine.value ? rpxToPx(290) : POPOVER_EST_W)
-		const h = popoverH > 0 ? popoverH : (twoLine.value ? 100 : POPOVER_EST_H)
-		// 上下间距避开手柄视觉体：起点柄悬于行顶上方、终点柄圆头三角垂于行底下方（延伸后各 50rpx），另留 16rpx 呼吸空隙
-		const visH = rpxToPx(HANDLE_VISUAL_RPX)
-		const gapUp = visH + rpxToPx(16)
-		const gapDown = visH + rpxToPx(16)
-		const arrowH = rpxToPx(13)
+		const w = popoverW > 0 ? popoverW : (twoLine.value ? uiPx(290) : uiPx(230))
+		const h = popoverH > 0 ? popoverH : (twoLine.value ? uiPx(100) : uiPx(52))
+		// 上下间距避开手柄视觉体：起点柄悬于行顶上方、终点柄圆头三角垂于行底下方（延伸后各 50rpx 设计口径），另留 16rpx 呼吸空隙
+		const visH = uiPx(HANDLE_VISUAL_RPX)
+		const gapUp = visH + uiPx(16)
+		const gapDown = visH + uiPx(16)
+		const arrowH = uiPx(13)
 		// 水平：气泡体中心跟随焦点位置，两侧留边钳制不出屏
-		const margin = rpxToPx(24)
+		const margin = uiPx(24)
 		popoverLeft.value = Math.max(margin, Math.min(selFocusX.value - w / 2, props.pageW - margin - w))
 		// 垂直：上方放得下置上方；否则取上下空间宽裕侧（下方时箭头朝上）
 		const topSpace = selTop - gapUp - arrowH - h
@@ -1004,12 +1084,12 @@
 			popoverTop.value = Math.max(props.navTop, selTop - gapUp - arrowH - h)
 		} else {
 			below.value = true
-			popoverTop.value = Math.min(selBottom + gapDown + arrowH, props.pageH - h - rpxToPx(60))
+			popoverTop.value = Math.min(selBottom + gapDown + arrowH, props.pageH - h - uiPx(60))
 		}
 		// 箭头（20rpx 方块）指向焦点：焦点在气泡体内时对准其位置、出体时钳到边缘，左缘再扣半宽
-		const arrowMargin = rpxToPx(30)
+		const arrowMargin = uiPx(30)
 		const arrowCenter = Math.max(arrowMargin, Math.min(selFocusX.value - popoverLeft.value, w - arrowMargin))
-		arrowLeft.value = arrowCenter - rpxToPx(10)
+		arrowLeft.value = arrowCenter - uiPx(10)
 	}
 
 	/** 查询气泡体实际尺寸并校正定位（内容固定仅查一次，查询失败允许重试；组件内查询必须 .in 实例） */
@@ -1091,12 +1171,13 @@
 		delayDismiss()
 	}
 
-	/** 划线：选区段序列逐段做区间切换（已完全划线取消、否则并入）并持久化，随后通知宿主重读 */
+	/** 划线：按选区（跨段单条，与想法同构）做端点全等切换——已存在该划线则取消、否则新增 */
 	function doUnderline() : void {
-		if (props.segs.length == 0) {
+		const s = selSpan.value
+		if (s == null) {
 			return
 		}
-		applySpanUnderlineToStorage(props.segs, false)
+		applySpanUnderlineToStorage(s, false)
 		emit('sync')
 		emit('dismiss')
 	}
@@ -1160,8 +1241,10 @@
 		height: 0;
 	}
 
-	/* 划词手柄（选区两端水滴形大手柄：圆头+三角+边界竖线同色叠压连为一体；宽度 76rpx 大于视觉体便于拖动，
-	 * 高度动态内联绑定 handleZoneH（圆头三角 50rpx + 贯穿整行文字的竖线），起点柄贴行顶、终点柄贴行底） */
+	/* 划词手柄（选区两端水滴形大手柄：圆头+三角+边界竖线同色叠压连为一体；宽度/子元素尺寸已改内联
+	 * handleHotStyle/handleDropStyle/handleTipDown·UpStyle/handleLineFullStyle 下发（宽屏经 uiPx 缩回设计口径，
+	 * 76rpx 热区宽大于视觉体便于拖动；高度动态绑定 handleZoneH（圆头三角 50rpx 设计口径 + 贯穿整行文字的竖线），
+	 * 起点柄贴行顶、终点柄贴行底） */
 	.sel-handle {
 		/* #ifndef APP */
 		position: fixed;
@@ -1169,7 +1252,6 @@
 		/* #ifdef APP */
 		position: absolute;
 		/* #endif */
-		width: 76rpx;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
@@ -1177,52 +1259,14 @@
 	}
 
 	.sel-handle-drop {
-		width: 34rpx;
-		height: 34rpx;
 		border-radius: $bai-rounded-pill;
 		background-color: $bai-mute;
 	}
 
+	/* 三角 border hack 基础：零尺寸盒，边框宽/色/搭接 margin 全部内联（handleTipDown/UpStyle） */
 	.sel-handle-tip {
 		width: 0;
 		height: 0;
-		border-left-width: 15rpx;
-		border-left-style: solid;
-		border-left-color: transparent;
-		border-right-width: 15rpx;
-		border-right-style: solid;
-		border-right-color: transparent;
-	}
-
-	/* 边界竖线（手柄延伸）：贯穿整行文字（高度内联绑定 handleLineH = 行高 + 4rpx 搭接量），宽 2rpx 尽量少遮文字 */
-	.sel-handle-line {
-		width: 2rpx;
-		background-color: $bai-mute;
-	}
-
-	/* 起点柄竖线（三角在上、线在下）：上缘以 -4rpx 搭入三角尖端；终点柄线在上、三角在下，由 .sel-handle-tip-up 的 margin-top -4rpx 反向搭接 */
-	.sel-handle-line-start {
-		margin-top: -4rpx;
-	}
-
-	/* 三角底边 30rpx、高 25rpx：底边两角恰落在圆头轮廓上（圆底上方 9rpx 处弦宽恰 30rpx），侧边与圆面相切，
-	 * 衔接无豁口无尖角——底边窄于该处弦宽或搭接过浅都会让两角戳出圆外形成左右豁口；
-	 * tip-down 以 -9rpx 搭圆头；tip-up 以 -9rpx 搭圆头、-4rpx 搭竖线；
-	 * 圆头+三角有效高度 34+(25-9)=50rpx = HANDLE_VISUAL_RPX，加竖线（行高+4rpx 搭接）恰填满动态热区，
-	 * 三角尖端与文字边界精确重合；改 HANDLE_VISUAL_RPX 或本组尺寸须同步 script 侧 handleZoneH/handleLineH */
-	.sel-handle-tip-down {
-		border-top-width: 25rpx;
-		border-top-style: solid;
-		border-top-color: $bai-mute;
-		margin-top: -9rpx;
-	}
-
-	.sel-handle-tip-up {
-		border-bottom-width: 25rpx;
-		border-bottom-style: solid;
-		border-bottom-color: $bai-mute;
-		margin-top: -4rpx;
-		margin-bottom: -9rpx;
 	}
 
 	/* 划词气泡（Stitch: 黑底圆角 12px 内边距 12x8，操作项竖排图标+文字；位置由内联绑定——水平对准选区中心、垂直置于选区上/下侧，箭头随朝向指向选区） */
@@ -1240,9 +1284,7 @@
 		position: relative;
 		flex-direction: row;
 		align-items: center;
-		padding: 12rpx 15rpx;
-		/* 背景内联绑定（夜间提亮一档与暗底区分，日间墨黑） */
-		border-radius: $bai-rounded-md;
+		/* 背景/内边距/圆角内联绑定 popoverBodyStyle（圆角与诗词卡片同口径，宽屏不随 rpx 放大） */
 	}
 
 	/* 双行布局（屏宽不足以单行展开时）：行靠左、各行与按钮宽度均自适应内容，行间水平细分隔线（stretch 横贯） */
@@ -1258,54 +1300,30 @@
 
 	.popover-divider-h {
 		align-self: stretch;
-		height: 1px;
-		margin: 10rpx 15rpx;
+		/* 高度/间距内联绑定 popoverDividerHStyle */
 		background-color: rgba($bai-on-primary, 0.2);
 	}
 
 	.popover-btn {
 		flex-direction: column;
 		align-items: center;
-		padding: 6rpx 14rpx;
-	}
-
-	.popover-icon {
-		width: 31rpx;
-		height: 31rpx;
+		/* 内边距内联绑定 popoverBtnStyle */
 	}
 
 	.popover-text {
-		/* App 原生端 gap 不生效（规范 3.4）：图标与文字间距改 margin */
-		margin-top: 6rpx;
-		font-size: 21rpx;
 		font-weight: 500;
 		color: $bai-on-primary;
 	}
 
 	.popover-divider {
-		/* App 原生端 gap 不生效（规范 3.4）：按钮与竖分隔线间距改两侧 margin */
-		margin-left: 6rpx;
-		margin-right: 6rpx;
+		/* 宽 1px 不随窗口放大；margin/height 内联绑定 popoverDividerStyle */
 		width: 1px;
-		height: 46rpx;
 		background-color: rgba($bai-on-primary, 0.2);
 	}
 
-	/* 气泡箭头（体旁旋转 45° 实色小方块：一半与体重叠（同色无缝）、露出一半形成三角尖，规避 border 三角 hack 与体圆角裁剪；水平 margin-left 内联绑定指向按住位置，颜色内联绑定与体一致） */
+	/* 气泡箭头（体旁旋转 45° 实色小方块：一半与体重叠（同色无缝）、露出一半形成三角尖，规避 border 三角 hack 与体圆角裁剪；尺寸/搭接 margin/margin-left/颜色内联绑定 arrowAbove·BelowStyle） */
 	.popover-arrow {
-		width: 20rpx;
-		height: 20rpx;
 		transform: rotate(45deg);
-	}
-
-	/* 气泡在选区上方：方块贴体底，上移半格与体重叠，露出下半菱形为朝下尖 */
-	.popover-arrow-below {
-		margin-top: -10rpx;
-	}
-
-	/* 气泡在选区下方：方块贴体顶，下移半格与体重叠，露出下半菱形为朝上尖 */
-	.popover-arrow-above {
-		margin-bottom: -10rpx;
 	}
 
 </style>

@@ -1,5 +1,5 @@
 <template>
-	<view class="share-root">
+	<view class="share-root" :style="rootStyle">
 		<!-- 分享卡片预览（头像半出卡片顶部正中/产品名/引文分段排版与正文同参/想法预览限高滚动；导出为全量长图；分享按钮仅微信端） -->
 		<view v-if="shareOpen" class="share-mask" @click="closeShare">
 			<!-- 阻止冒泡：卡片/按钮上的点击不得穿透到遮罩触发 closeShare —— 否则点「微信分享」时
@@ -58,7 +58,7 @@
 	import { t } from '@/utils/i18n.uts'
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
-	import { canvasScale } from '@/utils/layout.uts'
+	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX } from '@/utils/layout.uts'
 	// 词典注册（划词子系统文案）
 	import '@/utils/locales/selectioncomp.uts'
 	import '@/utils/locales/common.uts'
@@ -91,12 +91,21 @@
 		/** 宿主页面是否套了多屏设计画布（true=预览卡片按缩放比自缩放） */
 		hostScaled: boolean
 	}>()
-	const emit = defineEmits(['toast', 'shareImage'])
+	const emit = defineEmits(['toast', 'shareImage', 'overlayChanged'])
 
-	/** 预览卡片自缩放样式：浮层在视口层（fixed）不受页面设计画布 transform 影响，画布内按缩放比
-	 *  自缩放（居中布局，缩放原点居中即保持屏幕居中） */
+	/** 预览卡片缩放比：画布内宿主用设计画布缩放比；画布外宿主（首页诗卡/阅读页）的 rpx 在宽屏按
+	 *  窗口宽无钳制放大（鸿蒙三屏 1.477 倍，卡片/头像角标/按钮全成巨物），按设计列宽口径
+	 *  CONTENT_CAP_PX 缩回；窄屏恒 1 行为不变 */
+	const popScale = computed(() : number => {
+		if (props.hostScaled) {
+			return canvasScale()
+		}
+		const w = canvasLayoutW()
+		return w <= CONTENT_CAP_PX ? 1 : CONTENT_CAP_PX / w
+	})
+	/** 预览卡片自缩放样式（居中布局，缩放原点居中即保持屏幕居中） */
 	const popStyle = computed(() : string => {
-		const k = props.hostScaled ? canvasScale() : 1
+		const k = popScale.value
 		if (k == 1) {
 			return ''
 		}
@@ -105,6 +114,23 @@
 
 	/** 分享预览展开态 */
 	const shareOpen = ref(false)
+
+	/** 分享预览打开态（上行宿主组件）：APP 端遮罩 fixed→absolute 后宿主链 share-root→sp-root 须铺满
+	 *  实尺寸，否则 0×0 父层裁掉遮罩且点击全失效（同 ThoughtPanel 的鸿蒙触摸黑洞问题）。
+	 *  置于 shareOpen 定义之后（vdom 无提升） */
+	watch(() : boolean => shareOpen.value, (open : boolean) => {
+		emit('overlayChanged', open)
+	})
+	/** 组件根内联样式：APP 端预览打开时铺满页面，否则零尺寸穿透（页面宽经 canvasLayoutW——组件无 pageW prop） */
+	const rootStyle = computed(() : string => {
+		// #ifdef APP
+		if (!shareOpen.value) {
+			return ''
+		}
+		return 'width:' + canvasLayoutW() + 'px;height:' + props.pageH + 'px'
+		// #endif
+		return ''
+	})
 	/** 转发封面导出已重试标志（真机 canvasToTempFilePath 偶发失败时整链重试一次；每次打开预览复位） */
 	let coverExportRetried = false
 	/** 最终分享用封面路径（服务端 URL 优先，上传失败回落本地临时路径；''=未定） */
@@ -134,8 +160,9 @@
 		source: '',
 		bookTitle: ''
 	} as ShareQuoteCtx)
-	/** 分享卡片预览滚动区最大高度（px）：屏高的 45% */
-	const shareCardMaxH = computed(() : number => props.pageH * 0.45)
+	/** 分享卡片预览滚动区最大高度（px）：屏高的 45%。除以缩放比——该值在 scale 前的布局坐标系内，
+	 *  缩放后视觉高度才仍是屏高的 45%（宽屏不塌成一小条） */
+	const shareCardMaxH = computed(() : number => Math.round(props.pageH * 0.45 / popScale.value))
 
 	/** 分享预览富文本运行段（文本 + 样式类；与画布绘制段 ShareRun 同源异构） */
 	type ShareViewRun = {
@@ -949,20 +976,29 @@
 
 <style lang="scss">
 	/* 组件根：零尺寸占位（fixed 子浮层相对页面视口定位）。
-	   App 端钉在页面/设计画布左上角作定位层（画布整页 scale 时 fixed 子层会脱离 transform 与正文错位） */
+	   App 端钉在页面/设计画布左上角作定位层，预览打开时经内联 rootStyle 铺满实尺寸（absolute 遮罩
+	   宿主须实尺寸）；z-index 须压过手柄(61)/气泡(60)/想法面板(90) */
 	.share-root {
 		/* #ifdef APP */
 		position: absolute;
 		left: 0;
 		top: 0;
+		z-index: 96;
 		/* #endif */
 		width: 0;
 		height: 0;
 	}
 
-	/* 分享卡片预览（居中白卡：头像/引文渐出/想法/出处，固定日间配色便于分享） */
+	/* 分享卡片预览（居中白卡：头像/引文渐出/想法/出处，固定日间配色便于分享）。
+	   App 端改 absolute 落在铺满的 share-root 坐标系内（fixed 在鸿蒙端是「拦截触摸却不派发点击」的
+	   触摸黑洞——预览打开后无法关闭，同 ThoughtPanel，2026-11-29 实测）；非 App 端保持 fixed */
 	.share-mask {
+		/* #ifndef APP */
 		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
 		left: 0;
 		right: 0;
 		top: 0;

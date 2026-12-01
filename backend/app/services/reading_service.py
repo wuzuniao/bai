@@ -237,7 +237,7 @@ class ReadingService:
 
     @staticmethod
     def _flatten_ranges(ranges: list[list[int]] | None) -> list[int]:
-        """区间对列表 → 扁平数组（传输层无嵌套数组，规避 uts2js 解析差异）"""
+        """区间对列表 → 扁平数组（历史「按段」行的归一化展开用）"""
         flat: list[int] = []
         for pair in ranges or []:
             flat.extend(pair)
@@ -245,12 +245,37 @@ class ReadingService:
 
     @staticmethod
     def underline_to_dict(note: ReadingNote) -> dict[str, Any]:
+        """新格式划线（跨段单条端点）→ 传输字典"""
         return {
             "id": note.id,
-            "cid": note.cid,
-            "origin": note.origin,
-            "ranges": ReadingService._flatten_ranges(note.ranges),
+            "from_cid": note.from_cid,
+            "from_origin": note.from_origin,
+            "from_start": note.from_start,
+            "to_cid": note.to_cid,
+            "to_origin": note.to_origin,
+            "to_end": note.to_end,
         }
+
+    @staticmethod
+    def legacy_underline_rows(note: ReadingNote) -> list[ReadingNote]:
+        """历史「按段一条 + ranges 多区间」划线行 → 逐区间拆成跨段单条新行（惰性迁移用）"""
+        rows: list[ReadingNote] = []
+        flat = ReadingService._flatten_ranges(note.ranges)
+        for i in range(0, len(flat) - 1, 2):
+            rows.append(
+                ReadingNote(
+                    user_id=note.user_id,
+                    book_id=note.book_id,
+                    note_type=ReadingService.NOTE_TYPE_UNDERLINE,
+                    from_cid=note.cid,
+                    from_origin=note.origin,
+                    from_start=flat[i],
+                    to_cid=note.cid,
+                    to_origin=note.origin,
+                    to_end=flat[i + 1],
+                )
+            )
+        return rows
 
     @staticmethod
     def thought_to_dict(note: ReadingNote) -> dict[str, Any]:
@@ -278,12 +303,35 @@ class ReadingService:
             .order_by(ReadingNote.id.asc())
         )
         notes = list(result.scalars().all())
+        underlines: list[dict[str, Any]] = []
+        migrated = False
+        for n in notes:
+            if n.note_type != self.NOTE_TYPE_UNDERLINE:
+                continue
+            if not n.ranges:
+                underlines.append(ReadingService.underline_to_dict(n))
+                continue
+            # 历史「按段一条 + ranges 多区间」行：一次性惰性迁移为跨段单条新行再返回
+            # （不迁移会让新式删除按端点永远命中不到旧行，删掉的划线下次拉取又「复活」）
+            for row in ReadingService.legacy_underline_rows(n):
+                db.add(row)
+                underlines.append(
+                    {
+                        "id": 0,
+                        "from_cid": row.from_cid,
+                        "from_origin": row.from_origin,
+                        "from_start": row.from_start,
+                        "to_cid": row.to_cid,
+                        "to_origin": row.to_origin,
+                        "to_end": row.to_end,
+                    }
+                )
+            await db.delete(n)
+            migrated = True
+        if migrated:
+            await db.commit()
         return {
-            "underlines": [
-                ReadingService.underline_to_dict(n)
-                for n in notes
-                if n.note_type == self.NOTE_TYPE_UNDERLINE
-            ],
+            "underlines": underlines,
             "thoughts": [
                 ReadingService.thought_to_dict(n)
                 for n in notes
@@ -295,7 +343,8 @@ class ReadingService:
         self, db: AsyncSession, user_id: int, book_id: int, data: UnderlineUpsert
     ) -> dict[str, Any] | None:
         """
-        划线按「章+段」upsert：ranges 空表示整段取消（删行），否则更新/写入
+        划线按「跨段选区端点」幂等切换（与想法同构，一条划线一条记录）：
+        enabled=true 不存在则新增（已存在无操作），enabled=false 存在则删除。
         返回 {id, deleted}；书籍不存在返回 None（虚拟书 0 为首页诗，直接放行）
         """
         if book_id != self.VIRTUAL_BOOK_ID and await self.get_book(db, user_id, book_id) is None:
@@ -305,30 +354,34 @@ class ReadingService:
                 ReadingNote.user_id == user_id,
                 ReadingNote.book_id == book_id,
                 ReadingNote.note_type == self.NOTE_TYPE_UNDERLINE,
-                ReadingNote.cid == data.cid,
-                ReadingNote.origin == data.origin,
+                ReadingNote.from_cid == data.from_cid,
+                ReadingNote.from_origin == data.from_origin,
+                ReadingNote.from_start == data.from_start,
+                ReadingNote.to_cid == data.to_cid,
+                ReadingNote.to_origin == data.to_origin,
+                ReadingNote.to_end == data.to_end,
             )
         )
         note = result.scalar_one_or_none()
-        if len(data.ranges) == 0:
+        if not data.enabled:
             if note is not None:
                 await db.delete(note)
                 await db.commit()
             return {"id": note.id if note is not None else 0, "deleted": True}
-        # 扁平区间 → 区间对列表落库（与前端本地存储结构一致）
-        pairs = [[data.ranges[i], data.ranges[i + 1]] for i in range(0, len(data.ranges), 2)]
-        if note is None:
-            note = ReadingNote(
-                user_id=user_id,
-                book_id=book_id,
-                note_type=self.NOTE_TYPE_UNDERLINE,
-                cid=data.cid,
-                origin=data.origin,
-                ranges=pairs,
-            )
-            db.add(note)
-        else:
-            note.ranges = pairs
+        if note is not None:
+            return {"id": note.id, "deleted": False}
+        note = ReadingNote(
+            user_id=user_id,
+            book_id=book_id,
+            note_type=self.NOTE_TYPE_UNDERLINE,
+            from_cid=data.from_cid,
+            from_origin=data.from_origin,
+            from_start=data.from_start,
+            to_cid=data.to_cid,
+            to_origin=data.to_origin,
+            to_end=data.to_end,
+        )
+        db.add(note)
         await db.commit()
         return {"id": note.id, "deleted": False}
 

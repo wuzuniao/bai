@@ -129,6 +129,75 @@ export function thoughtAt(thoughts : Thought[], cid : number, origin : number, c
 	return null
 }
 
+/** 命中某章某段落某字符位置的划线（长按恢复整个划线选区用；无命中返回 null）。
+ *  划线为跨段单条记录，位置落在记录区间内即命中，直接返回该条（含跨段端点） */
+export function underlineAt(underlines : UnderlineEntry[], cid : number, origin : number, charIdx : number) : SelSpan | null {
+	for (const u of underlines) {
+		if (comparePos(u.fromCid, u.fromOrigin, u.fromStart, cid, origin, charIdx) <= 0
+			&& comparePos(cid, origin, charIdx, u.toCid, u.toOrigin, u.toEnd) <= 0) {
+			return {
+				fromCid: u.fromCid,
+				fromOrigin: u.fromOrigin,
+				fromStart: u.fromStart,
+				toCid: u.toCid,
+				toOrigin: u.toOrigin,
+				toEnd: u.toEnd
+			} as SelSpan
+		}
+	}
+	return null
+}
+
+/** 跨段选区与某章某段落的交集（[start, end] 单元素或空数组；fullEnd = 该段末字符索引）。
+ *  同章取起止段之间、起点章取起点段及之后、终点章取终点段及之前、中间章全段；
+ *  同章同段先校验章（否则每章同序号段落都会命中，跨章串染） */
+export function spanRangeIn(s : SelSpan, cid : number, origin : number, fullEnd : number) : number[] {
+	const empty : number[] = [] as number[]
+	if (fullEnd < 0) {
+		return empty
+	}
+	if (s.fromCid == s.toCid && s.fromOrigin == s.toOrigin) {
+		if (cid != s.fromCid) {
+			return empty
+		}
+		return origin == s.fromOrigin ? [s.fromStart, s.toEnd] : empty
+	}
+	if (cid == s.fromCid && cid == s.toCid) {
+		if (origin >= s.fromOrigin && origin <= s.toOrigin) {
+			return [origin == s.fromOrigin ? s.fromStart : 0, origin == s.toOrigin ? s.toEnd : fullEnd]
+		}
+		return empty
+	}
+	if (cid == s.fromCid) {
+		if (origin >= s.fromOrigin) {
+			return [origin == s.fromOrigin ? s.fromStart : 0, fullEnd]
+		}
+		return empty
+	}
+	if (cid == s.toCid) {
+		if (origin <= s.toOrigin) {
+			return [0, origin == s.toOrigin ? s.toEnd : fullEnd]
+		}
+		return empty
+	}
+	if (cid > s.fromCid && cid < s.toCid) {
+		return [0, fullEnd]
+	}
+	return empty
+}
+
+/** 某章某段落在全部划线记录中的覆盖区间列表（多条划线可覆盖同一段，各自返回；供渲染逐段取交集） */
+export function underlineRangesIn(underlines : UnderlineEntry[], cid : number, origin : number, fullEnd : number) : number[][] {
+	const out : number[][] = []
+	for (const u of underlines) {
+		const r = spanRangeIn(u, cid, origin, fullEnd)
+		if (r.length == 2) {
+			out.push(r)
+		}
+	}
+	return out
+}
+
 /** 选区关联想法内容（区间与选区相交的首个想法，拖动微调后仍关联；无则空串） */
 export function thoughtTextOfSpan(s : SelSpan, thoughts : Thought[]) : string {
 	const n = normalizeSpan(s)
@@ -211,29 +280,44 @@ function bookScopedKey(prefix : string) : string | null {
 
 // ==================== 本地缓存 JSON 解析（JSON.parse<Array<自定义类型>> 在微信小程序产物中会运行时引用 import type 擦除后的类型名致 ReferenceError，故统一经 UTSJSONObject 手动映射；损坏项跳过） ====================
 
-/** 划线缓存 JSON → UnderlineEntry 列表 */
+/** 划线缓存 JSON → UnderlineEntry 列表（跨段单条格式）。
+ *  兼容旧「按段一条」格式（{cid, origin, ranges:[[s,e]]}）：每个区间拆成一条同段记录，
+ *  读入即完成升级，下次写入自然落新格式 */
 function underlinesFromStored(raw : string) : UnderlineEntry[] {
 	const list : UnderlineEntry[] = []
 	const arr = JSON.parse<UTSJSONObject[]>(raw)
 	if (arr != null) {
 		for (let i = 0; i < arr.length; i++) {
 			const o = arr[i]
+			const fromCid = o.getNumber('fromCid')
+			if (fromCid != null) {
+				const fromOrigin = o.getNumber('fromOrigin')
+				const fromStart = o.getNumber('fromStart')
+				const toCid = o.getNumber('toCid')
+				const toOrigin = o.getNumber('toOrigin')
+				const toEnd = o.getNumber('toEnd')
+				if (fromOrigin == null || fromStart == null || toCid == null || toOrigin == null || toEnd == null) {
+					continue
+				}
+				list.push({ fromCid: fromCid, fromOrigin: fromOrigin, fromStart: fromStart, toCid: toCid, toOrigin: toOrigin, toEnd: toEnd } as UnderlineEntry)
+				continue
+			}
+			// 旧格式升级
 			const cid = o.getNumber('cid')
 			const origin = o.getNumber('origin')
 			if (cid == null || origin == null) {
 				continue
 			}
-			const ranges : number[][] = []
 			const rawRanges = o.getArray('ranges')
-			if (rawRanges != null) {
-				for (let j = 0; j < rawRanges.length; j++) {
-					const pair = rawRanges[j] as Array<number>
-					if (pair.length >= 2) {
-						ranges.push([pair[0], pair[1]])
-					}
+			if (rawRanges == null) {
+				continue
+			}
+			for (let j = 0; j < rawRanges.length; j++) {
+				const pair = rawRanges[j] as Array<number>
+				if (pair.length >= 2) {
+					list.push({ fromCid: cid, fromOrigin: origin, fromStart: pair[0], toCid: cid, toOrigin: origin, toEnd: pair[1] } as UnderlineEntry)
 				}
 			}
-			list.push({ cid: cid, origin: origin, ranges: ranges } as UnderlineEntry)
 		}
 	}
 	return list
@@ -376,23 +460,30 @@ export function saveBookmarksToStorage(list : Bookmark[]) : void {
 
 // ==================== 云端拉取结果落缓存（打开书籍时调用，云端为准覆盖本地） ====================
 
-/** 云端划线对象 → UnderlineEntry（ranges 为扁平数组 [s1,e1,...]） */
+/** 云端划线对象 → UnderlineEntry（跨段单条：from_cid 等端点字段）。
+ *  兼容旧「按段一条」返回（{cid, origin, ranges:扁平数组}）：此处只取首个区间，多区间由
+ *  underlinesFromCloudData 按段展开插入（返回类型为单条，避免引入数组返回） */
 export function underlineFromCloud(obj : UTSJSONObject) : UnderlineEntry | null {
+	const fromCid = obj.getNumber('from_cid')
+	if (fromCid != null) {
+		const fromOrigin = obj.getNumber('from_origin')
+		const fromStart = obj.getNumber('from_start')
+		const toCid = obj.getNumber('to_cid')
+		const toOrigin = obj.getNumber('to_origin')
+		const toEnd = obj.getNumber('to_end')
+		if (fromOrigin == null || fromStart == null || toCid == null || toOrigin == null || toEnd == null) {
+			return null
+		}
+		return { fromCid: fromCid, fromOrigin: fromOrigin, fromStart: fromStart, toCid: toCid, toOrigin: toOrigin, toEnd: toEnd } as UnderlineEntry
+	}
+	// 旧格式（服务端未归一化时的兜底）：每段只取首个区间
 	const cid = obj.getNumber('cid')
 	const origin = obj.getNumber('origin')
-	if (cid == null || origin == null) {
+	const flat = obj.getArray<number>('ranges')
+	if (cid == null || origin == null || flat == null || flat.length < 2) {
 		return null
 	}
-	const ranges : number[][] = []
-	const flat = obj.getArray<number>('ranges')
-	if (flat != null) {
-		let i = 0
-		while (i + 1 < flat.length) {
-			ranges.push([flat[i], flat[i + 1]])
-			i += 2
-		}
-	}
-	return { cid: cid, origin: origin, ranges: ranges } as UnderlineEntry
+	return { fromCid: cid, fromOrigin: origin, fromStart: flat[0], toCid: cid, toOrigin: origin, toEnd: flat[1] } as UnderlineEntry
 }
 
 /** 云端想法对象 → Thought */
@@ -457,15 +548,31 @@ export function storeBookmarks(list : Bookmark[]) : void {
 
 // ==================== 云端笔记/书签拉取落缓存（打开书籍与首页诗共用，云端为准覆盖本地） ====================
 
-/** 云端 notes 响应 data → 划线列表（缺省/损坏项跳过） */
+/** 云端 notes 响应 data → 划线列表（缺省/损坏项跳过；旧「按段+扁平多区间」格式逐区间展开） */
 function underlinesFromCloudData(data : UTSJSONObject) : UnderlineEntry[] {
 	const list : UnderlineEntry[] = []
 	const raw = data.getArray('underlines')
 	if (raw != null) {
 		raw.forEach((el) => {
-			const e = underlineFromCloud(el as UTSJSONObject)
-			if (e != null) {
-				list.push(e)
+			const o = el as UTSJSONObject
+			if (o.getNumber('from_cid') != null) {
+				const e = underlineFromCloud(o)
+				if (e != null) {
+					list.push(e)
+				}
+				return
+			}
+			// 旧格式：cid/origin/ranges 扁平数组，每个区间拆一条同段记录
+			const cid = o.getNumber('cid')
+			const origin = o.getNumber('origin')
+			const flat = o.getArray<number>('ranges')
+			if (cid == null || origin == null || flat == null) {
+				return
+			}
+			let i = 0
+			while (i + 1 < flat.length) {
+				list.push({ fromCid: cid, fromOrigin: origin, fromStart: flat[i], toCid: cid, toOrigin: origin, toEnd: flat[i + 1] } as UnderlineEntry)
+				i += 2
 			}
 		})
 	}
@@ -588,25 +695,16 @@ export function countCachedNotes(bookId : number) : number {
 	return n
 }
 
-/** 查找章+段落的划线记录 */
-export function findUnderlineEntry(list : UnderlineEntry[], cid : number, origin : number) : UnderlineEntry | null {
+/** 查找与选区端点完全一致的划线记录（跨段单条，端点全等即同一条） */
+export function sameUnderlineIndex(list : UnderlineEntry[], s : SelSpan) : number {
 	for (let i = 0; i < list.length; i++) {
 		const e = list[i]
-		if (e.cid == cid && e.origin == origin) {
-			return e
+		if (e.fromCid == s.fromCid && e.fromOrigin == s.fromOrigin && e.fromStart == s.fromStart
+			&& e.toCid == s.toCid && e.toOrigin == s.toOrigin && e.toEnd == s.toEnd) {
+			return i
 		}
 	}
-	return null
-}
-
-/** 划线区间扁平化（云端传输格式 [s1,e1,s2,e2,...]） */
-function flatRanges(entry : UnderlineEntry) : number[] {
-	const flat : number[] = []
-	for (const u of entry.ranges) {
-		flat.push(u[0])
-		flat.push(u[1])
-	}
-	return flat
+	return -1
 }
 
 /** 书签列表 → 云端传输项（[{chapter_id, page_index}]） */
@@ -622,80 +720,46 @@ function bookmarksToCloudItems(list : Bookmark[]) : UTSJSONObject[] {
 }
 
 /**
- * 对划线记录表应用单段区间（原地修改并返回是否需要持久化）：
- * add=true 恒并入（写想法时确保划线），add=false 为切换（选中区域已完全划线则取消）；
- * 区间清空的记录整条移除，避免存储留空壳
+ * 划线切换（跨段单条，与想法记录同构）：选区端点与已有记录完全一致即同一条——
+ * add=true 时不存在则新增（已存在无操作），add=false 时为切换（已存在则删除，否则新增，
+ * 保证气泡「划线」对未划线选区是加线、对已划线选区是取消）
  */
-function applySegUnderline(list : UnderlineEntry[], cid : number, origin : number, start : number, end : number, add : boolean) : void {
-	let entry = findUnderlineEntry(list, cid, origin)
-	if (entry == null) {
-		entry = { cid: cid, origin: origin, ranges: [] } as UnderlineEntry
-		list.push(entry)
-	}
-	let covered = 0
-	for (const u of entry.ranges) {
-		const lo = Math.max(u[0], start)
-		const hi = Math.min(u[1] + 1, end + 1)
-		if (hi > lo) {
-			covered += hi - lo
-		}
-	}
-	const isCovered = covered == end - start + 1
-	const result : number[][] = []
-	for (const u of entry.ranges) {
-		if (u[1] < start || u[0] > end) {
-			result.push(u)
-			continue
-		}
-		if (u[0] < start) {
-			result.push([u[0], start - 1])
-		}
-		if (u[1] > end) {
-			result.push([end + 1, u[1]])
-		}
-	}
-	if (add || !isCovered) {
-		result.push([start, end])
-	}
-	entry.ranges = result
-	if (entry.ranges.length == 0) {
-		const idx = list.indexOf(entry)
-		if (idx >= 0) {
-			list.splice(idx, 1)
-		}
-	}
-}
-
-/** 选区跨段划线应用：按段序列逐段写入当前书籍缓存，被改动段逐段云端 upsert（划线/写想法共用收口） */
-export function applySpanUnderlineToStorage(segs : SpanSeg[], add : boolean) : void {
+export function applySpanUnderlineToStorage(span : SelSpan, add : boolean) : void {
 	const key = bookScopedKey(UNDERLINE_STORAGE_KEY)
 	if (key == null) {
 		return
 	}
+	const s = normalizeSpan(span)
+	if (comparePos(s.fromCid, s.fromOrigin, s.fromStart, s.toCid, s.toOrigin, s.toEnd) == 0
+		&& s.fromStart > s.toEnd) {
+		return
+	}
 	const list = loadUnderlines()
-	// 被改动段去重登记（同段可被多个切片命中），结束后按最终区间云端同步
-	const touched : string[] = []
-	for (const seg of segs) {
-		if (seg.end < seg.start) {
-			continue
+	const idx = sameUnderlineIndex(list, s)
+	let enabled = false
+	if (idx >= 0) {
+		if (!add) {
+			// 已存在且是切换语义 → 取消
+			list.splice(idx, 1)
+			enabled = false
+		} else {
+			enabled = true
 		}
-		applySegUnderline(list, seg.cid, seg.origin, seg.start, seg.end, add)
-		const k = seg.cid.toString() + ':' + seg.origin.toString()
-		if (touched.indexOf(k) < 0) {
-			touched.push(k)
-		}
+	} else {
+		list.push({
+			fromCid: s.fromCid,
+			fromOrigin: s.fromOrigin,
+			fromStart: s.fromStart,
+			toCid: s.toCid,
+			toOrigin: s.toOrigin,
+			toEnd: s.toEnd
+		} as UnderlineEntry)
+		enabled = true
 	}
 	uni.setStorageSync(key, JSON.stringify(list))
 	// 云端同步条件：锁定的虚拟书 0（首页诗）与真实书同步，离线待同步书籍（负数 id）不同步
 	if (bookLocked && activeBookId >= 0) {
-		for (const k of touched) {
-			const sep = k.indexOf(':')
-			const cid = parseInt(k.substring(0, sep))
-			const origin = parseInt(k.substring(sep + 1))
-			// 云端传输为扁平区间（[s1,e1,s2,e2]），本地存储保持区间对结构不变
-			const entry = findUnderlineEntry(list, cid, origin)
-			syncQuiet(upsertUnderline(activeBookId, cid, origin, entry != null ? flatRanges(entry) : [] as number[]))
-		}
+		syncQuiet(upsertUnderline(activeBookId, s.fromCid, s.fromOrigin, s.fromStart, s.toCid, s.toOrigin, s.toEnd, enabled))
 	}
 }
 
@@ -730,11 +794,10 @@ async function migrateUnderlinesStorage(oldId : number, newId : number) : Promis
 	}
 	const list = underlinesFromStored(raw)
 	for (let i = 0; i < list.length; i++) {
-		const entry = list[i]
-		// 云端传输为扁平区间（[s1,e1,s2,e2]），空数组=整段取消
-		await upsertUnderline(newId, entry.cid, entry.origin, flatRanges(entry))
+		const e = list[i]
+		await upsertUnderline(newId, e.fromCid, e.fromOrigin, e.fromStart, e.toCid, e.toOrigin, e.toEnd, true)
 	}
-	uni.setStorageSync(UNDERLINE_STORAGE_KEY + newId, raw)
+	uni.setStorageSync(UNDERLINE_STORAGE_KEY + newId, JSON.stringify(list))
 	uni.removeStorageSync(UNDERLINE_STORAGE_KEY + oldId)
 }
 
@@ -800,8 +863,10 @@ export async function repushBookNotes(bookId : number, cloudThoughts : Thought[]
 		const ulist = underlinesFromStored(uRaw)
 		for (let i = 0; i < ulist.length; i++) {
 			const e = ulist[i]
-			await upsertUnderline(bookId, e.cid, e.origin, flatRanges(e))
+			await upsertUnderline(bookId, e.fromCid, e.fromOrigin, e.fromStart, e.toCid, e.toOrigin, e.toEnd, true)
 		}
+		// 回补后本地缓存同步升级为新格式（旧格式已展开为多条跨段记录）
+		uni.setStorageSync(UNDERLINE_STORAGE_KEY + bookId, JSON.stringify(ulist))
 	}
 	const bRaw = readNoteStorageRaw(BOOKMARK_STORAGE_KEY + bookId)
 	if (bRaw.length > 0) {
@@ -828,29 +893,54 @@ export function buildNoteRecords(underlines : UnderlineEntry[], thoughts : Thoug
 	const records : NoteRecord[] = []
 	const usedThoughts : boolean[] = thoughts.map((_t : Thought, _i : number) : boolean => false)
 	for (const e of underlines) {
-		// 划线文本按记录所在章取：跨章划线的卡片引用不能用当前章段落数组；
 		// App 原生端越界索引抛 IndexOutOfBoundsException（首帧章节未注入即中断），须先判界
-		const paras = e.cid >= 0 && e.cid < chapterParas.length ? chapterParas[e.cid] : ([] as Paragraph[])
-		if (e.origin < 0 || e.origin >= paras.length) {
+		if (e.fromCid < 0 || e.fromCid >= chapterParas.length || e.toCid < 0 || e.toCid >= chapterParas.length) {
 			continue
 		}
-		const p = paras[e.origin]
+		const fromParas = chapterParas[e.fromCid]
+		if (e.fromOrigin < 0 || e.fromOrigin >= fromParas.length) {
+			continue
+		}
+		const p = fromParas[e.fromOrigin]
 		if (p == null) {
 			continue
 		}
-		for (const u of e.ranges) {
-			const quote = p.text.slice(u[0], u[1] + 1)
-			let content = ''
-			for (let ti = 0; ti < thoughts.length; ti++) {
-				const t = thoughts[ti]
-				if (t.fromCid == e.cid && t.fromOrigin == e.origin && t.fromStart == u[0] && t.toCid == e.cid && t.toOrigin == e.origin && t.toEnd == u[1]) {
-					content = t.content
-					usedThoughts[ti] = true
-					break
+		// 划线为跨段单条：一条一张卡，引用文本跨段拼接（首段起点→次段全段→末段终点；超长截断）
+		let quote = ''
+		if (e.fromCid == e.toCid && e.fromOrigin == e.toOrigin) {
+			quote = p.text.slice(e.fromStart, e.toEnd + 1)
+		} else {
+			quote = p.text.slice(e.fromStart)
+			if (e.fromCid == e.toCid) {
+				for (let oi = e.fromOrigin + 1; oi <= e.toOrigin && oi < fromParas.length; oi++) {
+					const mid = fromParas[oi]
+					if (mid != null) {
+						quote = quote + '\n' + (oi == e.toOrigin ? mid.text.slice(0, e.toEnd + 1) : mid.text)
+					}
+				}
+			} else {
+				// 跨章：中间章不拼接全文（卡片引用只取起止两段），避免超长
+				const toParas = chapterParas[e.toCid]
+				if (e.toOrigin >= 0 && e.toOrigin < toParas.length && toParas[e.toOrigin] != null) {
+					quote = quote + '\n…\n' + toParas[e.toOrigin].text.slice(0, e.toEnd + 1)
 				}
 			}
-			records.push({ cid: e.cid, origin: e.origin, qStart: u[0], quote: quote, content: content } as NoteRecord)
 		}
+		if (quote.length > 200) {
+			quote = quote.slice(0, 200) + '…'
+		}
+		// 与端点完全一致的想法关联（想法与划线同为跨段单条，端点全等即同一选区）
+		let content = ''
+		for (let ti = 0; ti < thoughts.length; ti++) {
+			const t = thoughts[ti]
+			if (t.fromCid == e.fromCid && t.fromOrigin == e.fromOrigin && t.fromStart == e.fromStart
+				&& t.toCid == e.toCid && t.toOrigin == e.toOrigin && t.toEnd == e.toEnd) {
+				content = t.content
+				usedThoughts[ti] = true
+				break
+			}
+		}
+		records.push({ cid: e.fromCid, origin: e.fromOrigin, qStart: e.fromStart, quote: quote, content: content } as NoteRecord)
 	}
 	for (let ti = 0; ti < thoughts.length; ti++) {
 		if (!usedThoughts[ti]) {

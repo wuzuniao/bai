@@ -1,7 +1,7 @@
 <template>
 	<!-- 全局提示（页面正中卡片弹窗，1.5s 自动消失；夜间提亮卡片底色） -->
 	<view v-if="visible" class="reader-toast">
-		<text class="reader-toast-text" :style="night ? 'background-color:' + READER_THEME_NIGHT.menuBottomBg : ''">{{ msg }}</text>
+		<text class="reader-toast-text" :style="textStyle">{{ msg }}</text>
 	</view>
 </template>
 
@@ -11,18 +11,40 @@
 	 * --------------------------------------------------------------
 	 * 职责：页面正中卡片弹窗的展示/文案/自动消失计时全部内聚。
 	 * 宿主经 ref 调 show(msg) 弹出（重复调用重置 1.5s 计时）；
-	 * night 下行控制夜间提亮卡片底色。
+	 * night 下行控制夜间提亮卡片底色；scale 为浮层设计缩放比（见下）。
 	 */
 	import { READER_THEME_NIGHT } from '@/utils/theme.uts'
+	import { rpxToPx } from '@/utils/layout.uts'
 
 	const props = defineProps<{
 		/** 夜间模式（提亮卡片底色与暗底区分） */
 		night: boolean
+		/** 浮层设计缩放比（默认 1 = 原生 rpx 口径）。画布外宿主（首页诗卡）的 rpx 在宽屏按窗口宽
+		 *  无钳制放大，提示卡片字号/内边距/圆角一并变巨物——宿主传设计列宽口径比缩回；
+		 *  全宽渲染的阅读页传 1 保持与正文同口径 */
+		scale: number
 	}>()
 
 	const visible = ref(false)
 	const msg = ref('')
 	let hideTimer = -1
+
+	/** 文本内联样式：夜间底色 + 设计缩放（scale=1 时返回空串沿用样式类） */
+	const textStyle = computed(() : string => {
+		let s = props.night ? 'background-color:' + READER_THEME_NIGHT.menuBottomBg : ''
+		const k = props.scale
+		if (k < 0.999) {
+			const fs = Math.round(rpxToPx(27) * k)
+			const lh = Math.round(rpxToPx(42) * k)
+			const py = Math.round(rpxToPx(27) * k)
+			const px = Math.round(rpxToPx(38) * k)
+			const rd = Math.round(rpxToPx(31) * k)
+			const mw = Math.round(rpxToPx(525) * k)
+			const zoom = 'font-size:' + fs + 'px;line-height:' + lh + 'px;padding:' + py + 'px ' + px + 'px;border-radius:' + rd + 'px;max-width:' + mw + 'px'
+			s = s.length > 0 ? s + ';' + zoom : zoom
+		}
+		return s
+	})
 
 	/** 弹出提示（1.5s 自动消失，重复调用重置计时） */
 	function show(text : string) : void {

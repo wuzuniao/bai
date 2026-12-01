@@ -43,13 +43,15 @@ export type FontOption = {
 	family: string
 }
 
-/** 划线记录：按「章+段落」记录（跨章划线的段索引属于各自章） */
+/** 划线记录：与想法同构的跨段跨章选区（一条划线一条记录，端点全等即同一条；
+ *  渲染/命中按选区与段落求交，不再按「章+段」拆分存储） */
 export type UnderlineEntry = {
-	/** 划线发生所在章 */
-	cid: number
-	origin: number
-	/** 段内字符索引闭区间 [start, end] 列表 */
-	ranges: number[][]
+	fromCid : number
+	fromOrigin : number
+	fromStart : number
+	toCid : number
+	toOrigin : number
+	toEnd : number
 }
 
 /** 想法记录：关联到选区区间（跨段跨章） */

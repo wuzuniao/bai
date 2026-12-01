@@ -61,12 +61,17 @@ export function fetchBookNotes(bookId: number) : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/books/' + bookId + '/notes', 'GET', null))
 }
 
-/** 划线按「章+段」upsert（ranges 扁平数组 [s1,e1,s2,e2,...]，空数组=整段取消） */
-export function upsertUnderline(bookId: number, cid: number, origin: number, ranges: number[]) : Promise<ApiResponse> {
+/** 划线按「跨段选区端点」幂等切换（与想法同构一条记录）：enabled=true 不存在则新增（已存在无操作），
+ *  enabled=false 存在则删除 */
+export function upsertUnderline(bookId: number, fromCid: number, fromOrigin: number, fromStart: number, toCid: number, toOrigin: number, toEnd: number, enabled: boolean) : Promise<ApiResponse> {
 	const data = {} as UTSJSONObject
-	data['cid'] = cid
-	data['origin'] = origin
-	data['ranges'] = ranges
+	data['from_cid'] = fromCid
+	data['from_origin'] = fromOrigin
+	data['from_start'] = fromStart
+	data['to_cid'] = toCid
+	data['to_origin'] = toOrigin
+	data['to_end'] = toEnd
+	data['enabled'] = enabled
 	return request(apiOpts('/api/v1/books/' + bookId + '/notes/underline', 'PUT', data))
 }
 
