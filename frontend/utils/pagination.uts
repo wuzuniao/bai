@@ -7,27 +7,121 @@
 // 共享类型抽离到 pagination.ts：UTS 编译器对 type-only 导入会改写为 *.ts 路径（HBuilderX 5.33），
 // 类型留在 .uts 会报“未导出”。本文件导入供内部使用并再导出给调用方。
 import type { PageSlice, ParaLineLayout } from './paginationDefs.ts'
-import { rpxToPx } from './layout'
 
 export const READER_LINE_HEIGHT_RATIO = 1.7
-const READER_DEFAULT_FONT_SIZE = 18
+/** 段距 / 字号 比例（相对行高 1.7 约 0.2 倍：仅作段落呼吸感，不空出一整行） */
+export const READER_PARAGRAPH_GAP_RATIO = 0.35
 
 /** 正文行高唯一真源：渲染、离屏测量与分页预算均使用当前字号对应的像素值 */
 export function readerLineHeightPx(fontSize : number) : number {
 	return fontSize * READER_LINE_HEIGHT_RATIO
 }
 
-/** 段距以默认 18px 字号下的 40rpx 为基准随字号等比缩放；frameW 为实测页宽，0 时回退窗口换算 */
-export function readerParagraphGapPx(fontSize : number, frameW : number) : number {
-	const baseGap = frameW > 0 ? frameW * 40 / 750 : rpxToPx(40)
-	return baseGap * fontSize / READER_DEFAULT_FONT_SIZE
+/** 段距唯一真源（px）：恒按字号换算，与窗口宽/设计稿基准无关——
+ *  正文大小是用户设定的 px，任何屏宽下段距都不应被 rpx 放大（鸿蒙三屏旧口径 40rpx 达 59px）；
+ *  下限 4px 防小字号下段落粘连。渲染（段落 margin-top）与分页预算同源 */
+export function readerParagraphGapPx(fontSize : number) : number {
+	return Math.max(4, Math.round(fontSize * READER_PARAGRAPH_GAP_RATIO))
+}
+
+/** 行首禁则字符（不能出现在行首：断行时须随前一字一起换行）——中文排版禁则的收敛集合 */
+const LINE_START_FORBIDDEN = '，。、；：！？）》」』】〕…—～·'
+/** 行末禁则字符（不能停留在行末：开引号/开括号须随下文一起换行） */
+const LINE_END_FORBIDDEN = '（《「『【〔“‘'
+
+/** 按容量贪心断行（真实排版形态：除末行外每行都填满，禁则字符被推到下一行） */
+function greedyLineEnds(text : string, perLine : number) : number[] {
+	const ends : number[] = []
+	const len = text.length
+	const firstCap = Math.max(1, perLine - 2)
+	let prev = -1
+	while (prev < len - 1) {
+		const cap = ends.length == 0 ? firstCap : perLine
+		let end = prev + cap
+		if (end > len - 1) {
+			end = len - 1
+		}
+		// 禁则：行末字符为行首禁则标点或开引号时前移一字（该字随下一行，该行少 1 字）
+		while (end > prev + 1 && end < len - 1) {
+			const ch = text.substring(end, end + 1)
+			if (LINE_START_FORBIDDEN.indexOf(ch) < 0 && LINE_END_FORBIDDEN.indexOf(ch) < 0) {
+				break
+			}
+			end--
+		}
+		ends.push(end)
+		prev = end
+	}
+	return ends
 }
 
 /**
- * frameW：rpx 换算基准宽（px，调用方实测页宽）；段距由 readerParagraphGapPx 按字号缩放，
- * 与正文内联样式同口径；=0 回退 rpxToPx（基座 windowWidth 不可靠时会有偏差）。
+ * 段内逐行末字符估算（无逐字实测几何时的行断点真源）：按 perLine 容量贪心填行（与真实排版形态一致：
+ * 除末行外每行填满），禁则字符推到下一行；再用整段真实行数校正容量 ±1（标定 perLine 误差）。
+ * 注意不能按「总字符数 ÷ 行数」平均分摊——末行通常很短，平均会让每行都偏短、行起点整体前移
+ * （两行段落实测 55+21 字被平分成 38+38，第 2 行字符索引偏 17 字，表现为高亮落在别的行）。
  */
-export function computePageBreaks(paraTexts : string[], perLine : number, pageH : number, fontSize : number, topPx : number, bottomPx : number, headerH : number, frameW : number) : PageSlice[][] {
+export function estimateParaLineEnds(text : string, lines : number, perLine : number) : number[] {
+	const len = text.length
+	if (len <= 0 || perLine <= 0) {
+		return [] as number[]
+	}
+	// lines<=0 = 无实测行数（章未测完/纯估算）：不做校准，直接用 perLine 贪心结果。
+	// 曾把「无数据」当成目标 1 行，循环把容量放大到 perLine+2，每行多算 2~6 字，
+	// 行起点整体后移 → 长按落点/手柄与真实文字错位（鸿蒙实测 e0=54 而真实首行 53 字）
+	const target = lines > 0 ? Math.min(len, lines) : 0
+	let cap = perLine
+	let ends = greedyLineEnds(text, cap)
+	let guard = 0
+	// 容量只允许 ±2 字微调（标定 perLine 的误差量级）。实测行数与贪心行数差更多时，
+	// 说明行数本身不可信（启动期版心宽未定就测过、或该段属于另一套排版），此时以贪心结果为准
+	while (target > 0 && ends.length != target && guard < 5) {
+		guard++
+		const next = ends.length < target ? cap - 1 : cap + 1
+		if (next < perLine - 2 || next > perLine + 2 || next < 4) {
+			break
+		}
+		cap = next
+		ends = greedyLineEnds(text, cap)
+	}
+	return ends
+}
+
+/**
+ * 行断点按「真实行数」拟合：estimateParaLineEnds 的行数与真实渲染差 ±1 行时
+ * （标点压缩/字体回退导致每行容量略小），按 行数 ∝ 1/每行容量 迭代修正容量重算，
+ * 直至行数与真实渲染一致（≤3 轮）。targetRows<=0 直接返回原估算。
+ * 这是「选区够不到段落末行（高亮短一行、终点手柄卡进下一行文字）」的估算侧修复；
+ * 原生行断点（鸿蒙 wz-text-layout）另有按排版宽自校正的等价逻辑。
+ */
+export function fitParaLineEndsToRows(text : string, lines : number, perLine : number, targetRows : number) : number[] {
+	let cap = perLine
+	let ends = estimateParaLineEnds(text, lines, cap)
+	if (targetRows <= 0 || ends.length == 0 || ends.length == targetRows) {
+		return ends
+	}
+	let guard = 0
+	while (ends.length != targetRows && guard < 3) {
+		guard++
+		const nextCap = Math.max(4, Math.round(cap * ends.length / targetRows))
+		if (nextCap == cap) {
+			break
+		}
+		cap = nextCap
+		// 拟合时禁用行数校准（lines=0），以 targetRows 为唯一锚
+		const next = estimateParaLineEnds(text, 0, cap)
+		if (next.length == 0) {
+			break
+		}
+		ends = next
+	}
+	return ends
+}
+
+/**
+ * 段距由 readerParagraphGapPx 按字号换算，与正文内联样式同口径。
+ */
+export function computePageBreaks(paraTexts : string[], perLine : number, pageH : number, fontSize : number, topPx : number, bottomPx : number, headerH : number) : PageSlice[][] {
 	const pages : PageSlice[][] = []
 	let current : PageSlice[] = []
 	let usedH = 0
@@ -38,7 +132,7 @@ export function computePageBreaks(paraTexts : string[], perLine : number, pageH 
 		})
 	}
 	const lineH = readerLineHeightPx(fontSize)
-	const paraGap = readerParagraphGapPx(fontSize, frameW)
+	const paraGap = readerParagraphGapPx(fontSize)
 	// 页面高度预算 = 可用高度（屏高-顶部起点-底部留白）；行数 ceil 取整已天然偏保守
 	const budget = Math.max(lineH, pageH - topPx - bottomPx)
 	// 章节头（标签行+大标题+分隔条+下边距，高度由调用方实测传入）仅占用章首页
@@ -107,7 +201,7 @@ export function computePageBreaks(paraTexts : string[], perLine : number, pageH 
  * 容量由末行实测值精确反推（(len-末行+2)/(行数-1)，+2 为首行缩进占位），断页行渲染即满行；
  * 未探测段落回退整体均值估算。其余预算口径（行高/段距/章头）与 computePageBreaks 一致。
  */
-export function computePageBreaksMeasured(paraTexts : string[], paraLines : number[], paraTailChars : number[], pageH : number, fontSize : number, topPx : number, bottomPx : number, headerH : number, frameW : number) : PageSlice[][] {
+export function computePageBreaksMeasured(paraTexts : string[], paraLines : number[], paraTailChars : number[], pageH : number, fontSize : number, topPx : number, bottomPx : number, headerH : number) : PageSlice[][] {
 	const pages : PageSlice[][] = []
 	let current : PageSlice[] = []
 	let usedH = 0
@@ -118,7 +212,7 @@ export function computePageBreaksMeasured(paraTexts : string[], paraLines : numb
 		})
 	}
 	const lineH = readerLineHeightPx(fontSize)
-	const paraGap = readerParagraphGapPx(fontSize, frameW)
+	const paraGap = readerParagraphGapPx(fontSize)
 	const budget = Math.max(lineH, pageH - topPx - bottomPx)
 	let curBudget = Math.max(lineH, budget - headerH)
 	for (let i = 0; i < paraTexts.length; i++) {
@@ -189,7 +283,7 @@ export function computePageBreaksMeasured(paraTexts : string[], paraLines : numb
  * lineHeight 为真实行盒高度；≤0 时回退 readerLineHeightPx 的共享计算。
  * 其余预算口径（行高/段距/章头）与 computePageBreaks 一致。
  */
-export function computePageBreaksExact(paraTexts : string[], layout : ParaLineLayout, pageH : number, fontSize : number, lineHeight : number, topPx : number, bottomPx : number, headerH : number, frameW : number) : PageSlice[][] {
+export function computePageBreaksExact(paraTexts : string[], layout : ParaLineLayout, pageH : number, fontSize : number, lineHeight : number, topPx : number, bottomPx : number, headerH : number) : PageSlice[][] {
 	const pages : PageSlice[][] = []
 	let current : PageSlice[] = []
 	let usedH = 0
@@ -200,7 +294,7 @@ export function computePageBreaksExact(paraTexts : string[], layout : ParaLineLa
 		})
 	}
 	const lineH = lineHeight > 0 ? lineHeight : readerLineHeightPx(fontSize)
-	const paraGap = readerParagraphGapPx(fontSize, frameW)
+	const paraGap = readerParagraphGapPx(fontSize)
 	const budget = Math.max(lineH, pageH - topPx - bottomPx)
 	let curBudget = Math.max(lineH, budget - headerH)
 	for (let i = 0; i < paraTexts.length; i++) {

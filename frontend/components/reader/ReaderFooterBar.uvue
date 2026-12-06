@@ -1,19 +1,20 @@
 <template>
 	<!-- 底部进度（Stitch: 时间 + 章节进度 + 百分比标签；文字行底仅比手势条横条高一点；滚动模式随滚动淡入、停止淡出） -->
-	<view class="reader-footer" :style="'padding-bottom:' + bottomPx + 'px;opacity:' + opacity">
+	<view class="reader-footer" :style="footerStyle + ';padding-bottom:' + bottomPx + 'px;opacity:' + opacity">
 		<view class="footer-left">
-			<view class="footer-dot"></view>
-			<text class="footer-time">{{ timeText }}</text>
+			<view class="footer-dot" :style="dotStyle"></view>
+			<text class="footer-time" :style="timeStyle">{{ timeText }}</text>
 		</view>
 		<view class="footer-right">
-			<text class="footer-progress">{{ progress }}</text>
-			<text class="footer-percent">{{ percent }}</text>
+			<text class="footer-progress" :style="progressStyle">{{ progress }}</text>
+			<text class="footer-percent" :style="percentStyle">{{ percent }}</text>
 		</view>
 	</view>
 </template>
 
 <script setup lang="uts">
 	import { tf } from '@/utils/i18n.uts'
+	import { columnRpxToPx } from '@/utils/layout.uts'
 	// 词典注册（阅读器组件文案）
 	import '@/utils/locales/readercomp.uts'
 	import '@/utils/locales/common.uts'
@@ -60,6 +61,17 @@
 
 	/** 页脚贴底内边距（px）：文字行底仅比手势条横条高一点（下沉 10px，不低于 4px 兜底） */
 	const bottomPx = computed(() : number => Math.max(4, props.safeBottom - 10))
+
+	/** ===== 视觉尺寸（内容列口径 px） =====
+	 *  阅读页是画布外宿主，CSS rpx 在宽屏按窗口宽无钳制放大（鸿蒙三屏实测 3 倍），故行内尺寸
+	 *  按内容列宽收口；栏宽保持满窗口（与正文铺满全屏一致）；窄屏等价 rpxToPx，行为不变 */
+	const footerStyle = computed(() : string => {
+		return 'left:0;right:0;padding-top:' + columnRpxToPx(40) + 'px;padding-left:' + columnRpxToPx(70) + 'px;padding-right:' + columnRpxToPx(70) + 'px'
+	})
+	const dotStyle = computed(() : string => 'width:' + columnRpxToPx(12) + 'px;height:' + columnRpxToPx(12) + 'px')
+	const timeStyle = computed(() : string => 'margin-left:' + columnRpxToPx(15) + 'px;font-size:' + columnRpxToPx(25) + 'px')
+	const progressStyle = computed(() : string => 'font-size:' + columnRpxToPx(25) + 'px')
+	const percentStyle = computed(() : string => 'margin-left:' + columnRpxToPx(15) + 'px;font-size:' + columnRpxToPx(21) + 'px;padding:' + columnRpxToPx(4) + 'px ' + columnRpxToPx(12) + 'px')
 
 	/** ===== 本地时间（客户端系统时间，24 小时制 HH:mm:ss，每秒刷新） ===== */
 	const timeText = ref('')
@@ -126,15 +138,12 @@
 </script>
 
 <style lang="scss">
-	/* 底部进度（浮于翻页层之上：尽量贴近屏幕底部，底部内边距内联绑定避让手势条；滚动模式透明度过渡淡入淡出；z 序高于页层、低于顶栏/面板/书签遮罩） */
+	/* 底部进度（浮于翻页层之上：尽量贴近屏幕底部；栏宽/内边距/字号由 footerStyle 等内联下发，
+	   宽屏与正文列同宽对齐；底部内边距内联绑定避让手势条；滚动模式透明度过渡淡入淡出；
+	   z 序高于页层、低于顶栏/面板/书签遮罩） */
 	.reader-footer {
 		position: absolute;
-		left: 0;
-		right: 0;
 		bottom: 0;
-		padding-top: 40rpx;
-		padding-left: 70rpx;
-		padding-right: 70rpx;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
@@ -148,16 +157,12 @@
 	}
 
 	.footer-dot {
-		width: 12rpx;
-		height: 12rpx;
 		border-radius: $bai-rounded-pill;
 		background-color: rgba($bai-mute, 0.4);
 	}
 
+	/* App 原生端 gap 不生效（规范 3.4）：圆点与时间间距由内联 margin 承担 */
 	.footer-time {
-		/* App 原生端 gap 不生效（规范 3.4）：圆点与时间间距改 margin */
-		margin-left: 15rpx;
-		font-size: 25rpx;
 		color: $bai-mute;
 	}
 
@@ -167,16 +172,12 @@
 	}
 
 	.footer-progress {
-		font-size: 25rpx;
 		color: $bai-mute;
 	}
 
+	/* 章进度与百分比间距改内联 margin（同 App 端 gap 不生效） */
 	.footer-percent {
-		/* App 原生端 gap 不生效（规范 3.4）：章进度与百分比间距改 margin */
-		margin-left: 15rpx;
-		font-size: 21rpx;
 		color: $bai-mute;
-		padding: 4rpx 12rpx;
 		border-radius: $bai-rounded-sm;
 		background-color: $bai-pale;
 	}

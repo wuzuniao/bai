@@ -24,7 +24,7 @@
 				@scrolltolower="onScrollToLower"
 				@scrolltoupper="onScrollToUpper"
 			>
-					<view class="scroll-mode-inner" :style="'padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
+					<view class="scroll-mode-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
 						<!-- 章前间距锚点：前插上一章后 scroll-into-view 锚定此锚点，视口完整呈现「上一章尾部 → 间距 → 标题」 -->
 						<view
 							v-for="(cid, ci) in scrollChapters"
@@ -32,14 +32,14 @@
 							class="scroll-chapter"
 							:id="'scroll-ch-' + cid"
 						>
-							<view :id="'scroll-gap-' + cid" class="scroll-chapter-anchor" :style="ci > 0 ? 'height:140rpx' : ''"></view>
-							<view class="chapter-header">
-								<view class="chapter-label-row">
-									<view class="chapter-label-dot"></view>
-									<text class="chapter-label" :style="'color:' + labelColor">{{ chapterAt(cid).label }}</text>
+							<view :id="'scroll-gap-' + cid" :style="ci > 0 ? scrollGapStyle : ''"></view>
+							<view class="chapter-header" :style="chapterHeaderStyle">
+								<view class="chapter-label-row" :style="chapterLabelRowStyle">
+									<view class="chapter-label-dot" :style="chapterDotStyle"></view>
+									<text class="chapter-label" :style="chapterLabelStyle + ';color:' + labelColor">{{ chapterAt(cid).label }}</text>
 								</view>
-								<text class="chapter-title" :style="'color:' + titleColor">{{ chapterAt(cid).contentTitle }}</text>
-								<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
+								<text class="chapter-title" :style="chapterTitleStyle + ';color:' + titleColor">{{ chapterAt(cid).contentTitle }}</text>
+								<view class="chapter-divider" :style="chapterDividerStyle"></view>
 							</view>
 							<view class="novel-body">
 								<view
@@ -54,7 +54,7 @@
 									<text class="novel-text" :style="novelTextStyle">
 										<text
 											v-for="(seg, si) in paragraphSegments(item, cid)"
-											:key="si"
+											:key="seg.start + ':' + seg.text.length"
 											:id="seg.anchor == 1 ? anchorStartId : (seg.anchor == 2 ? anchorEndId : '')"
 											:class="segClass(seg)"
 											:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
@@ -67,6 +67,12 @@
 										:class="band.thought ? 'para-note-band-thought' : ''"
 										:style="band.style"
 									></view>
+										<view
+											v-for="(sb, si) in selStripBands(item, cid)"
+											:key="'ss' + item.origin + '-' + si"
+											class="para-sel-strip"
+											:style="sb.style"
+										></view>
 									</view>
 							</view>
 						</view>
@@ -79,14 +85,14 @@
 			<view v-else class="page-stack">
 				<!-- 当前页层（id 供 App 原生翻页引擎取原生视图，改名须同步 utils/flipengine.uts） -->
 				<view id="flip-layer-current" class="page-layer" :class="flipSettling ? 'page-layer-settle' : ''" :style="'background-color:' + readerBg + ';' + currentLayerStyle">
-					<view class="content-inner" :style="'padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
-						<view v-if="pageIndex === 0" class="chapter-header">
-							<view class="chapter-label-row">
-								<view class="chapter-label-dot"></view>
-								<text class="chapter-label" :style="'color:' + labelColor">{{ chapterLabel }}</text>
+					<view class="content-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
+						<view v-if="pageIndex === 0" class="chapter-header" :style="chapterHeaderStyle">
+							<view class="chapter-label-row" :style="chapterLabelRowStyle">
+								<view class="chapter-label-dot" :style="chapterDotStyle"></view>
+								<text class="chapter-label" :style="chapterLabelStyle + ';color:' + labelColor">{{ chapterLabel }}</text>
 							</view>
-							<text class="chapter-title" :style="'color:' + titleColor">{{ contentTitle }}</text>
-							<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
+							<text class="chapter-title" :style="chapterTitleStyle + ';color:' + titleColor">{{ contentTitle }}</text>
+							<view class="chapter-divider" :style="chapterDividerStyle"></view>
 						</view>
 						<view class="novel-body">
 							<view
@@ -101,7 +107,7 @@
 									<text class="novel-text" :style="novelTextStyle">
 										<text
 											v-for="(seg, si) in paragraphSegments(item, currentChapterId)"
-										:key="si"
+										:key="seg.start + ':' + seg.text.length"
 										:id="seg.anchor == 1 ? anchorStartId : (seg.anchor == 2 ? anchorEndId : '')"
 										:class="segClass(seg)"
 										:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
@@ -113,6 +119,12 @@
 										class="para-note-band"
 										:class="band.thought ? 'para-note-band-thought' : ''"
 										:style="band.style"
+									></view>
+									<view
+										v-for="(sb, si) in selStripBands(item, currentChapterId)"
+										:key="'ss' + item.origin + '-' + si"
+										class="para-sel-strip"
+										:style="sb.style"
 									></view>
 							</view>
 						</view>
@@ -135,14 +147,14 @@
 					<view v-if="pageTurn == '仿真' && flipDir == -1 && flipOffset > 0 && !curlCanvasOn" class="page-curl-roller page-curl-roller-right"></view>
 					<view v-if="pageTurn == '仿真' && flipDir == -1 && flipOffset > 0 && !curlCanvasOn" class="page-curl-shadow page-curl-shadow-right"></view>
 					<!-- #endif -->
-					<view class="content-inner" :style="'padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
-						<view v-if="prevPageIndex === 0" class="chapter-header">
-							<view class="chapter-label-row">
-								<view class="chapter-label-dot"></view>
-								<text class="chapter-label" :style="'color:' + labelColor">{{ prevChapterLabel }}</text>
+					<view class="content-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
+						<view v-if="prevPageIndex === 0" class="chapter-header" :style="chapterHeaderStyle">
+							<view class="chapter-label-row" :style="chapterLabelRowStyle">
+								<view class="chapter-label-dot" :style="chapterDotStyle"></view>
+								<text class="chapter-label" :style="chapterLabelStyle + ';color:' + labelColor">{{ prevChapterLabel }}</text>
 							</view>
-							<text class="chapter-title" :style="'color:' + titleColor">{{ prevChapterTitle }}</text>
-							<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
+							<text class="chapter-title" :style="chapterTitleStyle + ';color:' + titleColor">{{ prevChapterTitle }}</text>
+							<view class="chapter-divider" :style="chapterDividerStyle"></view>
 						</view>
 						<view class="novel-body">
 							<view
@@ -154,7 +166,7 @@
 								<text class="novel-text" :style="novelTextStyle">
 									<text
 										v-for="(seg, si) in paragraphSegments(item, prevPageChapterId)"
-										:key="si"
+										:key="seg.start + ':' + seg.text.length"
 										:id="seg.anchor == 1 ? 'psel-anchor-start' : (seg.anchor == 2 ? 'psel-anchor-end' : '')"
 										:class="segClass(seg)"
 										:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
@@ -178,14 +190,14 @@
 					<view v-if="pageTurn == '仿真' && flipDir == 1 && flipOffset > 0 && !curlCanvasOn" class="page-curl-roller page-curl-roller-left"></view>
 					<view v-if="pageTurn == '仿真' && flipDir == 1 && flipOffset > 0 && !curlCanvasOn" class="page-curl-shadow page-curl-shadow-left"></view>
 					<!-- #endif -->
-					<view class="content-inner" :style="'padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
-						<view v-if="nextPageIndex === 0" class="chapter-header">
-							<view class="chapter-label-row">
-								<view class="chapter-label-dot"></view>
-								<text class="chapter-label" :style="'color:' + labelColor">{{ nextChapterLabel }}</text>
+					<view class="content-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
+						<view v-if="nextPageIndex === 0" class="chapter-header" :style="chapterHeaderStyle">
+							<view class="chapter-label-row" :style="chapterLabelRowStyle">
+								<view class="chapter-label-dot" :style="chapterDotStyle"></view>
+								<text class="chapter-label" :style="chapterLabelStyle + ';color:' + labelColor">{{ nextChapterLabel }}</text>
 							</view>
-							<text class="chapter-title" :style="'color:' + titleColor">{{ nextChapterTitle }}</text>
-							<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
+							<text class="chapter-title" :style="chapterTitleStyle + ';color:' + titleColor">{{ nextChapterTitle }}</text>
+							<view class="chapter-divider" :style="chapterDividerStyle"></view>
 						</view>
 						<view class="novel-body">
 							<view
@@ -197,7 +209,7 @@
 								<text class="novel-text" :style="novelTextStyle">
 									<text
 										v-for="(seg, si) in paragraphSegments(item, nextPageChapterId)"
-										:key="si"
+										:key="seg.start + ':' + seg.text.length"
 										:id="seg.anchor == 1 ? 'nsel-anchor-start' : (seg.anchor == 2 ? 'nsel-anchor-end' : '')"
 										:class="segClass(seg)"
 										:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
@@ -246,7 +258,7 @@
 			:nav-top="navTop"
 			:page-w="pageW"
 			:quote-align="false"
-			:thought-card-max-w="0"
+			:thought-card-max-w="thoughtCardMaxW"
 			:page-h="pageH"
 			:metrics="metrics"
 			:anchors-from-view="false"
@@ -297,14 +309,14 @@
 			:class="pullSettling ? 'bookmark-mask-settle' : ''"
 			:style="'height:' + maskHeight + 'px;background-color:' + maskBg"
 		>
-			<image class="bookmark-mask-icon" :src="maskIconSrc" />
-			<view class="bookmark-mask-row">
-				<text class="bookmark-mask-text" :style="'color:' + maskTextColor">{{ maskText }}</text>
+			<image class="bookmark-mask-icon" :src="maskIconSrc" :style="bookmarkMaskIconStyle" />
+			<view class="bookmark-mask-row" :style="bookmarkMaskRowStyle">
+				<text class="bookmark-mask-text" :style="bookmarkMaskTextStyle + ';color:' + maskTextColor">{{ maskText }}</text>
 			</view>
 		</view>
 
-		<!-- 全局信息提示（组件化：文案/显隐/自动消失计时内聚 ReaderToast） -->
-		<ReaderToast ref="toastRef" :night="nightMode" :scale="1" />
+		<!-- 全局信息提示（组件化：文案/显隐/自动消失计时内聚 ReaderToast；scale=内容列口径，宽屏收口设计尺寸） -->
+		<ReaderToast ref="toastRef" :night="nightMode" :scale="columnScale" />
 
 		<!-- 模式切换定位遮罩（翻页 → 滚动：阅读底色全屏盖住「章首渲染 → 锚点定位」中间跳变，定位确认或超时后收起；低于控制面板层级不挡设置操作） -->
 		<view v-if="switchMask" class="switch-mask" :style="'background-color:' + readerBg"></view>
@@ -317,13 +329,14 @@
 		<view class="measure-box" :style="'left:-9999px;top:0;width:' + calibWidth + 'px'">
 			<!-- 章头探针：与页内章节头同 class 同宽渲染（下边距在实测值中按常量补，见 measureChapterHeader），实测块高驱动章首页预算 -->
 			<view v-for="hcid in measureHeaders" :key="'mh' + hcid" :class="'measure-header-' + hcid">
+				<!-- 内联几何与页内章头逐项同源（字号/间距一律按内容列口径，否则探针高度与页内真实占位不等价，分页预算漂移） -->
 				<view class="chapter-header" style="margin-bottom:0">
-					<view class="chapter-label-row">
-						<view class="chapter-label-dot"></view>
-						<text class="chapter-label">{{ chapterAt(hcid).label }}</text>
+					<view class="chapter-label-row" :style="chapterLabelRowStyle">
+						<view class="chapter-label-dot" :style="chapterDotStyle"></view>
+						<text class="chapter-label" :style="chapterLabelStyle">{{ chapterAt(hcid).label }}</text>
 					</view>
-					<text class="chapter-title">{{ chapterAt(hcid).contentTitle }}</text>
-					<view class="chapter-divider" :style="'background-color:' + titleColor"></view>
+					<text class="chapter-title" :style="chapterTitleStyle">{{ chapterAt(hcid).contentTitle }}</text>
+					<view class="chapter-divider" :style="chapterDividerStyle"></view>
 				</view>
 			</view>
 			<view v-for="mcid in measureParas" :key="'mc' + mcid">
@@ -343,8 +356,8 @@
 			>
 				<text class="measure-text" :style="novelTextStyle">　　{{ probePrefixText(probe) }}</text>
 			</view>
-			<!-- #ifndef APP-ANDROID -->
-			<!-- 划词逐字几何探针（非 APP 端）：把「本次拖动可达的段落」（分页=当前页全部段落、滚动=被触段落邻域）
+			<!-- #ifndef APP -->
+			<!-- 划词逐字几何探针（仅小程序/H5）：把「本次拖动可达的段落」（分页=当前页全部段落、滚动=被触段落邻域）
 			     按「两全角空格 + 逐字 text」与正文同宽同款式屏外渲染（每段独立块，断行与正文一致），
 			     一次查询取全部逐字左缘与真实换行（行数已由整段离屏实测标定，交叉校验防逐字渲染换行不等价）。
 			     均匀字格口径按 perLine 均分，标点禁则/半角字符使真实每行容量 ≠ perLine，段尾累计偏差可达 3~4 字。
@@ -373,12 +386,16 @@
 	import type { Chapter, Paragraph, Bookmark, Thought, UnderlineEntry, NoteRecord, ShareQuoteCtx, SelSpan, SpanSeg, TextMetrics, ParaRect, ParaBand, ParaGeom, CharProbePara, ReaderSettings } from '@/utils/readerTypesDefs.ts'
 	import { fontOptionOf, loadStoredFontKey, setActiveBookId, loadUnderlines, loadThoughts, underlineAt, underlineRangesIn, loadBookmarks, loadSettings, defaultPageTurn, fallbackPageTurn, buildNoteRecords, buildShareQuoteCtx, fetchNotesToCache, fetchBookmarksToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PageSlice, ParaLineLayout } from '@/utils/paginationDefs.ts'
-	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx } from '@/utils/pagination.uts'
+	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx, estimateParaLineEnds, fitParaLineEndsToRows } from '@/utils/pagination.uts'
 	// #ifdef APP-ANDROID
 	import { buildParaLayout } from '@/utils/textlayout.uts'
 	// #endif
 	import { flipCurrentLayerStyle, flipPrevLayerStyle, flipNextLayerStyle, flipCoverNextOpacity, flipCoverCurrentOpacity } from '@/utils/flipstyle.uts'
-	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, navRowHeightPx } from '@/utils/layout.uts'
+	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, navRowHeightPx, canvasLayoutW, CONTENT_CAP_PX, contentColumnScale } from '@/utils/layout.uts'
+	// #ifdef APP-HARMONY
+	// 鸿蒙原生排版测量（系统文本引擎直读行断点，替代 ±1 字的估算）
+	import { measureParagraphLines, paraLineCounts, paraLineEnds, paraLineRights } from '@/uni_modules/wz-text-layout'
+	// #endif
 	// #ifdef APP-ANDROID
 	// 原生翻页引擎（仅 Android：原生视图位移/补间 + Canvas 卷曲；其他端仍走 CSS 实现）
 	import { flipNativeBegin, flipNativeCancel, flipNativeFollow, flipNativeSettle, flipNativeReset, flipNativeDispose } from '@/utils/flipengine.uts'
@@ -519,10 +536,12 @@
 
 
 
-	/** 顶部导航内容行（px）：与小程序胶囊同行对齐（同子页 BackButton 口径：状态栏高度起；行高共用
-	 *  navRowHeightPx，与 ReaderControl 顶栏一致——宽窗口下固定 40px 会裁掉书名/章名两行） */
+	/** 顶部导航内容行（px，布局口径=窗口 rpx 基准）：与小程序胶囊同行对齐（同子页 BackButton 口径：
+	 *  状态栏高度起；行高共用 navRowHeightPx，与 ReaderControl 顶栏一致——宽窗口下固定 40px 会裁掉书名/章名两行）。
+	 *  折叠/旋转后窗口宽变化须重算（computed 内取 navRowHeightPx，读 winW ref），故用覆盖值 + 计算属性 */
 	const navTop = ref(44)
-	const navHeight = ref(navRowHeightPx())
+	const navHeightOverride = ref(0)
+	const navHeight = computed(() : number => navHeightOverride.value > 0 ? navHeightOverride.value : navRowHeightPx())
 	// 初始化窗口与安全区（UTS script setup 顶层不支持裸块语句，原块内变量提升并改名避免遮蔽）
 	const initWin = uni.getWindowInfo()
 	if (initWin.statusBarHeight > 0) {
@@ -786,6 +805,7 @@
 		}
 	}
 
+
 	/** ===== 用户信息（分享卡片头像下行气泡组件） ===== */
 	const userStore = useUserStore()
 	/** 分享卡片头像：登录用户取其头像 key 映射的静态图，未登录/无头像用默认 hei */
@@ -985,7 +1005,7 @@
 				// 否则 navRowHeightPx 退化为 40px 下限、书名/章名行高不足被裁剪
 				const nh = Math.max(40, Math.round(w * 80 / 750))
 				if (nh != navHeight.value) {
-					navHeight.value = nh
+					navHeightOverride.value = nh
 				}
 				// 阅读态整屏排版：正文只避让状态栏（控制栏为浮层覆盖，不占排版空间）
 				contentTopPx.value = navTop.value + 12
@@ -995,42 +1015,75 @@
 		})
 	}
 	// #endif
-	/** 分页 rpx 换算基准宽（px）：App-Android 用实测页宽（与 CSS rpx 同口径，基座 windowWidth 不可靠会高估段距）；其他端 0=沿用 rpxToPx */
-	function paginationFrameW() : number {
-		// #ifdef APP-ANDROID
-		return pageW.value
-		// #endif
-		// #ifndef APP-ANDROID
-		return 0
-		// #endif
+	/** ===== 正文宽屏收口（尺寸，不限宽） =====
+	 *  阅读页不套设计画布、正文铺满全屏（2026-12-03 用户拍板：阅读页不做居中列），
+	 *  但画布外 CSS rpx 在宽屏按窗口宽无钳制放大（鸿蒙三屏 1108vp 实测达手机 3.2 倍），
+	 *  故章头/页脚/提示条等设计型尺寸一律按「内容列口径」（CONTENT_CAP_PX，与设计画布同源）收口。
+	 *  本函数只用于换算基准宽，不参与限宽；页面宽优先取实测 pageW（基座冷启动 windowWidth 不可靠），
+	 *  未实测时回退窗口宽。 */
+	function readerColumnW() : number {
+		const w = pageW.value > 0 ? pageW.value : canvasLayoutW()
+		if (w <= 0) {
+			return 0
+		}
+		return w > CONTENT_CAP_PX ? CONTENT_CAP_PX : w
 	}
-	/** 章头下边距与页宽同口径：雷电冷启动的 windowWidth 不可靠时仍以实测页宽换算 */
+	/** rpx 设计值 → 阅读页视觉 px（按内容列宽换算；列宽未知时回退窗口口径 rpxToPx） */
+	function readerRpx(rpx : number) : number {
+		const colW = readerColumnW()
+		return colW > 0 ? rpx * colW / 750 : rpxToPx(rpx)
+	}
+	/** 正文左右内边距（px，62rpx 设计值）：正文铺满全屏，只留版心留白（content-inner/scroll-mode-inner 内联下发） */
+	const bodyPadH = computed(() : number => readerRpx(62))
+	/** 正文内边距内联样式（左右与页内排版宽度同源；上下留白由各容器另行内联） */
+	const contentPadStyle = computed(() : string => 'padding-left:' + bodyPadH.value + 'px;padding-right:' + bodyPadH.value + 'px')
+	/** 章头下边距（px，108rpx 设计值）：与页内章头、离屏章头探针同源（探针实测后由本函数补下边距） */
 	function chapterHeaderMarginPx() : number {
-		// #ifdef APP-ANDROID
-		return pageW.value > 0 ? pageW.value * 108 / 750 : rpxToPx(108)
-		// #endif
-		// #ifndef APP-ANDROID
-		return rpxToPx(108)
-		// #endif
+		return readerRpx(108)
 	}
-	/** 正文左右内边距合计（px，124rpx）：App-Android 用实测页宽换算，保证排版实测宽与真实渲染宽一致；其他端沿用 rpxToPx */
+	/** 正文左右内边距合计（px）：与 content-inner 内联 padding 同源，保证排版实测宽与真实渲染宽一致 */
 	function bodySidePaddingPx() : number {
-		// #ifdef APP-ANDROID
-		return pageW.value > 0 ? pageW.value * 124 / 750 : rpxToPx(124)
-		// #endif
-		// #ifndef APP-ANDROID
-		return rpxToPx(124)
-		// #endif
+		return bodyPadH.value * 2
 	}
-	/** 正文字距（px，0.4rpx）：App-Android 用实测页宽换算（与 CSS 同口径）；其他端沿用 rpxToPx */
+	/** 正文字距（px，0.4rpx）：与 .novel-text 的 CSS rpx 同口径（宽屏绝对偏差 <1px，断行与渲染一致） */
 	function bodyLetterSpacingPx() : number {
+		return rpxToPx(0.4)
+	}
+	/** 正文区顶端偏移（px）：App-Android 控制栏为浮层覆盖，只避让状态栏；其他端顶栏占据版心顶部，
+	 *  行高按内容列口径（宽屏收口）——否则栏内文字已收口而避让量仍按窗口 rpx 放大，正文被压下一大截 */
+	function syncContentTop() : void {
 		// #ifdef APP-ANDROID
-		return pageW.value > 0 ? pageW.value * 0.4 / 750 : rpxToPx(0.4)
+		contentTopPx.value = navTop.value + 12
 		// #endif
 		// #ifndef APP-ANDROID
-		return rpxToPx(0.4)
+		if (initCapsule != null) {
+			contentTopPx.value = initCapsule.top + initCapsule.height + 8
+		} else {
+			contentTopPx.value = navTop.value + Math.max(40, readerRpx(80)) + 8
+		}
 		// #endif
 	}
+	syncContentTop()
+	/** 内容列缩放比（1=不缩放）：浮层（ReaderToast）设计尺寸收口用，与正文列同源 */
+	const columnScale = computed(() : number => contentColumnScale())
+	/** 想法/划线查看卡片最大宽度（px）：钳制到内容列宽并随页面居中（0=列宽未知时保持页面满宽） */
+	const thoughtCardMaxW = computed(() : number => readerColumnW())
+	/** ===== 章头内联几何（内容列口径 px） =====
+	 *  章头探针与页内章头共用同一批内联值（离屏实测高度即页内真实占位，分页预算不漂移）；
+	 *  字号/间距一律按内容列宽收口，不再随窗口宽放大 */
+	const chapterHeaderStyle = computed(() : string => 'margin-bottom:' + chapterHeaderMarginPx() + 'px')
+	const chapterLabelRowStyle = computed(() : string => 'margin-bottom:' + readerRpx(15) + 'px')
+	const chapterDotStyle = computed(() : string => 'width:' + readerRpx(12) + 'px;height:' + readerRpx(12) + 'px')
+	const chapterLabelStyle = computed(() : string => 'margin-left:' + readerRpx(15) + 'px;font-size:' + readerRpx(25) + 'px')
+	const chapterTitleStyle = computed(() : string => 'font-size:' + readerRpx(69) + 'px;margin-bottom:' + readerRpx(31) + 'px')
+	/** 章头分隔条（宽度/高度与主题色内联；色值随日/夜/纸张主题） */
+	const chapterDividerStyle = computed(() : string => 'width:' + readerRpx(92) + 'px;height:' + readerRpx(8) + 'px;background-color:' + titleColor.value)
+	/** 滚动模式章前间距（140rpx 设计值，仅非首章） */
+	const scrollGapStyle = computed(() : string => 'height:' + readerRpx(140) + 'px')
+	/** ===== 书签下拉/移除提示条内联几何（内容列口径） ===== */
+	const bookmarkMaskRowStyle = computed(() : string => 'height:' + readerRpx(90) + 'px')
+	const bookmarkMaskIconStyle = computed(() : string => 'right:' + readerRpx(38) + 'px;top:' + readerRpx(3) + 'px;width:' + readerRpx(56) + 'px;height:' + readerRpx(84) + 'px')
+	const bookmarkMaskTextStyle = computed(() : string => 'font-size:' + readerRpx(27) + 'px')
 	/** 上一页层样式：常驻屏左外预渲染，回翻跟手/补间时作为目标层滑入 */
 	const prevLayerStyle = computed(() : string => flipPrevLayerStyle(pageW.value, flipDir.value, flipOffset.value, flipActive.value, curlCanvasOn.value))
 	/** 下一页层样式：常驻屏右外预渲染，前翻跟手/补间时作为目标层滑入 */
@@ -1049,6 +1102,25 @@
 	/** 非 APP-ANDROID 端段落逐字几何缓存（离屏逐字探针实测，键=「章-id-段下标」；排版失效（字号/字体/宽变化）即清空）：
 	 *  划词长按定位与手柄拖动的真实行列换算真源——均匀字格口径以 perLine 均分，真实换行容量受标点禁则/半角字符影响，段尾累计偏差 3~4 字 */
 	const paraCharGeomCache = new Map<string, ParaGeom>()
+	/** 段落逐字几何取值缓存（普通 Map，非响应式）：几何在渲染期被 paraBands 逐段取用，
+	 *  若每次都重算，一是反复分配 charX 数组拖慢滚动/拖动帧率（表现为文字闪、重排），
+	 *  二是会把「章行数缓存/perLine」纳入渲染期响应式依赖，行数测量完成时整页重排。
+	 *  失效点：排版参数变化（invalidateLayoutMeasure）、章行数实测落库（measureLinesAttempt）、
+	 *  APP-ANDROID 引擎初排落库（storeLayout）——三处均调用 clearParaGeomMemo */
+	const paraGeomMemo = new Map<string, ParaGeom>()
+	/** 章行数的非响应式镜像：估算几何在渲染期取行数，若直接读 paraLinesCache（ref），
+	 *  滚动加载下一章触发「行数实测落库」就会让所有已渲染段落重跑渲染（文字闪屏重排）。
+	 *  这里只做数据镜像，落库时同步写入，失效时一并清空 */
+	const paraLinesPlain = new Map<number, number[]>()
+	/** 鸿蒙原生排版行断点 / 行右缘（普通 Map，非响应式；来自 wz-text-layout 插件的系统文本引擎实测）：
+	 *  有此数据即用真实行断点，无则回退 estimateParaLineEnds 的估算（±1 字） */
+	const paraNativeEnds = new Map<number, number[][]>()
+	const paraNativeRights = new Map<number, number[][]>()
+	/** 最近一次行数自校正目标（防重复触发：校正无法收敛时不无限重排） */
+	let lastNativeFixKey = ''
+	function clearParaGeomMemo() : void {
+		paraGeomMemo.clear()
+	}
 	/** 逐字探针渲染项（按段分组，空=未挂载；一批测完整页即卸） */
 	const charProbeParas = ref<CharProbePara[]>([])
 	/** 逐字探针代次（并发/重入判定：仅最新批次的查询结果生效，且只由它卸载探针） */
@@ -1258,6 +1330,18 @@
 		if (len <= 0) {
 			return [] as TextSeg[]
 		}
+		// #ifdef APP
+		// App 原生端不做任何区间切分（选区/划线/想法的高亮全部改浮层条带渲染，同首页方案）：
+		// 按区间切分会随 spanChanged 重建 Text 子节点，鸿蒙上每次拖动/滚动都触发整段重排
+		// （用户感知的「文字跳动重排」）；且 span 背景类名变更在鸿蒙不重绘（高亮残留与划线重叠）。
+		// 文本节点恒定 = 缩进 + 切片全文，划线/想法线条带与选区条带由 paraBands/selStripBands 渲染
+		const segsPlain : TextSeg[] = []
+		if (item.from == 0) {
+			segsPlain.push({ start: -1, text: '　　', selected: false, underlined: false, thought: false, anchor: 0 } as TextSeg)
+		}
+		segsPlain.push({ start: 0, text: p.text.slice(winFrom, winTo + 1), selected: false, underlined: false, thought: false, anchor: 0 } as TextSeg)
+		return segsPlain
+		// #endif
 		// 划线区间与窗口求交并平移到切片内坐标
 		const ranges : number[][] = []
 		for (const u of rangesAt(renderCid, item.origin)) {
@@ -1447,6 +1531,19 @@
 		}
 		return null
 	}
+	/** 非响应式读章行数（与 measuredLinesOf 同口径）：估算几何在渲染期被逐段调用，
+	 *  读 paraLinesCache（ref）会让「下一章行数实测落库」触发全部已渲染段落重渲染（文字闪屏重排）。
+	 *  此处只读普通 Map + 普通数组（chapterParasCache），不建立渲染期依赖 */
+	function plainLinesOf(cid : number) : number[] | null {
+		const lines = paraLinesPlain.get(cid)
+		if (lines == null || cid < 0 || cid >= chapterParasCache.length) {
+			return null
+		}
+		if (lines.length == chapterParasCache[cid].length) {
+			return lines
+		}
+		return null
+	}
 	const paraTailCache = ref<Map<number, number[]>>(new Map())
 	/** 末行实测结果落缓存（未收敛段落保持 0，分页内回退均值估算） */
 	function storeTails(cid : number, paras : Paragraph[], found : Map<number, number>) : void {
@@ -1518,19 +1615,13 @@
 			measureHeaderAttempt(cid, epoch, 0, resolve)
 		})
 	}
-	/** 指定章章头占位高（px）：实测优先（探针块高+108rpx 下边距），未实测回退单行标题常量估算（294rpx） */
+	/** 指定章章头占位高（px）：实测优先（探针块高+108rpx 下边距），未实测回退单行标题常量估算（294rpx，内容列口径） */
 	function headerHeightOf(cid : number) : number {
 		const h = chapterHeadHCache.value.get(cid)
 		if (h != null && h > 0) {
 			return h
 		}
-		// 未实测前按 294rpx 估算：App-Android 用实测页宽换算（与 CSS rpx 同口径），其他端沿用 rpxToPx
-		// #ifdef APP-ANDROID
-		return pageW.value > 0 ? Math.round(pageW.value * 294 / 750) : rpxToPx(294)
-		// #endif
-		// #ifndef APP-ANDROID
-		return rpxToPx(294)
-		// #endif
+		return readerRpx(294)
 	}
 	/** 滚动模式程序滚动位置（绑 :scroll-top，仅切章复位/置底时更新，避免与原生滚动形成反馈循环） */
 	const scrollModeTop = ref(0)
@@ -1788,9 +1879,9 @@
 	const novelTextStyle = computed(() : string => {
 		return 'font-size:' + fontSize.value + 'px;line-height:' + readerLineHeightPx(fontSize.value) + 'px;font-family:' + fontFamily.value
 	})
-	/** 段距与分页预算同源：默认 18px 保持 40rpx，其余字号等比缩放 */
+	/** 段距与分页预算同源：恒按字号换算（与窗口宽无关，宽屏/大字号下都不会被撑大） */
 	const paragraphGapStyle = computed(() : string => {
-		return 'margin-top:' + readerParagraphGapPx(fontSize.value, paginationFrameW()) + 'px'
+		return 'margin-top:' + readerParagraphGapPx(fontSize.value) + 'px'
 	})
 	/** 末行探测轮次重入（环断链）：probeTailChars↔probeTailQuery↔applyProbeResults 互递归经两个函数值间接层，赋值在定义后（UTS 顶层无函数提升，直调后置定义报「找不到名称」） */
 	let probeTailQueryEntry : ((cid : number, probes : LayoutProbe[], lines : number[], search : Map<number, TailSearch>, found : Map<number, number>, epoch : number, round : number, resolve : (v : void) => void, attempt : number) => void) | null = null
@@ -1841,7 +1932,7 @@
 			texts.push(paras[i].text)
 		}
 		const tailArr = tailCharsOf(cid, paras)
-		const breaks = computePageBreaksMeasured(texts, lines, tailArr, pageH.value, fontSize.value, contentTopPx.value, contentBottomPx.value, headerHeightOf(cid), paginationFrameW())
+		const breaks = computePageBreaksMeasured(texts, lines, tailArr, pageH.value, fontSize.value, contentTopPx.value, contentBottomPx.value, headerHeightOf(cid))
 		// 收集被切断且末行未知的段落（去重）；区间已收敛的直接落定
 		const probes : LayoutProbe[] = []
 		for (let pg = 0; pg < breaks.length; pg++) {
@@ -1922,6 +2013,108 @@
 	}
 	probeTailQueryEntry = probeTailQuery
 	probeTailRestart = probeTailChars
+	// #ifdef APP-HARMONY
+	/** 原生测量结果落库（整章）：逐段拆行 + 末字符自洽校验（引擎口径不符的段落弃用、回退估算）；
+	 *  章行数尚无 DOM 实测结果时用原生行数补上（滚动模式本就不跑分页测量，分页模式离屏节点也可能不就绪） */
+	function storeNativeLines(cid : number, texts : string[], counts : number[], flatEnds : number[], flatRights : number[], dpr : number) : void {
+		const allEnds : number[][] = []
+		const allRights : number[][] = []
+		let p = 0
+		for (let i = 0; i < texts.length; i++) {
+			const cnt = i < counts.length ? counts[i] : 0
+			const e : number[] = []
+			const r : number[] = []
+			for (let k = 0; k < cnt; k++) {
+				e.push(flatEnds[p])
+				r.push(flatRights[p] / dpr)
+				p++
+			}
+			// 自洽校验：末行末字符必须等于段末字符（引擎口径不符时弃用该段，回退估算）
+			const last = e.length > 0 ? e[e.length - 1] : -2
+			if (texts[i].length > 0 && last == texts[i].length - 1) {
+				allEnds.push(e)
+				allRights.push(r)
+			} else {
+				allEnds.push([] as number[])
+				allRights.push([] as number[])
+			}
+		}
+		paraNativeEnds.set(cid, allEnds)
+		paraNativeRights.set(cid, allRights)
+		if (paraLinesCache.value.get(cid) == null) {
+			const lineCounts : number[] = []
+			for (let i = 0; i < allEnds.length; i++) {
+				lineCounts.push(allEnds[i].length)
+			}
+			paraLinesCache.value = mapWithEntry(paraLinesCache.value, cid, lineCounts)
+			paraLinesPlain.set(cid, lineCounts)
+		}
+		clearParaGeomMemo()
+	}
+	/** 鸿蒙原生行断点测量（系统文本引擎，wz-text-layout 插件）：按正文同参排版整章，
+	 *  得到与真实渲染一致的行数与逐行末字符/右缘，替代 ±1 字的估算（长按落点与手柄因此精确）。
+	 *  失败（引擎不可用/口径不符）时静默回退估算，不阻塞阅读 */
+	function measureNativeParaLines(cid : number) : void {
+		const paras = paragraphsOf(cid)
+		if (paras.length == 0) {
+			return
+		}
+		// 滚动模式不跑分页测量，章行断点全靠这里按需补齐（长按时触发一次，之后命中缓存）
+		const texts : string[] = []
+		for (let i = 0; i < paras.length; i++) {
+			texts.push(paras[i].text)
+		}
+		const dpr = initWin.pixelRatio > 0 ? initWin.pixelRatio : 1
+		try {
+			const n = measureParagraphLines(texts, fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, calibWidth.value * dpr)
+			if (n != texts.length) {
+				return
+			}
+			storeNativeLines(cid, texts, paraLineCounts(), paraLineEnds(), paraLineRights(), dpr)
+		} catch (e) {
+			console.warn('鸿蒙原生排版测量失败，回退估算', e)
+		}
+	}
+	/** 行数自校正：引擎排版宽与真实渲染存在细微差异（字体回退/标点压缩）时，首测行数会差 ±1 行——
+	 *  选区因此够不到段落末行（高亮短一行、终点手柄悬在下一行文字里）。按「行数 ∝ 1/排版宽」
+	 *  修正排版宽整章重排（≤3 轮），直至被触段落行数与真实渲染（rect 高 ÷ 行高）一致 */
+	function remeasureNativeRows(cid : number, origin : number, pressedRows : number) : void {
+		const paras = paragraphsOf(cid)
+		if (paras.length == 0 || origin < 0 || origin >= paras.length || pressedRows <= 0) {
+			return
+		}
+		const texts : string[] = []
+		for (let i = 0; i < paras.length; i++) {
+			texts.push(paras[i].text)
+		}
+		const dpr = initWin.pixelRatio > 0 ? initWin.pixelRatio : 1
+		try {
+			let w = calibWidth.value * dpr
+			for (let it = 0; it < 3; it++) {
+				const n = measureParagraphLines(texts, fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, w)
+				if (n != texts.length) {
+					return
+				}
+				const c = paraLineCounts()
+				const got = origin < c.length ? c[origin] : -1
+				if (got == pressedRows) {
+					break
+				}
+				if (got <= 0) {
+					return
+				}
+				const nw = Math.round(w * got / pressedRows)
+				if (nw == Math.round(w) || nw < 80) {
+					break
+				}
+				w = nw
+			}
+			storeNativeLines(cid, texts, paraLineCounts(), paraLineEnds(), paraLineRights(), dpr)
+		} catch (e) {
+			console.warn('鸿蒙行数自校正失败', e)
+		}
+	}
+	// #endif
 	/** 行数测量尝试：离屏渲染就绪时机不定（setData 异步），节点数不符时 40ms 轮询重查至多 9 次
 	 *  （总预算 360ms 与原 3×120ms 一致；快设备就绪即查询，不再空等整段固定延时） */
 	function measureLinesAttempt(cid : number, epoch : number, attempt : number, resolve : (v : void) => void) : void {
@@ -1956,6 +2149,9 @@
 					lines.push(len > 0 ? Math.max(1, Math.round((rects[i].height ?? 0) / lineH)) : 0)
 				}
 				paraLinesCache.value = mapWithEntry(paraLinesCache.value, cid, lines)
+				// 估算几何依赖段行数：实测落库后旧几何作废（否则按 perLine 估的行断点会一直沿用）
+				paraLinesPlain.set(cid, lines)
+				clearParaGeomMemo()
 				measureParas.value = [] as number[]
 				probeTailChars(cid, epoch, new Map<number, TailSearch>(), new Map<number, number>(), 0, resolve)
 			}).exec()
@@ -1968,6 +2164,11 @@
 			if (measuringCids.indexOf(cid) < 0) {
 				measuringCids.push(cid)
 			}
+			// #ifdef APP-HARMONY
+			// 原生行断点测量先做（系统文本引擎，与 DOM 行数实测互不依赖）：DOM 走离屏节点，
+			// 鸿蒙上偶发就绪失败；原生测量直接产出真实行断点，划词几何优先用它
+			measureNativeParaLines(cid)
+			// #endif
 			measureParas.value = [cid]
 			let headerP : Promise<void> = Promise.resolve()
 			if (chapterHeadHCache.value.get(cid) == null) {
@@ -1987,6 +2188,7 @@
 	/** 精确排版数据落缓存（写时复制触发分页重算） */
 	function storeLayout(cid : number, layout : ParaLineLayout) : void {
 		paraLayoutCache.value = mapWithEntry(paraLayoutCache.value, cid, layout)
+		clearParaGeomMemo()
 	}
 	/** APP 端测量：StaticLayout 逐段初排即分页真源（真实行数 + 行边界），章头占位高单独实测。
 	 *  不再做 DOM 行数实测/末行探测/逐字矩形校正——引擎断行与正文同参排版，行数与段内断点直接可用，
@@ -2133,7 +2335,15 @@
 	})
 	/** 划词排版度量（TextMetrics 见 utils/readerTypes.uts 共享层，气泡组件随 metrics props 使用同源参数）；perLine 用渲染标定值，与分页引擎同源 */
 	function layoutMetrics() : TextMetrics {
+		// 字格步进 = 字号 + 正文字距：鸿蒙实测 0.4rpx 字距生效（18px 字号实测步进 18.59vp），
+		// 只按字号算每字少 0.59px，一行 50+ 字累计差出半个字，行尾手柄/高亮明显偏移；
+		// APP-ANDROID 实测字距未生效（见 TextMetrics.charW 注释），保持纯字号口径
+		// #ifdef APP-ANDROID
 		const charW = fontSize.value
+		// #endif
+		// #ifndef APP-ANDROID
+		const charW = fontSize.value + bodyLetterSpacingPx()
+		// #endif
 		const contentW = bodyW.value - bodySidePaddingPx()
 		const perLine = perLineEffective.value
 		return {
@@ -2141,7 +2351,7 @@
 			lineH: readerLineHeightPx(fontSize.value),
 			charW: charW,
 			fullCharW: contentW / perLine,
-			indentPx: fontSize.value * 2
+			indentPx: charW * 2
 		} as TextMetrics
 	}
 	/** 排版度量（响应式：随字号/屏宽变化，下行气泡组件供划词换算） */
@@ -2211,22 +2421,23 @@
 		// #endif
 		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
 		const m = layoutMetrics()
-		const lay = paraLayoutCache.value.get(cid)
-		if (lay == null || item.origin >= lay.charX.length || item.origin >= lay.lineEnds.length) {
+		// 该段无任何划线/想法：直接返回（拖动时选区每帧变化会重算本函数，逐段构建几何会拖帧）
+		const ranges = rangesAt(cid, item.origin)
+		if (ranges.length == 0 && thoughts.value.length == 0) {
 			return [] as ParaBand[]
 		}
-		const cx = lay.charX[item.origin]
-		const ends = lay.lineEnds[item.origin]
-		let rights : number[] | null = null
-		if (item.origin < lay.lineRights.length) {
-			rights = lay.lineRights[item.origin]
-		}
-		if (ends.length == 0) {
+		// 逐字几何唯一取值口：Android 用引擎初排的真实行右缘，鸿蒙/iOS 无引擎初排 → 估算几何
+		// （行断点按真实行数校准）出线条，否则划线/想法在无引擎端完全看不到线条
+		const geom = paraGeomOf(cid, item.origin)
+		if (geom == null || geom.lineEnds.length == 0) {
 			return [] as ParaBand[]
 		}
+		const cx = geom.charX
+		const ends = geom.lineEnds
+		const rights : number[] | null = geom.lineRights.length > 0 ? geom.lineRights : null
 		const bands : ParaBand[] = []
 		// 划线区间（弱灰）
-		for (const u of rangesAt(cid, item.origin)) {
+		for (const u of ranges) {
 			pushNoteBands(bands, cx, ends, rights, u[0], u[1], item.from, item.to, false, m)
 		}
 		// 想法区间（正蓝；与划线重叠时后渲染覆盖，想法优先，与 segClass 同口径）
@@ -2235,6 +2446,69 @@
 			if (r.length == 2) {
 				pushNoteBands(bands, cx, ends, rights, r[0], r[1], item.from, item.to, true, m)
 			}
+		}
+		return bands
+		// #endif
+	}
+	/** 选区高亮条带（App 端）：与划线/想法线条带同源（paraGeomOf 几何 + 选区字符区间），但条带高度为整行。
+	 *  取代文字背景着色（para-highlight）：span 背景类名变更在鸿蒙不重绘（点划线后高亮残留、与下划线重叠），
+	 *  且避免为着色而按区间切分文本（切分随 spanChanged 重建 Text 子节点 = 拖动时文字跳动重排）。
+	 *  首页划词高亮同为浮层条带方案，无此两类问题 */
+	function selStripBands(item : PageItem, cid : number) : ParaBand[] {
+		// #ifndef APP
+		return [] as ParaBand[]
+		// #endif
+		// #ifdef APP
+		const s = selSpan.value
+		if (s == null) {
+			return [] as ParaBand[]
+		}
+		const r = spanRangeAt(s.fromCid, s.fromOrigin, s.fromStart, s.toCid, s.toOrigin, s.toEnd, cid, item.origin)
+		if (r.length != 2) {
+			return [] as ParaBand[]
+		}
+		const geom = paraGeomOf(cid, item.origin)
+		if (geom == null || geom.lineEnds.length == 0) {
+			return [] as ParaBand[]
+		}
+		const mtr = layoutMetrics()
+		const bands : ParaBand[] = []
+		const rs = Math.max(r[0], item.from)
+		const re = Math.min(r[1], item.to)
+		if (rs > re) {
+			return bands
+		}
+		let absBase = 0
+		if (item.from > 0) {
+			while (absBase < geom.lineEnds.length - 1 && item.from > geom.lineEnds[absBase]) {
+				absBase++
+			}
+		}
+		const r0 = Math.max(0, absLineOfChar(rs, geom.lineEnds) - absBase)
+		const r1 = Math.max(r0, absLineOfChar(re, geom.lineEnds) - absBase)
+		for (let row = r0; row <= r1; row++) {
+			const paraLine = Math.min(absBase + row, geom.lineEnds.length - 1)
+			const rowStart = paraLine == 0 ? 0 : geom.lineEnds[paraLine - 1] + 1
+			const rowEnd = geom.lineEnds[paraLine]
+			const kA = Math.max(rowStart, rs)
+			const kB = Math.min(rowEnd, re)
+			if (kA > kB) {
+				continue
+			}
+			const xStart = geom.charX[kA]
+			// 行末字符右界：kB 行末时 charX[kB+1] 是下一行首字 x=0，必须取该行真实右缘
+			let xEnd = geom.charX[kB + 1]
+			if (kB == rowEnd && geom.lineRights.length > paraLine) {
+				xEnd = geom.lineRights[paraLine]
+			}
+			if (xEnd <= xStart) {
+				continue
+			}
+			const top = row * mtr.lineH
+			bands.push({
+				style: 'left:' + xStart + 'px;top:' + top + 'px;width:' + (xEnd - xStart) + 'px;height:' + mtr.lineH + 'px',
+				thought: false
+			} as ParaBand)
 		}
 		return bands
 		// #endif
@@ -2306,7 +2580,111 @@
 		if (ends[ends.length - 1] != n - 1) {
 			return null
 		}
+		// 逐字推进校验：同段同行内字左界必须严格递增。App 原生端嵌套 <text> 的实测矩形会整体回落为
+		// 父文本盒（每字 left/top 相同），此时 xs 全为 0 而「末行含段末字符」与「行数 = 整段实测行数」
+		// 两条校验都能通过（单行段落 lineEnds 恰好为 [n-1]）——坏几何会让触点恒命中行末字符、
+		// 选区手柄贴到段落左缘（鸿蒙三屏实测）。此类数据直接弃用，调用方回退均分字格估算
+		let prevLineEnd = -1
+		for (let li = 0; li < ends.length; li++) {
+			const lineEnd = ends[li]
+			for (let k = prevLineEnd + 2; k <= lineEnd; k++) {
+				if (xs[k] <= xs[k - 1]) {
+					return null
+				}
+			}
+			prevLineEnd = lineEnd
+		}
 		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
+	}
+	/** 段落几何估算（无引擎初排、无逐字实测几何时的统一真源）：行断点按整段真实行数校准
+	 *  （estimateParaLineEnds），逐字左缘按字格步进。行高与字宽均与正文渲染同源，
+	 *  故行号/列号换算确定——长按定位、手柄拖动、选区高亮在同一交互内始终一致（无「先估算后实测」的跳动） */
+	function estimateParaGeom(cid : number, origin : number) : ParaGeom | null {
+		return estimateParaGeomWithRows(cid, origin, 0)
+	}
+	/** 带行数拟合的估算几何：targetRows>0 时（被触段落 rect 高 ÷ 行高 = 真实行数），
+	 *  行断点经 fitParaLineEndsToRows 拟合到真实行数——引擎排版宽与渲染的细微差异
+	 *  （字体回退/标点压缩）会让估算/native 行数差 ±1 行，表现为「高亮短一行、
+	 *  终点手柄卡进下一行文字」。其余口径与 estimateParaGeom 一致 */
+	function estimateParaGeomWithRows(cid : number, origin : number, targetRows : number) : ParaGeom | null {
+		// 段落/行数一律走普通数组与普通 Map（不走 paragraphsOf / measuredLinesOf 的 ref）：
+		// 本函数在渲染期被 paraBands 逐段调用，任何 ref 读取都会把「章节注入 / 行数落库」挂成整页重渲染
+		if (cid < 0 || cid >= chapterParasCache.length) {
+			return null
+		}
+		const paras = chapterParasCache[cid]
+		if (origin < 0 || origin >= paras.length) {
+			return null
+		}
+		const text = paras[origin].text
+		const n = text.length
+		const perLine = perLineEffective.value
+		if (n <= 0 || perLine <= 0) {
+			return null
+		}
+		const lines = plainLinesOf(cid)
+		const lineCount = lines != null && origin < lines.length ? lines[origin] : 0
+		// 行断点优先级：鸿蒙原生排版实测（真实断行）→ 估算（真实行数校准 + 禁则 + 行数拟合）
+		const nativeEnds = paraNativeEnds.get(cid)
+		let nativeRights : number[] | null = null
+		let ends : number[]
+		if (nativeEnds != null && origin < nativeEnds.length && nativeEnds[origin].length > 0) {
+			ends = nativeEnds[origin]
+			const nr = paraNativeRights.get(cid)
+			if (nr != null && origin < nr.length && nr[origin].length == ends.length) {
+				nativeRights = nr[origin]
+			}
+		} else {
+			ends = fitParaLineEndsToRows(text, lineCount, perLine, targetRows)
+		}
+		if (ends.length == 0) {
+			return null
+		}
+		const mtr = layoutMetrics()
+		const charW = mtr.charW
+		const indent = mtr.indentPx
+		const xs : number[] = []
+		const rights : number[] = []
+		let rowStart = 0
+		for (let r = 0; r < ends.length; r++) {
+			const rowEnd = ends[r]
+			// 行首缩进只占首行（两个全角空格），行内列位置按字格步进累加
+			const base = r == 0 ? indent : 0
+			for (let k = rowStart; k <= rowEnd; k++) {
+				xs.push(base + (k - rowStart) * charW)
+			}
+			// 行右缘优先用原生实测行宽（含缩进与真实字距），否则按字格推算
+			rights.push(nativeRights != null ? nativeRights[r] : base + Math.max(0, rowEnd - rowStart + 1) * charW)
+			rowStart = rowEnd + 1
+		}
+		if (xs.length != n) {
+			return null
+		}
+		// charX 末位 = 末字右界（与 StaticLayout 口径一致：charX[段长]）
+		xs.push(rights[rights.length - 1])
+		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
+	}
+	/** 段落逐字几何唯一取值口（优先级：段落几何缓存 → APP-ANDROID 引擎初排 → 逐字实测缓存 → 估算）。
+	 *  长按定位/手柄拖动/选区高亮/划线想法线条带全部经此取值，避免不同链路用不同几何导致位置互相跳变 */
+	function paraGeomOf(cid : number, origin : number) : ParaGeom | null {
+		const key = cid + '-' + origin
+		const memo = paraGeomMemo.get(key)
+		if (memo != null) {
+			return memo
+		}
+		let geom : ParaGeom | null = null
+		const lay = paraLayoutCache.value.get(cid)
+		if (lay != null && origin >= 0 && origin < lay.charX.length && origin < lay.lineEnds.length && lay.lineEnds[origin].length > 0) {
+			const rights = origin < lay.lineRights.length ? lay.lineRights[origin] : ([] as number[])
+			geom = { charX: lay.charX[origin], lineEnds: lay.lineEnds[origin], lineRights: rights } as ParaGeom
+		} else {
+			const hit = paraCharGeomCache.get(key)
+			geom = hit != null ? hit : estimateParaGeom(cid, origin)
+		}
+		if (geom != null) {
+			paraGeomMemo.set(key, geom)
+		}
+		return geom
 	}
 	/** 逐字探针批量查询（30ms 轮询：探针节点经 setData 异步渲染，总节点数不符视为未就绪）。
 	 *  结果按段切窗逐段落缓存；与整段离屏行数实测交叉校验：逐字节点若改变换行（行数不符）即弃用该段，回退均匀字格口径 */
@@ -2357,15 +2735,16 @@
 			}).exec()
 		}, 40)
 	}
-	/** 逐字几何批量预热（非 APP 端）：把本次拖动可达的段落按段屏外逐字渲染，一次查询测全部。
-	 *  已缓存段落跳过；单段超长（节点开销）与批次超预算的段落跳过（调用方回退均匀字格口径） */
+	/** 逐字几何批量预热（仅小程序/H5）：把本次拖动可达的段落按段屏外逐字渲染，一次查询测全部。
+	 *  已缓存段落跳过；单段超长（节点开销）与批次超预算的段落跳过（调用方回退估算几何）
+	 *  App 端（含鸿蒙/iOS）不启用：原生嵌套 text 的逐字矩形会整体回落父文本盒，且整页逐字节点
+	 *  setData 会阻塞主线程（拖动时表现为手柄/字符跳动），几何统一由 estimateParaGeom 提供 */
 	function measureParaCharGeomBatch(cid : number, origins : number[], done : (v : void) => void) : void {
-		// #ifdef APP-ANDROID
-		// App 端几何来自 StaticLayout 初排缓存（paraLayoutCache），不启用 DOM 探针
+		// #ifdef APP
 		done()
 		return
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP
 		const paras = paragraphsOf(cid)
 		const todo : number[] = []
 		const lens : number[] = []
@@ -2403,19 +2782,19 @@
 		charProbeAttempt(cid, todo, lens, seq, 0, done)
 		// #endif
 	}
-	/** 段落逐字几何（划词长按与手柄拖动前预热）：批量实测「本次拖动可达的段落」（list 由宿主按页/邻域组装，
-	 *  被触段落排首位），完成后返回被触段落的几何；未覆盖到/测量失败的段落由调用方回退均匀字格口径 */
+	/** 段落逐字几何（划词长按与手柄拖动前预热）：小程序/H5 批量实测「本次拖动可达的段落」
+	 *  （list 由宿主按页/邻域组装，被触段落排首位）；未覆盖到/测量失败的段落由调用方回退估算几何。
+	 *  App 端同步返回 paraGeomOf（引擎初排或估算），无等待、无异步覆盖 */
 	function measureParaCharGeom(cid : number, origin : number, list : number[]) : Promise<ParaGeom | null> {
-		// #ifdef APP-ANDROID
-		// App 端几何来自 StaticLayout 初排缓存（paraLayoutCache），不启用 DOM 探针
+		// #ifdef APP
 		return new Promise<ParaGeom | null>((resolve : (v : ParaGeom | null) => void) : void => {
-			resolve(null)
+			resolve(paraGeomOf(cid, origin))
 		})
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifndef APP
 		return new Promise<ParaGeom | null>((resolve : (v : ParaGeom | null) => void) : void => {
 			measureParaCharGeomBatch(cid, list, (_v : void) : void => {
-				resolve(paraCharGeomCache.get(cid + '-' + origin))
+				resolve(paraGeomOf(cid, origin))
 			})
 		})
 		// #endif
@@ -2480,13 +2859,13 @@
 		}
 		const layout = paraLayoutCache.value.get(cid)
 		if (layout != null && layout.lines.length == paras.length) {
-			return computePageBreaksExact(texts, layout, pageH.value, fontSize.value, readerLineHeightPx(fontSize.value), contentTopPx.value, contentBottomPx.value, headerHeightOf(cid), paginationFrameW())
+			return computePageBreaksExact(texts, layout, pageH.value, fontSize.value, readerLineHeightPx(fontSize.value), contentTopPx.value, contentBottomPx.value, headerHeightOf(cid))
 		}
 		const lines = measuredLinesOf(cid)
 		if (lines != null) {
-			return computePageBreaksMeasured(texts, lines, tailCharsOf(cid, paras), pageH.value, fontSize.value, contentTopPx.value, contentBottomPx.value, headerHeightOf(cid), paginationFrameW())
+			return computePageBreaksMeasured(texts, lines, tailCharsOf(cid, paras), pageH.value, fontSize.value, contentTopPx.value, contentBottomPx.value, headerHeightOf(cid))
 		}
-		return computePageBreaks(texts, perLineEffective.value, pageH.value, fontSize.value, contentTopPx.value, contentBottomPx.value, headerHeightOf(cid), paginationFrameW())
+		return computePageBreaks(texts, perLineEffective.value, pageH.value, fontSize.value, contentTopPx.value, contentBottomPx.value, headerHeightOf(cid))
 	}
 	/** 上一页的章内页索引（章内相邻页；跨章取上一章末页） */
 	const prevPageIndex = computed(() : number => {
@@ -2562,6 +2941,11 @@
 		chapterFilesMode = filesMode
 		// 段落缓存按章重置（与章 id 顺序一一对应；已切段的章随本次注入失效）
 		chapterParasCache.length = 0
+		// 逐字几何缓存按「章 id-段下标」为键，换书后同键指向另一本书的段落，必须整体作废
+		paraLinesPlain.clear()
+		paraNativeEnds.clear()
+		paraNativeRights.clear()
+		clearParaGeomMemo()
 		parasLoaded.length = 0
 		chapterLoading.length = 0
 		chapterLoadFailed.length = 0
@@ -2631,6 +3015,10 @@
 		paraTailCache.value = new Map()
 		paraLayoutCache.value = new Map()
 		paraCharGeomCache.clear()
+		paraLinesPlain.clear()
+		paraNativeEnds.clear()
+		paraNativeRights.clear()
+		clearParaGeomMemo()
 		// 旧字号的每行字数不得参与新字号的首轮回退分页
 		perLineExact.value = 0
 		if (relayoutTimer >= 0) {
@@ -2831,7 +3219,7 @@
 			// #ifdef APP
 			if (pageTurn.value == '仿真') {
 				// 仿真跟手：触点横向绝对位置即卷曲前缘（前翻自右缘向左卷、回翻自左缘向右展开）
-				const relX = Math.max(0, Math.min(pageW.value, x - rpxToPx(62)))
+				const relX = Math.max(0, Math.min(pageW.value, x - bodyPadH.value))
 				flipOffset.value = dir == 1 ? pageW.value - relX : relX
 			} else {
 				const span = verticalMode ? pageH.value : pageW.value
@@ -3287,53 +3675,15 @@
 						toSlice = items[i].from
 					}
 				}
-				// 两端各自的真实行边界（StaticLayout 同参排版）：划词行列换算与行尾吸附的唯一依据。
+				// 两端各自的真实行边界与逐字左缘（paraGeomOf 唯一取值口：引擎初排 → 逐字实测 → 估算）。
 				// 跨段/跨章时行断点属于各自段落，把起点段的断点套给终点会让终点手柄整行错位
-				let fromEnds : number[] | null = null
-				const fromLayout = paraLayoutCache.value.get(s.fromCid)
-				if (fromLayout != null && s.fromOrigin < fromLayout.lineEnds.length && fromLayout.lineEnds[s.fromOrigin].length > 0) {
-					fromEnds = fromLayout.lineEnds[s.fromOrigin]
-				}
-				let toEnds : number[] | null = null
-				let toRights : number[] | null = null
-				const toLayout = paraLayoutCache.value.get(s.toCid)
-				if (toLayout != null && s.toOrigin < toLayout.lineEnds.length && toLayout.lineEnds[s.toOrigin].length > 0) {
-					toEnds = toLayout.lineEnds[s.toOrigin]
-				}
-				if (toLayout != null && s.toOrigin < toLayout.lineRights.length) {
-					toRights = toLayout.lineRights[s.toOrigin]
-				}
-				// 逐字左缘（App 端 StaticLayout.getPrimaryHorizontal 缓存）：手柄精确到字形边界
-				let fromCharX : number[] | null = null
-				if (fromLayout != null && s.fromOrigin < fromLayout.charX.length) {
-					fromCharX = fromLayout.charX[s.fromOrigin]
-				}
-				let toCharX : number[] | null = null
-				if (toLayout != null && s.toOrigin < toLayout.charX.length) {
-					toCharX = toLayout.charX[s.toOrigin]
-				}
-				// 非 APP 端：逐字探针几何兜底（锚点矩形不可用/缺失时，手柄按真实行边界与字左缘估算，不再退回均分字格）
-				const fromGeom = paraCharGeomCache.get(s.fromCid + '-' + s.fromOrigin)
-				if (fromGeom != null) {
-					if (fromEnds == null) {
-						fromEnds = fromGeom.lineEnds
-					}
-					if (fromCharX == null) {
-						fromCharX = fromGeom.charX
-					}
-				}
-				const toGeom = paraCharGeomCache.get(s.toCid + '-' + s.toOrigin)
-				if (toGeom != null) {
-					if (toEnds == null) {
-						toEnds = toGeom.lineEnds
-					}
-					if (toRights == null) {
-						toRights = toGeom.lineRights
-					}
-					if (toCharX == null) {
-						toCharX = toGeom.charX
-					}
-				}
+				const fromGeom = paraGeomOf(s.fromCid, s.fromOrigin)
+				const toGeom = paraGeomOf(s.toCid, s.toOrigin)
+				const fromEnds : number[] | null = fromGeom != null ? fromGeom.lineEnds : null
+				const fromCharX : number[] | null = fromGeom != null ? fromGeom.charX : null
+				const toEnds : number[] | null = toGeom != null ? toGeom.lineEnds : null
+				const toRights : number[] | null = toGeom != null ? toGeom.lineRights : null
+				const toCharX : number[] | null = toGeom != null ? toGeom.charX : null
 				popoverRef.value?.$callMethod('setAnchors', s, anchorStart, anchorEnd, fromPara, toPara, fromSlice, toSlice, fromEnds, toEnds, toRights, fromCharX, toCharX)
 			}
 			// Android 起止字符锚点现在为真实字符分段，可尝试实测；矩形不可用时由真实行边界兜底。
@@ -3384,6 +3734,16 @@
 			startAnchorQuery(false)
 		}, 300)
 	}
+	/** 指定段落在当前页切片中的起始字符偏移（滚动模式/不在本页返回 0） */
+	function sliceFromOf(origin : number) : number {
+		const items = currentPageItems.value
+		for (let i = 0; i < items.length; i++) {
+			if (items[i].origin == origin) {
+				return items[i].from
+			}
+		}
+		return 0
+	}
 	/** 测量选区两端锚点与起/终段落的渲染矩形（同一查询批次，坐标系一致），批量回传气泡组件做差分定位 */
 	function measureAnchors() : void {
 		measureAnchorsAttempt(0)
@@ -3399,36 +3759,16 @@
 				}
 				// 滚动模式按已加载章序逐章消费 rect（各章段落数不同，不能用统一段落数整除反推章序）
 				let idx = 0
+				const rectOwners : number[][] = []
 				for (let ci = 0; ci < scrollChapters.value.length; ci++) {
 					const cid = scrollChapters.value[ci]
 					const paras = paragraphsOf(cid)
-					const lay = paraLayoutCache.value.get(cid)
 					for (let o = 0; o < paras.length && idx < rects.length; o++) {
-						let cx : number[] | null = null
-						let pends : number[] | null = null
-						let prights : number[] | null = null
-						if (lay != null && o < lay.charX.length) {
-							cx = lay.charX[o]
-						}
-						if (lay != null && o < lay.lineEnds.length && lay.lineEnds[o].length > 0) {
-							pends = lay.lineEnds[o]
-						}
-						if (lay != null && o < lay.lineRights.length && lay.lineRights[o].length > 0) {
-							prights = lay.lineRights[o]
-						}
-						// 非 APP 端：逐字探针几何（长按时已预热，拖动即时可用；无实测数据回退均匀字格）
-						const geom = paraCharGeomCache.get(cid + '-' + o)
-						if (geom != null) {
-							if (cx == null) {
-								cx = geom.charX
-							}
-							if (pends == null) {
-								pends = geom.lineEnds
-							}
-							if (prights == null) {
-								prights = geom.lineRights
-							}
-						}
+						// 逐字几何唯一取值口（引擎初排 → 逐字实测 → 估算）：长按时已预热，拖动即时可用
+						const geom = paraGeomOf(cid, o)
+						const cx : number[] | null = geom != null ? geom.charX : null
+						const pends : number[] | null = geom != null ? geom.lineEnds : null
+						const prights : number[] | null = geom != null ? geom.lineRights : null
 						dragParaRects.push({
 							cid: cid,
 							origin: o,
@@ -3444,9 +3784,29 @@
 							lineEnds: pends,
 							lineRights: prights
 						} as ParaRect)
+						rectOwners.push([cid, o])
 						idx++
 					}
 				}
+				// #ifdef APP-HARMONY
+				// 行数核对（全部已渲染段落）：rect 高 ÷ 行高 = 真实行数，与原生断点行数不符的段落
+				// 说明引擎排版宽与渲染有差异——按首个不符段修正排版宽整章重排，并重建拖动矩形。
+				// 没有它，行数少算的段落选区够不到末行（终点手柄悬在下一行文字里）
+				const mtrC = layoutMetrics()
+				for (let i = 0; i < rects.length && i < rectOwners.length; i++) {
+					const own = rectOwners[i]
+					const rows = Math.max(1, Math.round((rects[i].height ?? 0) / mtrC.lineH))
+					const ne = paraNativeEnds.get(own[0])
+					const cur = ne != null && own[1] < ne.length ? ne[own[1]].length : -1
+					const fixKey = own[0] + '-' + own[1] + '-' + rows
+					if (cur > 0 && cur != rows && lastNativeFixKey != fixKey) {
+						lastNativeFixKey = fixKey
+						remeasureNativeRows(own[0], own[1], rows)
+						cacheParaRects()
+						return
+					}
+				}
+				// #endif
 				popoverRef.value?.$callMethod('setDragRects', dragParaRects)
 			}).exec()
 		} else {
@@ -3458,34 +3818,13 @@
 				// rect 顺序与当前页切片渲染项一致（切片分页段落可跨页，len/from 必须取本页切片口径，
 				// 不能用整章段集——章内页序错位会使触点映射到错误段落，跨段拖动失效）
 				const items = currentPageItems.value
-				const lay = paraLayoutCache.value.get(currentChapterId.value)
 				for (let i = 0; i < rects.length && i < items.length; i++) {
 					const it = items[i]
-					let cx : number[] | null = null
-					let pends : number[] | null = null
-					let prights : number[] | null = null
-					if (lay != null && it.origin < lay.charX.length) {
-						cx = lay.charX[it.origin]
-					}
-					if (lay != null && it.origin < lay.lineEnds.length && lay.lineEnds[it.origin].length > 0) {
-						pends = lay.lineEnds[it.origin]
-					}
-					if (lay != null && it.origin < lay.lineRights.length && lay.lineRights[it.origin].length > 0) {
-						prights = lay.lineRights[it.origin]
-					}
-					// 非 APP 端：逐字探针几何（长按时已预热，拖动即时可用；无实测数据回退均匀字格）
-					const geom = paraCharGeomCache.get(currentChapterId.value + '-' + it.origin)
-					if (geom != null) {
-						if (cx == null) {
-							cx = geom.charX
-						}
-						if (pends == null) {
-							pends = geom.lineEnds
-						}
-						if (prights == null) {
-							prights = geom.lineRights
-						}
-					}
+					// 逐字几何唯一取值口（引擎初排 → 逐字实测 → 估算）：长按时已预热，拖动即时可用
+					const geom = paraGeomOf(currentChapterId.value, it.origin)
+					const cx : number[] | null = geom != null ? geom.charX : null
+					const pends : number[] | null = geom != null ? geom.lineEnds : null
+					const prights : number[] | null = geom != null ? geom.lineRights : null
 					dragParaRects.push({
 						cid: currentChapterId.value,
 						origin: it.origin,
@@ -3500,9 +3839,26 @@
 						charX: cx,
 						lineEnds: pends,
 						lineRights: prights
-						} as ParaRect)
-						}
-						popoverRef.value?.$callMethod('setDragRects', dragParaRects)
+					} as ParaRect)
+				}
+				// #ifdef APP-HARMONY
+				// 行数核对（分页模式当前页段落，与滚动模式同口径）
+				const mtrP = layoutMetrics()
+				for (let i = 0; i < rects.length && i < items.length; i++) {
+					const it = items[i]
+					const rows = Math.max(1, Math.round((rects[i].height ?? 0) / mtrP.lineH))
+					const ne = paraNativeEnds.get(currentChapterId.value)
+					const cur = ne != null && it.origin < ne.length ? ne[it.origin].length : -1
+					const fixKey = currentChapterId.value + '-' + it.origin + '-' + rows
+					if (cur > 0 && cur != rows && lastNativeFixKey != fixKey) {
+						lastNativeFixKey = fixKey
+						remeasureNativeRows(currentChapterId.value, it.origin, rows)
+						cacheParaRects()
+						return
+					}
+				}
+				// #endif
+				popoverRef.value?.$callMethod('setDragRects', dragParaRects)
 			}).exec()
 		}
 	}
@@ -3519,9 +3875,15 @@
 		// 滚动模式自动加载相邻章后 currentChapterId 可能跳变，而视口停留内容仍属原章：
 		// 长按段落时把当前章同步为被长按段落所在章，保证选区渲染的章匹配条件成立（用户在哪里操作，哪里即当前阅读章）
 		const spanCid = cid >= 0 ? cid : currentChapterId.value
-		// 逐字几何预热（非 APP 端）：整页（滚动模式=邻域）一次性屏外逐字实测，结果缓存供随后拖动复用——
-		// 跨段落拖动因此同样有精确几何；先测几何再查段落矩形，命中实测几何按真实字左缘归属触点字符，
-		// 未命中（超长段落/预算不足/探针失败）回退均匀字格估算
+		// #ifdef APP-HARMONY
+		// 滚动模式不走分页测量，章内真实行断点在此按需补齐（原生文本引擎一次排版，命中后走缓存）：
+		// 没有它，划词几何只能用 ±1 字的估算，长按落点/手柄与文字底色会错位
+		if (paraNativeEnds.get(spanCid) == null) {
+			measureNativeParaLines(spanCid)
+		}
+		// #endif
+		// 逐字几何：App 端同步取 paraGeomOf（引擎初排或按真实行数校准的估算），小程序/H5 屏外逐字实测
+		// （整页/邻域一次测完，超时先按估算几何落选区、探针在后台继续）；随后查段落矩形按真实字左缘归属触点字符
 		geomWithTimeout(measureParaCharGeom(spanCid, pi, charProbeOrigins(spanCid, pi, cid < 0)), CHAR_PROBE_WAIT_MS).then((geom : ParaGeom | null) : void => {
 			uni.createSelectorQuery().select(selectionParaId(pi, cid)).boundingClientRect((res : any) : void => {
 				const rect = res == null ? null : (res as NodeInfo | null)
@@ -3533,10 +3895,34 @@
 				const sliceLen = to - from + 1
 				// 触点相对段落文本区 → 字符索引（实测几何口径优先，回退行列估算：估算在真实换行下段尾累计偏差 3~4 字）
 				let charIdx = charIndexOfRect(rect, clientX, clientY, from, to)
-				const geomHit = geom
+				// #ifdef APP-HARMONY
+				// 行数自校正：被触段落 rect 高 ÷ 行高 = 真实行数。引擎排版宽与渲染存在细微差异
+				// （字体回退/标点压缩）时行断点会差 ±1 行——选区够不到段落末行，表现为
+				// 「高亮短一行、终点手柄卡进下一行文字」。原生缺失时估算几何按真实行数拟合
+				const mtrRows = layoutMetrics()
+				const pressedRows = Math.max(1, Math.round((rect.height ?? 0) / mtrRows.lineH))
+				const neAll = paraNativeEnds.get(spanCid)
+				const neCur = neAll != null && pi < neAll.length ? neAll[pi].length : -1
+				if (neCur > 0 && neCur != pressedRows) {
+					remeasureNativeRows(spanCid, pi, pressedRows)
+				} else if (neCur <= 0 && pressedRows > 0) {
+					const fitted = estimateParaGeomWithRows(spanCid, pi, pressedRows)
+					if (fitted != null) {
+						paraGeomMemo.set(spanCid + '-' + pi, fitted)
+					}
+				}
+				let geomHit = paraGeomOf(spanCid, pi)
 				if (geomHit != null) {
 					charIdx = charIndexOfGeom(geomHit, rect, clientX, clientY, from, to)
 				}
+				// #endif
+				// #ifndef APP-HARMONY
+				const geomHitN = geom
+				if (geomHitN != null) {
+					charIdx = charIndexOfGeom(geomHitN, rect, clientX, clientY, from, to)
+				}
+				// #endif
+
 				if (spanCid != currentChapterId.value) {
 					currentChapterId.value = spanCid
 					saveProgress()
@@ -3565,6 +3951,34 @@
 				}
 				// 选区状态与手柄/气泡在气泡组件内建立（锚点实测由组件发起请求、宿主查询回传）；起点段长按本页切片长度与偏移传（手柄估算的切片口径）
 				popoverRef.value?.$callMethod('beginSelection', span, rect.left ?? 0, rect.top ?? 0, clientX, Math.min(sliceLen, p.text.length - from), from)
+				// 几何同步下发（App 端 paraGeomOf 确定可得）：首帧即精确位置，不再「先按均分估算显示、测量返回后跳变」。
+				// 跨段选区只传起点段矩形（终点段矩形由随后 measureAnchors 的批量查询补齐）
+				const finalSpan = span!
+				const samePara = finalSpan.fromCid == finalSpan.toCid && finalSpan.fromOrigin == finalSpan.toOrigin
+				const fg = paraGeomOf(finalSpan.fromCid, finalSpan.fromOrigin)
+				let eg : ParaGeom | null = fg
+				if (!samePara) {
+					eg = paraGeomOf(finalSpan.toCid, finalSpan.toOrigin)
+				}
+				// 可空值走显式局部变量（$callMethod 的 any 形参收不了三元 null 字面量）
+				const endPara : NodeInfo | null = samePara ? rect : null
+				let fgEnds : number[] | null = null
+				let fgCharX : number[] | null = null
+				if (fg != null) {
+					fgEnds = fg.lineEnds
+					fgCharX = fg.charX
+				}
+				let egEnds : number[] | null = null
+				let egRights : number[] | null = null
+				let egCharX : number[] | null = null
+				if (eg != null) {
+					egEnds = eg.lineEnds
+					egRights = eg.lineRights
+					egCharX = eg.charX
+				}
+				popoverRef.value?.$callMethod('setAnchors', finalSpan, null, null, rect, endPara, sliceFromOf(finalSpan.fromOrigin), sliceFromOf(finalSpan.toOrigin), fgEnds, egEnds, egRights, fgCharX, egCharX)
+				// 长按即预热拖动段落矩形：手柄拖动通常在其后 ≥100ms 才开始，可避开「拖动首帧无矩形 → 手柄不动、随后突然跟随」的迟滞
+				cacheParaRects()
 			}).exec()
 		})
 	}
@@ -3601,19 +4015,37 @@
 	/** 折叠屏展开/折叠、旋转、桌面拖宽：窗口尺寸变化后复用排版失效链（同字号变化口径）——
 	 *  实测缓存清除、重标定、钳制页码、清除选区。正文排版宽度未变（宽屏已限宽 750px）且高度未变时跳过；
 	 *  全端均有 onResize（Android 3.9 / iOS 4.11 / 鸿蒙 4.61 / 微信 4.41 / Web 4.0），
-	 *  pages.json 已开 pageOrientation:auto 允许自由旋转，旋转/折叠切换在此重排 */
+	 *  pages.json 已开 pageOrientation:auto 允许自由旋转，旋转/折叠切换在此重排。
+	 *  重活防抖 300ms 合并：模拟器 QemuParams（折叠参数服务）SIGABRT 崩溃重启会连发多个尺寸
+	 *  事件（崩溃日志见 unpackage/logs/harmony），逐事件全量失效重排 = 连续整页重算（感知为闪屏/闪退） */
+	let resizeDebounceTimer = -1
+	let resizePendingW = 0
+	let resizePendingH = 0
 	onResize(() : void => {
 		const win = uni.getWindowInfo()
 		if (win.windowWidth == bodyW.value && win.windowHeight == pageH.value) {
 			return
 		}
-		pageW.value = win.windowWidth
-		pageH.value = win.windowHeight
-		invalidateLayoutMeasure()
-		clampPageIndex()
-		clearSelection()
-		// 微信端折叠切换自愈（其他端空实现）：分页排版度量按新窗口重载（进度持久化自动恢复）
-		scheduleResizeReload(win.windowWidth, '/pages/reading/reader?bookId=' + bookId.value)
+		resizePendingW = win.windowWidth
+		resizePendingH = win.windowHeight
+		if (resizeDebounceTimer >= 0) {
+			clearTimeout(resizeDebounceTimer)
+		}
+		resizeDebounceTimer = setTimeout(() : void => {
+			resizeDebounceTimer = -1
+			if (resizePendingW == bodyW.value && resizePendingH == pageH.value) {
+				return
+			}
+			pageW.value = resizePendingW
+			pageH.value = resizePendingH
+			// 内容列宽随窗口变化：正文列内边距/顶栏避让量重新收口
+			syncContentTop()
+			invalidateLayoutMeasure()
+			clampPageIndex()
+			clearSelection()
+			// 微信端折叠切换自愈（其他端空实现）：分页排版度量按新窗口重载（进度持久化自动恢复）
+			scheduleResizeReload(resizePendingW, '/pages/reading/reader?bookId=' + bookId.value)
+		}, 300)
 	})
 	/** 点击正文空白（Stitch: 划线段点击已处理→跳过；想法查看卡片由其全屏遮罩自行拦截点击关闭；抽屉打开→收起；划词激活→清除；设置展开→收起；否则切换菜单显隐） */
 	function onContentTap() : void {
@@ -4419,12 +4851,11 @@
 		overflow: hidden;
 	}
 
-	/* 页层正文容器：上下留白内联动态绑定（顶部=控制项下方、底部=页脚浮层上方+安全区），左右为固定排版边距；
+	/* 页层正文容器：上下留白内联动态绑定（顶部=控制项下方、底部=页脚浮层上方+安全区），
+	   左右内边距同由 contentPadStyle 内联下发（62rpx 排版边距按内容列口径收口，正文铺满全屏不限宽）；
 	   连续流模式下整章渲染，translateY 按行网格窗口偏移，层裁剪出可视窗口 */
 	.content-inner {
 		box-sizing: border-box;
-		padding-left: 62rpx;
-		padding-right: 62rpx;
 	}
 
 	/* 上下滚动模式：整章连续滚动容器（滚轮/触摸原生滚动；底部补偿=页脚浮层区域高度，内联动态绑定） */
@@ -4434,15 +4865,9 @@
 
 	.scroll-mode-inner {
 		box-sizing: border-box;
-		padding-left: 62rpx;
-		padding-right: 62rpx;
 		flex-direction: column;
 	}
 
-	/* 章前间距锚点（140rpx）：前插上一章后 scroll-into-view 锚定此锚点，视口完整呈现「上一章尾部 → 间距 → 标题」 */
-	.scroll-chapter-anchor {
-		height: 140rpx;
-	}
 
 	.page-layer {
 		position: absolute;
@@ -4533,40 +4958,28 @@
 	}
 	/* #endif */
 
-	/* 章节头部（Stitch: 标签行 + 大标题 + 分隔条，与正文间距 56px） */
-	.chapter-header {
-		margin-bottom: 108rpx;
-	}
-
+	/* 章节头部（Stitch: 标签行 + 大标题 + 分隔条，与正文间距 56px）。
+	   尺寸类一律由 chapter*Style 内联下发（内容列口径 px：宽屏收口到设计列宽，章头探针与页内同源） */
 	.chapter-label-row {
 		flex-direction: row;
 		align-items: center;
-		margin-bottom: 15rpx;
 	}
 
 	.chapter-label-dot {
-		width: 12rpx;
-		height: 12rpx;
 		border-radius: $bai-rounded-pill;
 		background-color: $bai-positive;
 	}
 
+	/* App 原生端 gap 不生效（规范 3.4）：圆点与标签间距由内联 margin-left 承担 */
 	.chapter-label {
-		/* App 原生端 gap 不生效（规范 3.4）：圆点与标签间距改 margin */
-		margin-left: 15rpx;
-		font-size: 25rpx;
 		font-weight: 600;
 	}
 
 	.chapter-title {
-		font-size: 69rpx;
 		font-weight: 900;
-		margin-bottom: 31rpx;
 	}
 
 	.chapter-divider {
-		width: 92rpx;
-		height: 8rpx;
 		border-radius: $bai-rounded-pill;
 		/* 颜色由运行时主题注入（内联 titleColor）：日间墨色、夜间浅色、纸张深褐随标题同色 */
 		opacity: 0.9;
@@ -4635,6 +5048,14 @@
 		background-color: $bai-positive;
 	}
 
+	/* 选区高亮条带（App 端，同首页划词方案）：灰 16% 全行高浮层，替代 span 背景——
+	   鸿蒙上 span 背景类名变更不重绘（高亮残留），且省去按区间切分文本的重排 */
+	.para-sel-strip {
+		position: absolute;
+		border-radius: 4rpx;
+		background-color: rgba($bai-mute, 0.16);
+	}
+
 	/* 划词高亮（Stitch: 灰 16% 背景；微圆角 2px，rounded 令牌未覆盖，保留字面值） */
 	.para-highlight {
 		background-color: rgba($bai-mute, 0.16);
@@ -4663,12 +5084,12 @@
 		z-index: 25;
 	}
 
+	/* 提示条行高/图标/文字尺寸由 bookmarkMask*Style 内联下发（内容列口径） */
 	.bookmark-mask-row {
 		position: absolute;
 		left: 0;
 		right: 0;
 		bottom: 0;
-		height: 90rpx;
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
@@ -4683,18 +5104,12 @@
 		transition: height 0.32s cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
-	/* 书签图标（固定于遮罩右上角，不随遮罩高度增长移动；随添加/移除动作切换普通/红色激活形态） */
+	/* 书签图标（固定于遮罩右上角，不随遮罩高度增长移动；随添加/移除动作切换普通/红色激活形态；尺寸/偏移内联下发） */
 	.bookmark-mask-icon {
 		position: absolute;
-		right: 38rpx;
-		top: 3rpx;
-		width: 56rpx;
-		height: 84rpx;
 	}
 
-
 	.bookmark-mask-text {
-		font-size: 27rpx;
 		font-weight: 600;
 		color: $bai-on-primary;
 	}

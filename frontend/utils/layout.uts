@@ -5,12 +5,19 @@
 import { ref } from 'vue'
 
 /** 主内容限宽（px，宽屏适配）：内容列居中的上限宽度（pdfreader 正文区、书架浮层对齐等 JS 几何使用；
- *  阅读页 reader 不限宽不使用本常量）。
+ *  阅读页 reader 不套画布、正文铺满全屏（分页/仿真卷曲/划词的几何与触点须与正文同口径），
+ *  但仍以本常量作为「设计尺寸基准」，经 columnRpxToPx 收口宽屏下被放大的 rpx 视觉值）。
  *  全端统一 480：Web 端即浏览器内容列上限；App 端为「设计宽」——鸿蒙折叠屏/多窗口下窗口宽可达 700+px，
  *  原生 rpx 按窗口宽换算（且 rpxCalcMaxDeviceWidth 等冻结配置在 App 端不生效），只能把整页按窗口宽
  *  渲染后整体缩放回设计宽（见 canvasStyleOf），本常量即该视觉列宽。
  *  注意：页面 CSS 里的 max-width 无法引用常量，以条件编译写死同值，两处必须同步修改 */
 export const CONTENT_CAP_PX = 480
+
+/** 阅读页设计基准宽（px）= Figma 390 设计稿宽。
+ *  阅读页不套画布且正文铺满全屏，正文大小是用户设定的 px（不随窗口宽放大），而与正文并排的「间距」
+ *  （段距、列表行高）若继续按窗口宽 rpx 换算，宽屏下会被撑到文字高度的 1.4 倍以上（三屏 40rpx 段距 = 59px）。
+ *  故这类间距按设计稿 1:1 收口（= 手机上的密度），不随窗口宽放大。 */
+export const READER_DESIGN_W = 390
 
 /** 全局窗口尺寸（px）：App 端没有 onResize 事件，鸿蒙折叠切换/启动旋转都会改变窗口尺寸，
  *  由 initWindowMetrics 在启动后补读几次兜底；设计画布与页面几何共用本状态（避免各页各存一份）。
@@ -116,6 +123,24 @@ export function canvasStyleOf() : string {
 export function rpxToPx(rpx : number) : number {
 	// 经 canvasLayoutW()（模块级 winW ref）取窗口宽：在 computed 内调用时可随旋转/折叠重算
 	return rpx * canvasLayoutW() / 750
+}
+
+/** 内容列缩放比（1=不缩放）：画布外宿主的「列宽口径」换算系数 = 内容列宽 / 窗口宽。
+ *  画布外页面/浮层没有整页 scale 兜底，CSS rpx 在宽屏按窗口宽无钳制放大（鸿蒙实测 rpx=n/750×窗口宽vp，
+ *  三屏 1108vp 时 69rpx 标题达 102vp≈手机 3.2 倍），视觉尺寸须按设计列宽自行收口。 */
+export function contentColumnScale() : number {
+	const w = canvasLayoutW()
+	if (w <= CONTENT_CAP_PX || w <= 0) {
+		return 1
+	}
+	return CONTENT_CAP_PX / w
+}
+
+/** rpx 设计值 → 内容列口径 px（画布外宽屏页面/浮层的视觉尺寸一律经此下发，与阅读页尺寸收口同源；
+ *  窄屏等价 rpxToPx，行为不变）。在 computed 内调用才能随折叠/旋转重算。
+ *  注意：本函数只收口「尺寸」，不限制版心宽度——阅读页正文与控制栏均铺满全屏。 */
+export function columnRpxToPx(rpx : number) : number {
+	return rpxToPx(rpx) * contentColumnScale()
 }
 
 /**

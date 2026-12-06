@@ -1,0 +1,64 @@
+{
+	"id": "wz-text-layout",
+	"displayName": "鸿蒙文本排版测量",
+	"version": "1.0.0",
+	"description": "鸿蒙原生文本排版测量（仅 App-Harmony）：用系统文本引擎（@ohos.graphics.text）按正文字号/字体/字距/版心宽排版，输出每段真实行数与逐行末字符、逐行右缘，供阅读页划词几何与分页使用。",
+	"keywords": [
+		"文本测量",
+		"排版",
+		"Paragraph",
+		"鸿蒙"
+	],
+	"repository": "",
+	"engines": {
+		"HBuilderX": "^4.0",
+		"uni-app-x": "^4.87"
+	},
+	"dcloudext": {
+		"type": "uts",
+		"sale": {
+			"regular": {
+				"price": "0.00"
+			},
+			"sourcecode": {
+				"price": "0.00"
+			}
+		},
+		"contact": {
+			"qq": ""
+		},
+		"declaration": {
+			"ads": "无",
+			"data": "仅本机文本排版计算，不采集不上传任何数据",
+			"permissions": "无"
+		},
+		"npmurl": "",
+		"darkmode": "√",
+		"i18n": "√",
+		"widescreen": "√"
+	},
+	"uni_modules": {
+		"dependencies": [],
+		"encrypt": [],
+		"platforms": {
+			"cloud": {
+				"tcb": "x",
+				"aliyun": "x",
+				"alipay": "x"
+			},
+			"client": {
+				"uni-app-x": {
+					"app": {
+						"android": "-",
+						"ios": "-",
+						"harmony": {
+							"extVersion": "1.0.0"
+						}
+					}
+				},
+				"web": "-",
+				"mp": "-"
+			}
+		}
+	}
+}

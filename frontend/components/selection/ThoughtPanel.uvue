@@ -67,7 +67,7 @@
 	import type { SpanSeg, SelSpan, Thought } from '@/utils/readerTypesDefs.ts'
 	import { applySpanUnderlineToStorage, saveThought } from '@/utils/readerTypes.uts'
 	import { t } from '@/utils/i18n.uts'
-	import { rpxToPx, canvasScale, canvasLeftPx, canvasLayoutW, CONTENT_CAP_PX } from '@/utils/layout.uts'
+	import { rpxToPx, columnRpxToPx, canvasScale, canvasLeftPx } from '@/utils/layout.uts'
 	// 词典注册（划词子系统文案 + 公共段）
 	import '@/utils/locales/selectioncomp.uts'
 	import '@/utils/locales/common.uts'
@@ -109,17 +109,13 @@
 	}>()
 	const emit = defineEmits(['sync', 'dismiss', 'toast', 'thoughtViewClosed', 'overlayChanged'])
 
-	/** ===== 浮层 UI 设计缩放（与 SelectionPopover 同口径，双组件同步维护） =====
+	/** ===== 浮层 UI 设计缩放（与 SelectionPopover 同口径） =====
 	 *  画布外宿主的 CSS rpx 在宽屏按窗口宽无钳制放大（鸿蒙实测 rpx=n/750×窗口宽vp）——查看卡片
-	 *  29rpx 正文字号三屏达 43vp 巨字。浮层不参与页面画布缩放，视觉尺寸按设计列宽口径
-	 *  （CONTENT_CAP_PX，与设计画布同源）经 uiPx 内联缩回；窄屏恒 1 行为不变 */
-	const overlayScale = computed<number>(() : number => {
-		const w = canvasLayoutW()
-		return w <= CONTENT_CAP_PX ? 1 : CONTENT_CAP_PX / w
-	})
-	/** rpx 设计值 → 浮层内联 px（经 overlayScale 缩回设计口径） */
+	 *  29rpx 正文字号三屏达 43vp 巨字。浮层不参与页面画布缩放，视觉尺寸统一按内容列口径
+	 *  （columnRpxToPx，与设计画布同源 CONTENT_CAP_PX）经 uiPx 内联收口；窄屏恒等于 rpxToPx */
+	/** rpx 设计值 → 浮层内联 px（经列宽口径收口） */
 	function uiPx(rpx : number) : number {
-		return Math.round(rpxToPx(rpx) * overlayScale.value)
+		return Math.round(columnRpxToPx(rpx))
 	}
 	/** 浮层圆角（px）：设计令牌 rounded-lg(31rpx) 经设计口径缩回——宽屏不再按 rpx 无钳制放大
 	 *  （原 31rpx 三屏达 46px，四角明显大于诗词卡片）；手机档 ≈14px 与卡片对齐。

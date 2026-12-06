@@ -67,7 +67,7 @@
 	import { spacedChapterTitle } from '@/utils/readerTypes.uts'
 	import type { ReaderTheme } from '@/utils/themeDefs.ts'
 	import BookmarkPanel from '@/components/reader/BookmarkPanel.uvue'
-	import { rpxToPx } from '@/utils/layout.uts'
+	import { contentColumnScale, READER_DESIGN_W } from '@/utils/layout.uts'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（阅读器组件文案）
 	import '@/utils/locales/readercomp.uts'
@@ -116,9 +116,15 @@
 	const drawerTab = ref('catalog')
 	const orderDesc = ref(false)
 
-	/** 目录虚拟列表行高（px，与样式 chapter-row 高度 92rpx 同口径）：虚拟窗口与定位都按它换算。
-	 *  冷启动窗口宽为 0 的端（部分模拟器）rpxToPx 会返回 0，取下限避免行高归零导致整表塌陷 */
-	const catalogRowH = Math.max(28, rpxToPx(92))
+	/** 目录行距设计值（rpx）：按目录字号换算（与 .chapter-row-text 的 font-size 29rpx 同源，
+	 *  行高 = 字号 × 2.2 = 64rpx；改字号必须同步本常量）。不再沿用 92rpx 固定值——行间空白达字高 3 倍，列表过空 */
+	const CATALOG_FONT_RPX = 29
+	const CATALOG_ROW_RATIO = 2.2
+	/** 目录虚拟列表行高（px，布局口径 = 视觉尺寸 / 控制栏缩放比）：虚拟窗口与定位都按它换算。
+	 *  视觉尺寸按阅读页设计基准宽（390 设计稿 1:1）取，不再随窗口宽放大（宽屏下控制栏整体 scale，行距跟着放大同样过空）。
+	 *  冷启动窗口宽为 0 的端 contentColumnScale 取 1 兜底、行高下限 28px 防塌陷 */
+	const catalogRowScale = contentColumnScale() > 0 ? contentColumnScale() : 1
+	const catalogRowH = Math.max(28, Math.round(READER_DESIGN_W * Math.round(CATALOG_FONT_RPX * CATALOG_ROW_RATIO) / 750 / catalogRowScale))
 	/** 窗口内渲染行数（可视约 11 行，余量覆盖快速滚动与不同面板高度） */
 	const CATALOG_WINDOW_ROWS = 40
 	/** 窗口起点按行数对齐的粒度：滚动偏移落在同一段内不触发重渲染 */
@@ -351,8 +357,8 @@
 		flex: 1;
 	}
 
-	/* 目录行（虚拟列表）：高度固定为 92rpx（与脚本 catalogRowH 同值，单行居中），
-	   行高即窗口换算与定位的唯一依据，改样式必须同步改脚本常量 */
+	/* 目录行（虚拟列表）：高度由脚本 catalogRowH 内联下发（单行居中；视觉 = 设计 390 基准的 92rpx，
+	   行高即虚拟窗口换算与定位的唯一依据） */
 	.chapter-row {
 		flex-direction: row;
 		align-items: center;
@@ -360,6 +366,7 @@
 		padding-right: 38rpx;
 	}
 
+	/* 字号即目录行高基准（行高 = 字号 × 2.2，见脚本 CATALOG_FONT_RPX/CATALOG_ROW_RATIO，改字号须同步） */
 	.chapter-row-text {
 		flex: 1;
 		font-size: 29rpx;

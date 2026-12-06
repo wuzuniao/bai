@@ -152,7 +152,7 @@
 	import ThoughtPanel from '@/components/selection/ThoughtPanel.uvue'
 	import ShareCard from '@/components/selection/ShareCard.uvue'
 	import { t } from '@/utils/i18n.uts'
-	import { rpxToPx, toCanvasX, toCanvasY, canvasLayoutW, CONTENT_CAP_PX } from '@/utils/layout.uts'
+	import { columnRpxToPx, toCanvasX, toCanvasY } from '@/utils/layout.uts'
 	import { READER_THEME_LIGHT } from '@/utils/theme.uts'
 	// 词典注册（划词子系统文案）
 	import '@/utils/locales/selectioncomp.uts'
@@ -231,15 +231,11 @@
 	 *  首页诗与阅读页都是画布外宿主（无整页 scale）：CSS rpx 在宽屏按窗口宽无钳制放大
 	 *  （鸿蒙端实测 rpx=n/750×窗口宽vp）——三屏 1108vp 时手柄圆头 50rpx 悬出 73.9vp≈1.13 行高，
 	 *  圆头完全盖在上一行文字上，观感即「选中的不是按的字」；气泡 21rpx 文字放大 3 倍成巨字。
-	 *  浮层不参与页面画布缩放，视觉尺寸须自行按设计列宽口径（CONTENT_CAP_PX，与设计画布同源）
-	 *  缩回；窄屏恒 1，行为不变。computed 内取值（canvasLayoutW 读 winW ref）才有折叠/旋转响应式 */
-	const overlayScale = computed<number>(() : number => {
-		const w = canvasLayoutW()
-		return w <= CONTENT_CAP_PX ? 1 : CONTENT_CAP_PX / w
-	})
-	/** rpx 设计值 → 浮层内联 px（经 overlayScale 缩回设计口径；模板视觉尺寸一律经此下发） */
+	 *  浮层不参与页面画布缩放，视觉尺寸统一按内容列口径收口（columnRpxToPx，与设计画布同源
+	 *  CONTENT_CAP_PX）；窄屏恒等于 rpxToPx，行为不变。computed 内取值才有折叠/旋转响应式 */
+	/** rpx 设计值 → 浮层内联 px（经列宽口径收口；模板视觉尺寸一律经此下发） */
 	function uiPx(rpx : number) : number {
-		return Math.round(rpxToPx(rpx) * overlayScale.value)
+		return Math.round(columnRpxToPx(rpx))
 	}
 	/** 气泡圆角（px）：设计令牌 rounded-lg(31rpx) 经 uiPx 缩回设计口径——宽屏不再按 rpx 无钳制
 	 *  放大（原 31rpx 三屏达 46px，四角明显大于诗词卡片）；手机档 ≈14px 与卡片 13px 对齐 */
@@ -286,6 +282,7 @@
 	/** ===== 划词子系统（选区状态/手柄/逐字拖动吸附内聚；正文锚点与段落矩形由宿主查询回传） ===== */
 	/** 划词选区（跨段选区：从起点段/字符到终点段/字符的闭区间） */
 	const selSpan = ref<SelSpan | null>(null)
+
 	/** 起点段视口位置（px，长按时缓存；滚动/翻页/字号变化即清选区防止手柄错位） */
 	const selRectLeft = ref(0)
 	const selRectTop = ref(0)
@@ -299,20 +296,22 @@
 	const selBottomPx = ref(0)
 	/** 手柄热区尺寸（rpx 设计值）：HOT 仅作热区宽度（水平居中用）；VISUAL 为圆头+三角视觉体高度（= 热区顶/底到文字边界的距离）。
 	 *  热区高度动态 = VISUAL + 行高（边界竖线贯穿整行文字），内联绑定 handleZoneH；
-	 *  视觉体高度经 uiPx 缩回设计口径（宽屏下行高来自宿主排版度量，不随 rpx 放大） */
+	 *  视觉体高度经 uiPx 缩回设计口径（宽屏下行高来自宿主排版度量，不随 rpx 放大）。
+	 *  VISUAL 从 50 缩到 34：阅读页行距密集（行高≈字号×1.7，行间空隙 < 半个字高），
+	 *  50rpx 水滴必然压住相邻行文字（用户感知「手柄卡在文字内」）；34rpx 后水滴只探入相邻行 ~3px。
+	 *  热区尺寸不变，抓握手感不受影响；首页诗行间距大，缩小后依然协调 */
 	const HANDLE_HOT_RPX = 76
-	const HANDLE_VISUAL_RPX = 50
-	/** 手柄热区高度（px，动态）：圆头+三角 50rpx（设计口径）+ 贯穿整行的边界竖线（行高） */
+	const HANDLE_VISUAL_RPX = 34
+	/** 手柄热区高度（px，动态）：圆头+三角 34rpx（设计口径）+ 贯穿整行的边界竖线（行高） */
 	const handleZoneH = computed(() : number => uiPx(HANDLE_VISUAL_RPX) + props.metrics.lineH)
 	/** 边界竖线高度（px）：整行行高 + 4rpx 搭接量（超出行高的部分藏进三角尖端，衔接无缝） */
 	const handleLineH = computed(() : number => props.metrics.lineH + uiPx(4))
-	/** 手柄视觉体（圆头+三角+竖线）尺寸内联样式（rpx 设计值见原样式类注释，宽屏经 uiPx 缩回；
-	 *  置于 HANDLE_* 与 handleLineH、arrowLeft 定义之后——vdom 无提升） */
-	const handleDropStyle = computed<string>(() : string => 'width:' + uiPx(34) + 'px;height:' + uiPx(34) + 'px')
-	/** 三角 border hack：底边 30rpx（左右透明边各 15）、尖高 25rpx；tip-down 顶边实色、tip-up 底边实色；
-	 *  搭接：tip-down 以 -9rpx 搭圆头；tip-up 以 -9rpx 搭圆头、-4rpx 搭竖线（圆头+三角有效高 50rpx=VISUAL） */
-	const handleTipDownStyle = computed<string>(() : string => 'border-left-width:' + uiPx(15) + 'px;border-left-style:solid;border-left-color:transparent;border-right-width:' + uiPx(15) + 'px;border-right-style:solid;border-right-color:transparent;border-top-width:' + uiPx(25) + 'px;border-top-style:solid;border-top-color:' + handleColor + ';margin-top:-' + uiPx(9) + 'px')
-	const handleTipUpStyle = computed<string>(() : string => 'border-left-width:' + uiPx(15) + 'px;border-left-style:solid;border-left-color:transparent;border-right-width:' + uiPx(15) + 'px;border-right-style:solid;border-right-color:transparent;border-bottom-width:' + uiPx(25) + 'px;border-bottom-style:solid;border-bottom-color:' + handleColor + ';margin-top:-' + uiPx(4) + 'px;margin-bottom:-' + uiPx(9) + 'px')
+	/** 手柄视觉体（圆头+三角+竖线）尺寸内联样式（rpx 设计值见原样式类注释，宽屏经 uiPx 缩回；置于 HANDLE_* 与 handleLineH、arrowLeft 定义之后——vdom 无提升） */
+	const handleDropStyle = computed<string>(() : string => 'width:' + uiPx(24) + 'px;height:' + uiPx(24) + 'px')
+	/** 三角 border hack：底边 16rpx（左右透明边各 8）、尖高 16rpx；tip-down 顶边实色、tip-up 底边实色；
+	 *  搭接：tip-down 以 -6rpx 搭圆头；tip-up 以 -4rpx 搭竖线、-6rpx 搭圆头（圆头+三角有效高 34rpx=VISUAL） */
+	const handleTipDownStyle = computed<string>(() : string => 'border-left-width:' + uiPx(8) + 'px;border-left-style:solid;border-left-color:transparent;border-right-width:' + uiPx(8) + 'px;border-right-style:solid;border-right-color:transparent;border-top-width:' + uiPx(16) + 'px;border-top-style:solid;border-top-color:' + handleColor + ';margin-top:-' + uiPx(6) + 'px')
+	const handleTipUpStyle = computed<string>(() : string => 'border-left-width:' + uiPx(8) + 'px;border-left-style:solid;border-left-color:transparent;border-right-width:' + uiPx(8) + 'px;border-right-style:solid;border-right-color:transparent;border-bottom-width:' + uiPx(16) + 'px;border-bottom-style:solid;border-bottom-color:' + handleColor + ';margin-top:-' + uiPx(4) + 'px;margin-bottom:-' + uiPx(6) + 'px')
 	/** 边界竖线完整内联样式（高度含行高搭接；起点柄 -4rpx 上搭入三角、终点柄 0） */
 	function handleLineFullStyle(marginTop : number) : string {
 		return 'height:' + handleLineH.value + 'px;width:' + uiPx(2) + 'px;margin-top:' + (marginTop < 0 ? '-' : '') + uiPx(Math.abs(marginTop)) + 'px;background-color:' + handleColor
@@ -590,6 +589,11 @@
 	 *  锚点矩形可实测时直接取真实字符边界；Android 零宽/单字锚点矩形可能为 0×0，
 	 *  此时按所在端的真实行边界换算行/列（跨段选区两端行断点不同，必须分别传入） */
 	function setAnchors(span : SelSpan, anchorStart : NodeInfo | null, anchorEnd : NodeInfo | null, fromPara : NodeInfo | null, toPara : NodeInfo | null, fromSliceFrom : number, toSliceFrom : number, fromLineEnds : number[] | null, toLineEnds : number[] | null, toLineRights : number[] | null, fromCharX : number[] | null, toCharX : number[] | null) : void {
+		// 拖动中禁止异步回写：拖动时端点已被逐字吸附更新，若期间测量结果回写会把手柄拉回旧端点（表现为字符跳动）。
+		// 松手后组件主动 emit('queryAnchors') 再校正一次，端点与手柄仍会落定到真实边界
+		if (dragStartActive.value || dragEndActive.value) {
+			return
+		}
 		const m = props.metrics
 		const hotH = uiPx(HANDLE_HOT_RPX)
 		const visH = uiPx(HANDLE_VISUAL_RPX)
