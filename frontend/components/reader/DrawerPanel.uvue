@@ -15,21 +15,21 @@
 				<text :class="drawerTab == 'bookmark' ? 'drawer-tab-title' : 'drawer-tab-plain'">{{ t('readercomp.tabBookmark') }}</text>
 			</view>
 		</view>
-		<scroll-view class="drawer-list" direction="vertical" :show-scrollbar="false" :scroll-top="catalogScrollTop" @scroll="onDrawerScroll">
-			<!-- 目录页（当前阅读章节蓝色高亮由 activeChapterId 在模板内比较驱动；虚拟列表：只挂载滚动窗口内的固定行高行，
-			     长篇 1900+ 章不再整表创建节点；顶部/底部占位行撑住总高度，滚动位置按行高换算即为当前章所在行） -->
+		<scroll-view class="drawer-list" direction="vertical" :show-scrollbar="false" :scroll-into-view="catalogAnchor" @touchstart="onCatalogTouch">
+			<!-- 切到想法/书签页签时用顶部锚点把共用滚动容器复位到顶部（目录页签按当前章定位） -->
+			<view id="drawer-top"></view>
+			<!-- 目录页（当前阅读章节蓝色高亮由 activeChapterId 在模板内比较驱动；行高随标题行数自适应，
+			     上下留白固定，长标题完整换行不截断；当前章定位按行 id 走 scroll-into-view） -->
 			<view v-if="open && drawerTab == 'catalog'">
-				<view :style="'height:' + catalogTopPad + 'px'"></view>
 				<view
-					v-for="ch in catalogWindow"
+					v-for="ch in catalogRows"
+					:id="'catalog-ch-' + ch.id"
 					:key="ch.id"
 					class="chapter-row"
-					:style="'height:' + catalogRowH + 'px'"
 					@click="onSelectChapter(ch)"
 				>
 					<text class="chapter-row-text" :class="ch.id == activeChapterId ? 'chapter-row-text-active' : ''" :style="'color:' + (ch.id == activeChapterId ? theme.activeBlue : theme.chapterTextColor)">{{ ch.title }}</text>
 				</view>
-				<view :style="'height:' + catalogBottomPad + 'px'"></view>
 			</view>
 			<!-- 想法/划线页（懒渲染同目录页）：划线记录卡片（宿主 notes 随划线与取消划线实时同步） -->
 			<view v-else-if="open && drawerTab == 'note'">
@@ -67,7 +67,6 @@
 	import { spacedChapterTitle } from '@/utils/readerTypes.uts'
 	import type { ReaderTheme } from '@/utils/themeDefs.ts'
 	import BookmarkPanel from '@/components/reader/BookmarkPanel.uvue'
-	import { contentColumnScale, READER_DESIGN_W } from '@/utils/layout.uts'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（阅读器组件文案）
 	import '@/utils/locales/readercomp.uts'
@@ -83,9 +82,8 @@
 	 * 对齐原 v-if 卸载重挂的交互节奏。
 	 * 懒渲染：目录页/想法页内容随 open 条件挂载（长篇数百章不常驻 DOM，
 	 * computed 无订阅即不重算）；书签页保持常挂载（书签增删 ref 链常可用）。
-	 * 目录虚拟列表：固定行高 + 滚动窗口渲染（1900+ 章只挂载窗口内 40 行），
-	 * 当前章定位按「行下标 × 行高」写入 scroll-top（scroll-into-view 在长篇列表上会因
-	 * 节点未就位而定位失败/错位，故不再使用）。
+	 * 目录行高自适应（标题可换行，行间留白固定）：不再按固定行高做虚拟列表，
+	 * 当前章定位改回 scroll-into-view（延迟写入 + 二次重试兜住长列表布局未完成的时机）。
 	 */
 	const props = defineProps<{
 		/** 抽屉可见状态（宿主 v-show 控制显隐；转可见时重置页签/排序） */
@@ -116,25 +114,18 @@
 	const drawerTab = ref('catalog')
 	const orderDesc = ref(false)
 
-	/** 目录行距设计值（rpx）：按目录字号换算（与 .chapter-row-text 的 font-size 29rpx 同源，
-	 *  行高 = 字号 × 2.2 = 64rpx；改字号必须同步本常量）。不再沿用 92rpx 固定值——行间空白达字高 3 倍，列表过空 */
-	const CATALOG_FONT_RPX = 29
-	const CATALOG_ROW_RATIO = 2.2
-	/** 目录虚拟列表行高（px，布局口径 = 视觉尺寸 / 控制栏缩放比）：虚拟窗口与定位都按它换算。
-	 *  视觉尺寸按阅读页设计基准宽（390 设计稿 1:1）取，不再随窗口宽放大（宽屏下控制栏整体 scale，行距跟着放大同样过空）。
-	 *  冷启动窗口宽为 0 的端 contentColumnScale 取 1 兜底、行高下限 28px 防塌陷 */
-	const catalogRowScale = contentColumnScale() > 0 ? contentColumnScale() : 1
-	const catalogRowH = Math.max(28, Math.round(READER_DESIGN_W * Math.round(CATALOG_FONT_RPX * CATALOG_ROW_RATIO) / 750 / catalogRowScale))
-	/** 窗口内渲染行数（可视约 11 行，余量覆盖快速滚动与不同面板高度） */
-	const CATALOG_WINDOW_ROWS = 40
-	/** 窗口起点按行数对齐的粒度：滚动偏移落在同一段内不触发重渲染 */
-	const CATALOG_WINDOW_STEP = 6
-	/** 程序化滚动位置（绑定 scroll-top；只在定位时写入） */
-	const catalogScrollTop = ref(0)
-	/** 窗口起点依据的偏移（程序化定位值 + 滚动事件实时值） */
-	const catalogOffset = ref(0)
-	/** 视图实际滚动位置（仅滚动事件写入，用于校验定位是否真正生效） */
-	const catalogViewTop = ref(0)
+	/** 目录定位锚点（scroll-into-view 行 id；打开抽屉/切回目录页签/排序时重设） */
+	const catalogAnchor = ref('')
+	/** 定位写入延迟（ms）：目标节点需在目录内容挂载并完成布局后才存在 */
+	const CATALOG_ANCHOR_DELAY_MS = 120
+	/** 定位重试延迟（ms）：长目录首次布局未完成时 scroll-into-view 可能被吞，用户未触摸列表则重设一次 */
+	const CATALOG_ANCHOR_RETRY_MS = 400
+	/** 定位定时器（-1 = 无待执行任务） */
+	let catalogAnchorTimer = -1
+	let catalogAnchorRetryTimer = -1
+	let catalogAnchorRetryResetTimer = -1
+	/** 用户已触摸目录列表（放弃自动重试，避免把手动滚动拉回当前章） */
+	let catalogTouched = false
 
 	/** 目录行基础数据（标题补空格等展示加工只在章节列表变化时做一次：不随当前章变化/排序重算全书行） */
 	const catalogRowSource = computed<Chapter[]>(() : Chapter[] => {
@@ -148,104 +139,72 @@
 		const rows = catalogRowSource.value
 		return orderDesc.value ? rows.slice().reverse() : rows
 	})
-	/** 虚拟窗口起点（行下标）：按滚动偏移整除行高后按步长对齐，并保证窗口不越过末尾 */
-	const catalogWindowStart = computed<number>(() : number => {
-		const len = catalogRows.value.length
-		if (len <= CATALOG_WINDOW_ROWS) {
-			return 0
+	/** 清除目录定位定时器 */
+	function clearCatalogAnchorTimers() : void {
+		if (catalogAnchorTimer >= 0) {
+			clearTimeout(catalogAnchorTimer)
+			catalogAnchorTimer = -1
 		}
-		const raw = Math.floor(catalogOffset.value / catalogRowH / CATALOG_WINDOW_STEP) * CATALOG_WINDOW_STEP
-		const maxStart = len - CATALOG_WINDOW_ROWS
-		return Math.max(0, Math.min(raw, maxStart))
-	})
-	/** 窗口内渲染的目录行 */
-	const catalogWindow = computed<Chapter[]>(() : Chapter[] => {
-		const rows = catalogRows.value
-		const start = catalogWindowStart.value
-		return rows.slice(start, Math.min(rows.length, start + CATALOG_WINDOW_ROWS))
-	})
-	/** 窗口上方/下方占位高度（撑住列表总高，行位置由固定行高换算） */
-	const catalogTopPad = computed<number>(() : number => catalogWindowStart.value * catalogRowH)
-	const catalogBottomPad = computed<number>(() : number => {
-		return Math.max(0, catalogRows.value.length - catalogWindowStart.value - catalogWindow.value.length) * catalogRowH
-	})
-
-	/** 定位校验：视图实际滚动位置与目标偏差超 2px 时重新触发一次滚动（防止首个 scroll-top 被布局钳制吞掉） */
-	function verifyCatalogAnchor(y : number) : void {
-		if (!props.open || drawerTab.value != 'catalog') {
-			return
+		if (catalogAnchorRetryTimer >= 0) {
+			clearTimeout(catalogAnchorRetryTimer)
+			catalogAnchorRetryTimer = -1
 		}
-		if (Math.abs(catalogViewTop.value - y) <= 2) {
-			return
+		if (catalogAnchorRetryResetTimer >= 0) {
+			clearTimeout(catalogAnchorRetryResetTimer)
+			catalogAnchorRetryResetTimer = -1
 		}
-		catalogScrollTop.value = y == 0 ? 1 : y - 1
-		setTimeout(() : void => {
-			catalogScrollTop.value = y
-		}, 20)
 	}
 
-	/** 滚动到指定行（行顶对齐视口顶）：同步窗口起点与 scroll-top，首帧即定位到位（不再依赖 scroll-into-view 的异步时机） */
-	function jumpCatalogTo(idx : number) : void {
-		const len = catalogRows.value.length
-		if (len == 0) {
-			return
-		}
-		const row = Math.max(0, Math.min(idx, len - 1))
-		const y = row * catalogRowH
-		catalogOffset.value = y
-		if (catalogScrollTop.value == y) {
-			// 绑定值与目标相同（用户手动滚过目录后再次打开、连续切换排序）：同值写入不触发滚动，
-			// 先偏 1px 让视图先落位，下一轮再回目标
-			catalogScrollTop.value = y == 0 ? 1 : y - 1
-			setTimeout(() : void => {
-				catalogScrollTop.value = y
-			}, 20)
-		} else {
-			catalogScrollTop.value = y
-		}
-		// 抽屉首次挂载时列表内容可能尚未完成布局，scroll-top 会被钳制在 0：
-		// 布局稳定后按视图实际位置校验一次，未到位则重新触发（同值不触发故先偏 1px）
-		setTimeout(() : void => {
-			verifyCatalogAnchor(y)
-		}, 80)
-	}
-
-	/** 定位到当前阅读章：在展示顺序中查其行下标后滚动（正序下标=cid，倒序需反查） */
+	/** 定位到当前阅读章：清空锚点后延迟写入行 id（目录内容随页签挂载，节点就绪前写入不生效）；
+	 *  首次写入后再延迟重设一次，兜住长目录首次布局较慢的情况（同值不触发滚动，故重设前先清空） */
 	function locateCatalogAnchor() : void {
-		const rows = catalogRows.value
-		let idx = 0
-		for (let i = 0; i < rows.length; i++) {
-			if (rows[i].id == props.activeChapterId) {
-				idx = i
-				break
+		clearCatalogAnchorTimers()
+		catalogTouched = false
+		catalogAnchor.value = ''
+		const target = 'catalog-ch-' + props.activeChapterId
+		catalogAnchorTimer = setTimeout(() : void => {
+			catalogAnchorTimer = -1
+			if (catalogTouched || !props.open || drawerTab.value != 'catalog') {
+				return
 			}
-		}
-		jumpCatalogTo(idx)
+			catalogAnchor.value = target
+			catalogAnchorRetryTimer = setTimeout(() : void => {
+				catalogAnchorRetryTimer = -1
+				if (catalogTouched || !props.open || drawerTab.value != 'catalog') {
+					return
+				}
+				catalogAnchor.value = ''
+				catalogAnchorRetryResetTimer = setTimeout(() : void => {
+					catalogAnchorRetryResetTimer = -1
+					catalogAnchor.value = target
+				}, 30)
+			}, CATALOG_ANCHOR_RETRY_MS)
+		}, CATALOG_ANCHOR_DELAY_MS)
 	}
 
-	/** 目录滚动：记录实时偏移驱动虚拟窗口重算（其他页签的滚动不影响目录） */
-	function onDrawerScroll(e : UniScrollEvent) : void {
-		if (!props.open || drawerTab.value != 'catalog') {
-			return
+	/** 目录列表触摸：用户已手动滚动，取消待执行的定位重试，避免把视图拉回当前章 */
+	function onCatalogTouch(e : UniTouchEvent) : void {
+		catalogTouched = true
+		if (catalogAnchorRetryTimer >= 0) {
+			clearTimeout(catalogAnchorRetryTimer)
+			catalogAnchorRetryTimer = -1
 		}
-		const top = e.detail.scrollTop
-		catalogViewTop.value = top
-		if (Math.abs(top - catalogOffset.value) < 0.5) {
-			return
+		if (catalogAnchorRetryResetTimer >= 0) {
+			clearTimeout(catalogAnchorRetryResetTimer)
+			catalogAnchorRetryResetTimer = -1
 		}
-		catalogOffset.value = top
 	}
 
-	/** 抽屉页签切换（切回目录页签时重新定位到当前阅读章；切走时把列表复位到顶部） */
+	/** 抽屉页签切换（切回目录页签时重新定位到当前阅读章；切走时复位共用滚动容器到顶部） */
 	function switchDrawerTab(tab : string) : void {
 		drawerTab.value = tab
 		if (tab == 'catalog') {
 			locateCatalogAnchor()
 			return
 		}
-		catalogOffset.value = 0
-		catalogViewTop.value = 0
-		catalogScrollTop.value = 0
+		clearCatalogAnchorTimers()
+		catalogTouched = true
+		catalogAnchor.value = 'drawer-top'
 	}
 
 	/** 目录页签排序箭头：阻止冒泡（防触发父级页签切换）后切换正/倒序（重排后重新定位当前章） */
@@ -357,23 +316,18 @@
 		flex: 1;
 	}
 
-	/* 目录行（虚拟列表）：高度由脚本 catalogRowH 内联下发（单行居中；视觉 = 设计 390 基准的 92rpx，
-	   行高即虚拟窗口换算与定位的唯一依据） */
+	/* 目录行（行高自适应）：上下各 13rpx 留白 + 38rpx 行高，单行行高 64rpx（与改造前单行视觉一致）；
+	   标题换行成多行时行高随内容增长，相邻行之间的留白恒为 26rpx */
 	.chapter-row {
 		flex-direction: row;
-		align-items: center;
-		padding-left: 38rpx;
-		padding-right: 38rpx;
+		padding: 13rpx 38rpx;
 	}
 
-	/* 字号即目录行高基准（行高 = 字号 × 2.2，见脚本 CATALOG_FONT_RPX/CATALOG_ROW_RATIO，改字号须同步） */
+	/* 标题完整换行展示（不限制行数、不省略）；改字号时同步上下留白以维持单行 64rpx 高度 */
 	.chapter-row-text {
 		flex: 1;
 		font-size: 29rpx;
 		line-height: 38rpx;
-		/* 定高行内单行展示：超长标题省略，不换行撑破行高 */
-		lines: 1;
-		text-overflow: ellipsis;
 	}
 
 	.chapter-row-text-active {
