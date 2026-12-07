@@ -102,6 +102,7 @@
 	// #ifdef APP
 	import { getDeviceId, storeBiometricToken, hasBiometricCredential, isBiometricAvailable, isBiometricEnabled, setBiometricEnabled, requestBiometricToken, authenticate, ERR_MSG_INVALIDATED, ERR_MSG_EMPTY } from '@/utils/biometric.uts'
 	import { biometricLogin, biometricIssue } from './api/user.uts'
+	import { goRootTab, TAB_ROUTE_SETTINGS } from '@/utils/rootnav.uts'
 	// #endif
 
 	const userStore = useUserStore()
@@ -217,6 +218,11 @@
 		return (e as Error).message
 	}
 	
+	/** 指纹引导结束回到「我的」一级页：已在栈中则回退到原实例，否则重置到它（不在子页/重复一级页上再开一个） */
+	function goSettingsRoot(): void {
+		goRootTab(TAB_ROUTE_SETTINGS)
+	}
+	
 	/** 弹窗确认开启后的指纹验证链（与个人信息页开启开关同口径）：系统指纹验证 → auth 凭登录态签发凭证 →
 	 *  加密落盘 → 开启开关；验证取消/失败静默跳转，签发/落盘失败提示后跳转 */
 	function enableBiometricWithAuth(): void {
@@ -227,7 +233,7 @@
 					uni.hideLoading()
 					uni.showToast({ title: t('login.biometricIssueFail'), icon: 'none' })
 					setTimeout(() : void => {
-						uni.redirectTo({ url: '/pages/user/settings' })
+						goSettingsRoot()
 					}, 1500)
 					return
 				}
@@ -236,7 +242,7 @@
 					uni.hideLoading()
 					uni.showToast({ title: t('login.biometricIssueFail'), icon: 'none' })
 					setTimeout(() : void => {
-						uni.redirectTo({ url: '/pages/user/settings' })
+						goSettingsRoot()
 					}, 1500)
 					return
 				}
@@ -246,14 +252,14 @@
 					setBiometricEnabled(true)
 					uni.showToast({ title: t('login.biometricEnabled'), icon: 'success' })
 					setTimeout(() : void => {
-						uni.redirectTo({ url: '/pages/user/settings' })
+						goSettingsRoot()
 					}, 1500)
 				}, (e: Error | null) => {
 					uni.hideLoading()
 					console.warn('指纹凭证加密存储失败', e)
 					uni.showToast({ title: t('login.biometricIssueFail'), icon: 'none' })
 					setTimeout(() : void => {
-						uni.redirectTo({ url: '/pages/user/settings' })
+						goSettingsRoot()
 					}, 1500)
 				})
 			}, (_e: Error | null) => {
@@ -261,13 +267,13 @@
 				console.warn('签发指纹登录凭证失败', _e)
 				uni.showToast({ title: t('login.biometricIssueFail'), icon: 'none' })
 				setTimeout(() : void => {
-					uni.redirectTo({ url: '/pages/user/settings' })
+					goSettingsRoot()
 				}, 1500)
 			})
 		}, (_e: Error | null) => {
 			// 用户取消/指纹验证失败：不开启，静默（系统指纹框已呈现原因），直接跳转设置页
 			uni.hideLoading()
-			uni.redirectTo({ url: '/pages/user/settings' })
+			goSettingsRoot()
 		})
 	}
 	
@@ -279,7 +285,7 @@
 			if (!ok || isBiometricEnabled()) {
 				// 不满足提示条件：按原时序跳转（toast 自动关闭后 1500ms）
 				setTimeout(() : void => {
-					uni.redirectTo({ url: '/pages/user/settings' })
+					goSettingsRoot()
 				}, 1500)
 				return
 			}
@@ -294,7 +300,7 @@
 						if (res.confirm) {
 							enableBiometricWithAuth()
 						} else {
-							uni.redirectTo({ url: '/pages/user/settings' })
+							goSettingsRoot()
 						}
 					}
 				})

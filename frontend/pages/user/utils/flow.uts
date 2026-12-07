@@ -5,6 +5,7 @@
 
 import { Ref } from 'vue'
 import { t } from '@/utils/i18n.uts'
+import { goRootTab, isRootTabRoute } from '@/utils/rootnav.uts'
 
 /**
  * 未勾选协议弹窗文案（分端收口）：小程序端不引导复制外部协议链接，
@@ -36,10 +37,16 @@ export function confirmAgreement(content : string, agreeRef : Ref<boolean>, onCo
 	})
 }
 
-/** 成功提示 + 1.5s 后 redirectTo（登录/注册/找回密码成功后的跳转收口） */
+/** 成功提示 + 1.5s 后跳转（登录/注册/找回密码成功后的跳转收口）：
+ *  目标是一级页（我的/书架/首页）时走 goRootTab（已在栈中则回退、否则重置），
+ *  避免在子页之上再开一个一级页；目标仍为子页（如登录/注册）时按原 redirectTo 替换当前页 */
 export function toastGo(title : string, url : string) : void {
 	uni.showToast({ title: title, icon: 'success' })
 	setTimeout(() => {
-		uni.redirectTo({ url: url })
+		if (isRootTabRoute(url)) {
+			goRootTab(url)
+		} else {
+			uni.redirectTo({ url: url })
+		}
 	}, 1500)
 }

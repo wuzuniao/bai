@@ -159,6 +159,7 @@
 	import { validateConfirmPassword } from './utils/validators.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	import { t, currentLocale, setLocale } from '@/utils/i18n.uts'
+	import { goRootTab, TAB_ROUTE_SETTINGS } from '@/utils/rootnav.uts'
 	// 词典注册（profile 页文案 + 公共段）
 	import '@/pages/user/locales/profile.uts'
 	import '@/utils/locales/common.uts'
@@ -799,7 +800,7 @@
 						userStore.clearUser()
 						uni.showToast({ title: t('profile.loggedOut'), icon: 'none' })
 						setTimeout(() => {
-							uni.redirectTo({ url: '/pages/user/settings' })
+							goRootTab(TAB_ROUTE_SETTINGS)
 						}, 1500)
 					})
 				}

@@ -511,6 +511,9 @@
 	import ReaderFooterBar from '@/components/reader/ReaderFooterBar.uvue'
 	import ReaderToast from '@/components/reader/ReaderToast.uvue'
 	import { t } from '@/utils/i18n.uts'
+	// #ifdef WEB
+	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
+	// #endif
 	// 词典注册（reader 页文案 + 公共段 + 阅读器组件段）
 	import '@/utils/locales/reader.uts'
 	import '@/utils/locales/readercomp.uts'
@@ -3798,7 +3801,7 @@
 		settingsOpen.value = false
 		menuVisible.value = false
 		if (window.history.length <= 1) {
-			uni.redirectTo({ url: '/pages/reading/bookshelf' })
+			goRootTab(TAB_ROUTE_BOOKSHELF)
 			return
 		}
 		window.history.back()

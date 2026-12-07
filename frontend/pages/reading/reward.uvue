@@ -132,6 +132,7 @@
 	import { useUserStore, hasMembershipRole } from '@/stores/user.uts'
 	// i18n：本页 v-for 变量名 t 与取词函数冲突，取词函数别名 tr
 	import { t as tr, tf } from '@/utils/i18n.uts'
+	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	// 词典注册（reward 页文案 + 公共段 + 奖励共享段）
 	import '@/utils/locales/reward.uts'
 	import '@/utils/locales/rewards.uts'
@@ -765,11 +766,9 @@
 		})
 	}
 
-	/** "去阅读"：跳书架选书（阅读器需指定书籍打开，无上下文不直达正文页） */
+	/** 去阅读：回书架一级页选书（书架在栈中则回退复用，否则重置到书架；不在子页上再开一个一级页） */
 	function goReading() : void {
-		uni.navigateTo({
-			url: '/pages/reading/bookshelf'
-		})
+		goRootTab(TAB_ROUTE_BOOKSHELF)
 	}
 	function onTierTap(t: TierView) : void {
 		if (t.state == 'claimed') {

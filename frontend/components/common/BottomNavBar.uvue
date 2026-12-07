@@ -75,14 +75,8 @@
 
 	const emit = defineEmits(['change'])
 
-	/** 切页进行中标记：页面创建期间丢弃连点（防重复压栈）；
-	 *  App 端已关闭窗口转场动画（animationType: 'none'），400ms 只覆盖页面创建耗时 */
+	/** 切 tab 进行中标记：页面创建期间丢弃连点（防重复跳转） */
 	let switching = false
-
-	/** 目标路径是否即该页面（route 可能带或不带前导斜杠，两种写法都认） */
-	function routeMatches(route : string, target : string) : boolean {
-		return route == target || '/' + route == target
-	}
 
 	/** ===== 尺寸全部按 rpx→px 换算后内联下发（不再用 CSS rpx） =====
 	 *  原因：App 端 rpx 在页面创建时按当时窗口宽换算并固化，折叠展开/旋转后已存在页面的 rpx
@@ -115,52 +109,27 @@
 		return out
 	})
 
-	/** 一级页的系统返回不在此处理：三页各自 onBackPress 交 utils/rootnav.uts 直接退出应用，
-	 *  栈内残留的上一个 tab 不参与回退（新增一级页须同步补 onBackPress） */
+	/** 三个一级页是并列根页面，切 tab 一律重置页面栈、不留可回退的 tab 历史：
+	 *  微信没有 onBackPress 可拦截，App-iOS / H5 也无法把系统返回改写成「退出应用」，
+	 *  一旦压栈，「返回」就会回到上一个 tab，与三页并列一级页的定位冲突。
+	 *  目标页在栈底（常规切页）：redirectTo 原地替换，栈深保持 1——App 端比 reLaunch 少一次全栈销毁；
+	 *  当前页是被二级页压栈进来的一级页（如活动页「去阅读」进入书架）：reLaunch 清栈，让目标页回到根。
+	 *  代价：目标页每次重建，页面内状态不跨 tab 保留；首页含 300+ 文本节点，切回首页首帧约 240ms
+	 *  只剩背景色（并列根页面无法像页面栈复用那样零白屏）。 */
 	function onTap(index: number) : void {
 		// 每次点击均通知页面（如书架页借此关闭浮层菜单）
 		emit('change', index)
 		if (items[index].key == props.active || switching) {
 			return
 		}
-		const target = items[index].path
-		// 目标页已在页面栈中：直接回退到它（不重建页面，复用已渲染的内容，切换零白屏）
-		const stack = getCurrentPages()
-		let found = -1
-		for (let i = 0; i < stack.length; i++) {
-			if (routeMatches(stack[i].route, target)) {
-				found = i
-				break
-			}
-		}
-		if (found >= 0) {
-			const delta = stack.length - 1 - found
-			if (delta > 0) {
-				switching = true
-				setTimeout(() : void => { switching = false }, 400)
-				uni.navigateBack({
-					// 三页是并列根页面：关闭窗口转场，切 tab 不应有「进出层级」的横滑
-					// #ifdef APP
-					animationType: 'none',
-					// #endif
-					delta: delta
-				})
-			}
-			return
-		}
-		// 首次进入该 tab：navigateTo 压栈（原页保留在下层，新页渲染完成前屏幕上仍是旧页；
-		// 与 reLaunch/redirectTo 的「先关旧页再建新页」不同——首页含 300+ 文本节点，重建首帧约需 240ms，
-		// 那段时间整屏只剩页面背景色，即用户看到的「闪屏」）。
-		// 栈深最多三（三个 tab 各一层）：回切已在栈中的 tab 走上面 navigateBack，不重建页面
-		// App 端两向都关掉转场动画（小程序无此参数，H5 本身无转场），切 tab 表现为原位切换而非页面进出
 		switching = true
 		setTimeout(() : void => { switching = false }, 400)
-		uni.navigateTo({
-			// #ifdef APP
-			animationType: 'none',
-			// #endif
-			url: target
-		})
+		const target = items[index].path
+		if (getCurrentPages().length > 1) {
+			uni.reLaunch({ url: target })
+			return
+		}
+		uni.redirectTo({ url: target })
 	}
 </script>
 
