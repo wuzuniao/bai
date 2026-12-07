@@ -1,15 +1,29 @@
 <template>
+	<!-- ==========================================================================
+	     reader.uvue 模板结构（脚本分区索引见 <script> 顶部）
+	     1 .page          页面根：触摸活性信号 + 整体背景色
+	     2 .content       阅读内容区（点击/手势宿主）
+	       a scroll-view  上下滚动模式：整章列表，滚动加载/前插/窗口收缩
+	       b .page-stack  分页模式三层：当前页 / 上一页 / 下一页（预渲染 + 翻页动画）
+	       c ReaderFooterBar 底部信息栏（进度/章节/百分比）
+	     3 SelectionPopover 划词气泡：选区/手柄/五项功能/想法查看卡片
+	     4 ReaderControl    上下控制框：顶栏/目录抽屉/设置面板/听书球/底栏导航
+	     5 .bookmark-mask   下拉添加/移除书签提示条（高度=内容位移）
+	     6 ReaderToast / .switch-mask  全局提示 与 模式切换定位遮罩
+	     7 .calib-box / .measure-box   离屏标定与排版测量（透明、屏外、测完即卸）
+	     ========================================================================== -->
+
 	<view class="page" :style="'background-color:' + readerBg" @touchstart="onPageTouchStart">
 		<!-- 阅读内容区：点击空白切换菜单显隐 / 清除划词 / 收起设置；左右滑动翻页（切换章节） -->
 		<view
-		class="content"
-		:class="pullSettling ? 'content-settle' : ''"
-		:style="'transform:translateY(' + pullOffset + 'px)'"
-		@click="onContentTap"
-		@touchstart="onContentTouchStart"
-		@touchmove="onContentTouchMove"
-		@touchend="onContentTouchEnd"
-	>
+			class="content"
+			:class="pullSettling ? 'content-settle' : ''"
+			:style="'transform:translateY(' + pullOffset + 'px)'"
+			@click="onContentTap"
+			@touchstart="onContentTouchStart"
+			@touchmove="onContentTouchMove"
+			@touchend="onContentTouchEnd"
+		>
 			<!-- 上下滚动模式：整章连续滚动（滚轮/触摸拖拽，滚动多少显示多少） -->
 			<!-- 分支判定用布尔计算属性 scrollMode（勿改回 pageTurn === '滚动'：vapor 下首次渲染时模板内的中文字面量比较恒为假，
 			     表现为「滚动模式开书时渲染的是翻页分支」，scroll-view 不存在 → 页面既不响应上下滑动也不报错） -->
@@ -24,60 +38,61 @@
 				@scrolltolower="onScrollToLower"
 				@scrolltoupper="onScrollToUpper"
 			>
-					<view class="scroll-mode-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
-						<!-- 章前间距锚点：前插上一章后 scroll-into-view 锚定此锚点，视口完整呈现「上一章尾部 → 间距 → 标题」 -->
-						<view
-							v-for="(cid, ci) in scrollChapters"
-							:key="cid"
-							class="scroll-chapter"
-							:id="'scroll-ch-' + cid"
-						>
-							<view :id="'scroll-gap-' + cid" :style="ci > 0 ? scrollGapStyle : ''"></view>
-							<view class="chapter-header" :style="chapterHeaderStyle">
-								<view class="chapter-label-row" :style="chapterLabelRowStyle">
-									<view class="chapter-label-dot" :style="chapterDotStyle"></view>
-									<text class="chapter-label" :style="chapterLabelStyle + ';color:' + labelColor">{{ chapterAt(cid).label }}</text>
-								</view>
-								<text class="chapter-title" :style="chapterTitleStyle + ';color:' + titleColor">{{ chapterAt(cid).contentTitle }}</text>
-								<view class="chapter-divider" :style="chapterDividerStyle"></view>
+				<view class="scroll-mode-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
+					<!-- 章间间距（仅非首章，高度见 scrollGapStyle）；滚动定位锚点在章节容器 scroll-ch-<cid> 上，此处不设 id -->
+					<!-- 按 scrollChapterGroups（computed 缓存章+段落渲染项）遍历：避免每次页面重渲染都重建 PageItem 数组 -->
+					<view
+						v-for="(grp, ci) in scrollChapterGroups"
+						:key="grp.cid"
+						class="scroll-chapter"
+						:id="'scroll-ch-' + grp.cid"
+					>
+						<view :style="ci > 0 ? scrollGapStyle : ''"></view>
+						<view class="chapter-header" :style="chapterHeaderStyle">
+							<view class="chapter-label-row" :style="chapterLabelRowStyle">
+								<view class="chapter-label-dot" :style="chapterDotStyle"></view>
+								<text class="chapter-label" :style="chapterLabelStyle + ';color:' + labelColor">{{ chapterAt(grp.cid).label }}</text>
 							</view>
-							<view class="novel-body">
+							<text class="chapter-title" :style="chapterTitleStyle + ';color:' + titleColor">{{ chapterAt(grp.cid).contentTitle }}</text>
+							<view class="chapter-divider" :style="chapterDividerStyle"></view>
+						</view>
+						<view class="novel-body">
+							<view
+								v-for="(item, vi) in grp.items"
+								:key="grp.cid + '-' + item.origin"
+								class="novel-paragraph para-scroll"
+								:style="vi > 0 ? paragraphGapStyle : ''"
+								:id="'scroll-para-' + grp.cid + '-' + item.origin"
+								@longpress="onLongPress(item.origin, grp.cid, $event, item.from, item.to)"
+								@click="onParaTap($event, item.origin, grp.cid, item.from, item.to)"
+								>
+								<text class="novel-text" :style="novelTextStyle">
+									<text
+										v-for="(seg, si) in paragraphSegments(item, grp.cid)"
+										:key="seg.start + ':' + seg.text.length"
+										:id="seg.anchor == 1 ? anchorStartId : (seg.anchor == 2 ? anchorEndId : '')"
+										:class="segClass(seg)"
+										:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
+									>{{ seg.text }}</text>
+								</text>
 								<view
-									v-for="(item, vi) in chapterParagraphItems(cid)"
-									:key="cid + '-' + item.origin"
-									class="novel-paragraph para-scroll"
-									:style="vi > 0 ? paragraphGapStyle : ''"
-									:id="'scroll-para-' + cid + '-' + item.origin"
-									@longpress="onLongPress(item.origin, cid, $event, item.from, item.to)"
-									@click="onParaTap($event, item.origin, cid, item.from, item.to)"
-									>
-									<text class="novel-text" :style="novelTextStyle">
-										<text
-											v-for="(seg, si) in paragraphSegments(item, cid)"
-											:key="seg.start + ':' + seg.text.length"
-											:id="seg.anchor == 1 ? anchorStartId : (seg.anchor == 2 ? anchorEndId : '')"
-											:class="segClass(seg)"
-											:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
-										>{{ seg.text }}</text>
-									</text>
-									<view
-										v-for="(band, bi) in paraBands(item, cid)"
-										:key="'nb' + item.origin + '-' + bi"
-										class="para-note-band"
-										:class="band.thought ? 'para-note-band-thought' : ''"
-										:style="band.style"
-									></view>
-										<view
-											v-for="(sb, si) in selStripBands(item, cid)"
-											:key="'ss' + item.origin + '-' + si"
-											class="para-sel-strip"
-											:style="sb.style"
-										></view>
-									</view>
+									v-for="(band, bi) in paraBands(item, grp.cid)"
+									:key="'nb' + item.origin + '-' + bi"
+									class="para-note-band"
+									:class="band.thought ? 'para-note-band-thought' : ''"
+									:style="band.style"
+								></view>
+								<view
+									v-for="(sb, si) in selStripBands(item, grp.cid)"
+									:key="'ss' + item.origin + '-' + si"
+									class="para-sel-strip"
+									:style="sb.style"
+								></view>
 							</view>
 						</view>
 					</view>
-				</scroll-view>
+				</view>
+			</scroll-view>
 			<!-- 分页模式：三层常驻页面翻页（当前页 + 上一页 + 下一页预渲染，仿真/覆盖/平移）。
 			     ⚠ 三层正文渲染不可抽公共子组件：划词锚定依赖宿主级节点查询（#ppara-* 供 cacheParaRects、
 			     #sel-anchor-* 供气泡实测），跨组件 createSelectorQuery 在微信端失效（见 SelectionPopover 协议），
@@ -97,35 +112,35 @@
 						<view class="novel-body">
 							<view
 								v-for="(item, vi) in currentPageItems"
-									:key="item.origin"
-									class="novel-paragraph para-page"
-									:style="vi > 0 ? paragraphGapStyle : ''"
-									:id="'ppara-' + item.origin"
-									@longpress="onLongPress(item.origin, -1, $event, item.from, item.to)"
-									@click="onParaTap($event, item.origin, -1, item.from, item.to)"
-									>
-									<text class="novel-text" :style="novelTextStyle">
-										<text
-											v-for="(seg, si) in paragraphSegments(item, currentChapterId)"
+								:key="item.origin"
+								class="novel-paragraph para-page"
+								:style="vi > 0 ? paragraphGapStyle : ''"
+								:id="'ppara-' + item.origin"
+								@longpress="onLongPress(item.origin, -1, $event, item.from, item.to)"
+								@click="onParaTap($event, item.origin, -1, item.from, item.to)"
+							>
+								<text class="novel-text" :style="novelTextStyle">
+									<text
+										v-for="(seg, si) in paragraphSegments(item, currentChapterId)"
 										:key="seg.start + ':' + seg.text.length"
 										:id="seg.anchor == 1 ? anchorStartId : (seg.anchor == 2 ? anchorEndId : '')"
 										:class="segClass(seg)"
 										:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
 									>{{ seg.text }}</text>
 								</text>
-									<view
-										v-for="(band, bi) in paraBands(item, currentChapterId)"
-										:key="'nb' + item.origin + '-' + bi"
-										class="para-note-band"
-										:class="band.thought ? 'para-note-band-thought' : ''"
-										:style="band.style"
-									></view>
-									<view
-										v-for="(sb, si) in selStripBands(item, currentChapterId)"
-										:key="'ss' + item.origin + '-' + si"
-										class="para-sel-strip"
-										:style="sb.style"
-									></view>
+								<view
+									v-for="(band, bi) in paraBands(item, currentChapterId)"
+									:key="'nb' + item.origin + '-' + bi"
+									class="para-note-band"
+									:class="band.thought ? 'para-note-band-thought' : ''"
+									:style="band.style"
+								></view>
+								<view
+									v-for="(sb, si) in selStripBands(item, currentChapterId)"
+									:key="'ss' + item.origin + '-' + si"
+									class="para-sel-strip"
+									:style="sb.style"
+								></view>
 							</view>
 						</view>
 					</view>
@@ -167,7 +182,6 @@
 									<text
 										v-for="(seg, si) in paragraphSegments(item, prevPageChapterId)"
 										:key="seg.start + ':' + seg.text.length"
-										:id="seg.anchor == 1 ? 'psel-anchor-start' : (seg.anchor == 2 ? 'psel-anchor-end' : '')"
 										:class="segClass(seg)"
 										:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
 									>{{ seg.text }}</text>
@@ -210,7 +224,6 @@
 									<text
 										v-for="(seg, si) in paragraphSegments(item, nextPageChapterId)"
 										:key="seg.start + ':' + seg.text.length"
-										:id="seg.anchor == 1 ? 'nsel-anchor-start' : (seg.anchor == 2 ? 'nsel-anchor-end' : '')"
 										:class="segClass(seg)"
 										:style="'font-size:' + fontSize + 'px;color:' + bodyColor + ';font-family:' + fontFamily"
 									>{{ seg.text }}</text>
@@ -362,7 +375,7 @@
 			     一次查询取全部逐字左缘与真实换行（行数已由整段离屏实测标定，交叉校验防逐字渲染换行不等价）。
 			     均匀字格口径按 perLine 均分，标点禁则/半角字符使真实每行容量 ≠ perLine，段尾累计偏差可达 3~4 字。
 			     逐字节点不写内联样式（字号/字体由父级 novel-text 继承）：节点数可达数千，逐节点 style 会显著拖慢首次渲染 -->
-			<view v-for="(cp, cpi) in charProbeParas" :key="'cp' + cpi" class="char-probe-para">
+			<view v-for="(cp, cpi) in charProbeParas" :key="'cp' + cpi">
 				<text class="novel-text" :style="novelTextStyle"><text class="char-probe">　　</text><text v-for="(ch, ci) in cp.chars" :key="ci" class="char-probe">{{ ch }}</text></text>
 			</view>
 			<!-- #endif -->
@@ -371,6 +384,92 @@
 </template>
 
 <script setup lang="uts">
+	/**
+	 * ==========================================================================
+	 * reader.uvue —— 阅读页（TXT 全文阅读器，APP / 微信 / H5 共用）
+	 * ==========================================================================
+	 * 【职责】正文渲染与分页、翻页动画与手势、划词选区、划线/想法/书签镜像、
+	 *        目录/设置/主题、阅读进度与时长、开书管线。本页不做持久化：真源全在 utils/。
+	 *
+	 * 【真源分工（改行为先改真源，勿在页面另立口径）】
+	 *   排版测量：textlayout.uts（Android StaticLayout 初排）/ wz-text-layout（鸿蒙行断点）/ 离屏 DOM 实测（其余端）
+	 *   分页算法：pagination.uts（精确 / 实测 / 估算三路；行高与段距也在此，三路必须同源）
+	 *   笔记数据：readerTypes.uts（划线/想法/书签缓存 + 云端同步 + 跨段单条模型）
+	 *   书籍数据：books.uts / bookcatalog.uts / bookchapters.uts（元数据、目录缓存、分章正文）
+	 *   主题色值：theme.uts；尺寸收口：layout.uts（contentColumnScale / columnRpxToPx）
+	 *   翻页动画：flipstyle.uts（CSS）/ flipengine.uts（Android 原生）/ flipcanvas.uts（iOS·鸿蒙画布）
+	 *   子组件：SelectionPopover（划词）/ ReaderControl（控制框+目录+设置+书签）/ ReaderFooterBar / ReaderToast
+	 *
+	 * 【模板结构】见 <template> 顶部索引：滚动分支 / 分页三分层 / 浮层组件 / 离屏测量区。
+	 *
+	 * 【脚本分区索引】编号按文件顺序，每节标尺形如「§n 标题」（搜索 § 可列出全部）。
+	 *   §1 依赖导入
+	 *   §2 类型定义与组件引用约定
+	 *   §3 页面骨架：窗口、导航、安全区
+	 *   §4 主题与阅读设置启动恢复
+	 *   §5 划线与想法镜像
+	 *   §6 书签镜像与控制框引用
+	 *   §7 划词选区状态
+	 *   §8 分享与用户信息
+	 *   §9 控制面板显隐
+	 *   §10 页定位工具
+	 *   §11 下拉书签手势
+	 *   §12 翻页动画状态
+	 *   §13 排版测量基础设施
+	 *   §14 页面尺寸与正文区留白
+	 *   §15 内容列收口与页面几何
+	 *   §16 正文排版宽度（bodyW / calibWidth）
+	 *   §17 排版缓存与几何口径
+	 *   §18 章节正文数据与笔记组装
+	 *   §19 正文分段与选区上下文
+	 *   §20 离屏排版实测（分页数据源）
+	 *   §21 阅读位置与章节派生
+	 *   §22 阅读设置镜像与正文行盒
+	 *   §23 末行字符探测
+	 *   §24 鸿蒙原生行断点（wz-text-layout）
+	 *   §25 每行字数标定与排版度量
+	 *   §26 划线/想法/选区浮层条带（App 端）
+	 *   §27 触点→字符与逐字几何
+	 *   §28 分页结果与页渲染项
+	 *   §29 书籍内容注入与目录构建
+	 *   §30 排版失效与页渲染项
+	 *   §31 翻页模式与仿真卷曲预热
+	 *   §32 滚动锚点、书签旗帜与手势核心
+	 *   §33 进度持久化与阅读时长
+	 *   §34 滚动视口填充与窗口收缩
+	 *   §35 页面退出与浮层互斥
+	 *   §36 锚点测量与拖动矩形
+	 *   §37 正文交互：长按选词、点击、滚动与尺寸变化
+	 *   §38 设置应用与章节跳转
+	 *   §39 提示与滚动加载
+	 *   §40 开书管线
+	 *   §41 翻页手势收尾
+	 *   §42 Web 鼠标桥接与卸载
+	 *
+	 * 【按任务查找】
+	 *   排版/分页 → 排版缓存与几何口径 · 离屏排版实测 · 鸿蒙原生行断点 · 每行字数标定与排版度量 · 分页结果与页渲染项
+	 *   划词/笔记 → 划词选区状态 · 划线/想法/选区浮层条带 · 触点→字符与逐字几何 · 锚点测量与拖动矩形
+	 *   翻页/滚动 → 翻页动画状态 · 翻页模式与仿真卷曲预热 · 滚动锚点、书签旗帜与手势核心 · 滚动视口填充与窗口收缩
+	 *   打开/进度 → 开书管线 · 进度持久化与阅读时长 · 书籍内容注入与目录构建 · 主题与阅读设置启动恢复
+	 *
+	 * 【硬约束（违反会出现难查的静默故障）】
+	 *   1 模板分支用布尔 computed（scrollMode）；模板内中文字面量比较首帧恒假。
+	 *   2 pageTurn 等字符串比较一律 ==（=== 在 App 端是引用比较）。
+	 *   3 App 端不按区间切分正文、不用文字背景做高亮：高亮走浮层条带（切分=重排、背景=不重绘）。
+	 *   4 模板绑定只能指向全端存在的函数（条件编译内的函数不可绑定）。
+	 *   5 三层页正文不可抽公共组件：划词锚点依赖宿主级节点查询（微信端跨组件失效）。
+	 *   6 渲染期禁止读版式 ref（paraLinesCache 等），只读 paraLinesPlain / paraGeomMemo。
+	 *   7 测量回调一律校验 layoutEpoch / 选区代次，且必须设轮询上限，禁止无限等待。
+	 *
+	 * 【已知复杂点（改动前先整段读完，不要再加深嵌套）】
+	 *   handleGestureEnd（三端补间分支）/ measureAnchorsAttempt（锚点竞态重试）/ openLocalBook（多段限时兜底）
+	 *   paragraphSegments（区间切分与锚点注入）/ measureChapterLines（离屏探针串行）
+	 */
+
+	/** ==================== §1 依赖导入 ==================== */
+	/** 导入顺序 = 业务工具 → 平台专属（条件编译）→ 组件 → i18n 词典注册；新增平台能力成组包 #ifdef。 */
+	/** 平台专属能力（StaticLayout / 原生翻页 / 鸿蒙排版插件 / 仿真画布）必须有其余端的降级路径。 */
+
 	import { READER_THEME_LIGHT, readerThemeOf, readerThemeIcon } from '@/utils/theme.uts'
 	import { useUserStore, avatarSrcOf } from '@/stores/user.uts'
 	import type { LocalBook, BookProgress } from '@/utils/booksDefs.ts'
@@ -386,7 +485,7 @@
 	import type { Chapter, Paragraph, Bookmark, Thought, UnderlineEntry, NoteRecord, ShareQuoteCtx, SelSpan, SpanSeg, TextMetrics, ParaRect, ParaBand, ParaGeom, CharProbePara, ReaderSettings } from '@/utils/readerTypesDefs.ts'
 	import { fontOptionOf, loadStoredFontKey, setActiveBookId, loadUnderlines, loadThoughts, underlineAt, underlineRangesIn, loadBookmarks, loadSettings, defaultPageTurn, fallbackPageTurn, buildNoteRecords, buildShareQuoteCtx, fetchNotesToCache, fetchBookmarksToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PageSlice, ParaLineLayout } from '@/utils/paginationDefs.ts'
-	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx, estimateParaLineEnds, fitParaLineEndsToRows } from '@/utils/pagination.uts'
+	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx, fitParaLineEndsToRows } from '@/utils/pagination.uts'
 	// #ifdef APP-ANDROID
 	import { buildParaLayout } from '@/utils/textlayout.uts'
 	// #endif
@@ -417,13 +516,14 @@
 	import '@/utils/locales/readercomp.uts'
 	import '@/utils/locales/common.uts'
 
+	/** ==================== §2 类型定义与组件引用约定 ==================== */
+	/** PageItem：渲染项（origin=段落在章内下标；from/to=本页切片在整段中的字符闭区间）。 */
+	/** LayoutProbe/TailSearch：末行字符探测的前缀探针与二分状态。 */
+
 	/** 组件引用：气泡（划词建立/清除与锚点、拖动矩形回传）、控制框（书签增删）、信息栏（滚动信号）、提示卡片。
 	 *  vdom 模式（规范 3.4）下 ref 标注为页面自定义 Expose 类型会在运行时 cast 失败
 	 *  （组件实例类不实现页面接口），官方方式为 ComponentPublicInstance + $callMethod；
 	 *  方法名为字符串，组件内方法改名时需同步各调用点。 */
-
-
-
 
 	/** 当前页渲染项（origin 为段落在章内的索引，划词状态按其定位；翻页模式下段落可跨页，from/to 为本页切片的整段字符闭区间） */
 	type PageItem = {
@@ -434,23 +534,6 @@
 		to: number
 		text: string
 	}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 	/** 末行字符探测项：渲染段落前缀 [0, chars)（含全角缩进，与正文首切片同参），按实测行数反推末行 */
 	type LayoutProbe = {
@@ -464,77 +547,17 @@
 		hi : number
 	}
 
-	/** 序章存在性（导入时固化）：底栏章数/章序换算依据（序章不计入总数与章序） */
+	/** 滚动模式渲染分组：章 + 该章渲染项（按 scrollChapters/parasEpoch 缓存，避免每次渲染重建 PageItem 数组） */
+	type ScrollChapterGroup = {
+		cid : number
+		items : PageItem[]
+	}
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-	/** 序章存在性（导入时固化）：底栏章数/章序换算依据（序章不计入总数与章序） */
-
-
-
-	/** ===== 阅读进度（章节/页码/滚动位置，按 bookId 隔离持久化） ===== */
-
-
-
+	/** ==================== §3 页面骨架：窗口、导航、安全区 ==================== */
+	/** 窗口/状态栏/胶囊/安全区只在 setup 顶部读一次；折叠与旋转走 onResize 重算（见「页面退出与浮层互斥」）。 */
+	/** footerRef=底部信息栏组件引用（滚动信号经 $callMethod 下发）。 */
 
 	const footerRef = ref<ComponentPublicInstance | null>(null)
-	let anchorTimer = -1
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 	/** 顶部导航内容行（px，布局口径=窗口 rpx 基准）：与小程序胶囊同行对齐（同子页 BackButton 口径：
 	 *  状态栏高度起；行高共用 navRowHeightPx，与 ReaderControl 顶栏一致——宽窗口下固定 40px 会裁掉书名/章名两行）。
@@ -552,66 +575,9 @@
 	// 小程序正文区从胶囊下方起（mpCapsuleRect 内聚条件编译，非微信端为 null 不覆盖）
 	const initCapsule = mpCapsuleRect()
 
-
-
-	/** ===== 划线与想法（本地存储真源在 utils/readerTypes.uts：气泡组件写入；页面维护内存副本供渲染与查看，组件 sync 事件时重读） ===== */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-	/** 段落渲染分段（按划线/想法区间与当前选区切分，相邻同属性段合并；选区起止字符段兼作边界锚点） */
-	type TextSeg = {
-		start: number
-		text: string
-		selected: boolean
-		underlined: boolean
-		/** 有想法的区间（下划线样式与纯划线区分，点击可查看想法） */
-		thought: boolean
-		/** 锚点标记：0=普通段 / 1=选区起点锚点段 / 2=选区终点锚点段 */
-		anchor: number
-	}
-
-	/** 分段样式类：选区高亮与下划线叠加；想法段实线下划线优先于划线波浪线 */
-	function segClass(seg : TextSeg) : string {
-		let cls = ''
-		if (seg.selected) {
-			cls = cls + 'para-highlight '
-		}
-		if (seg.thought) {
-			cls = cls + 'para-thought'
-		} else if (seg.underlined) {
-			cls = cls + 'para-underlined'
-		}
-		return cls
-	}
-
-	/** 划线段点击协调标志：段落 click 先于父级 content click（微信端无有效 stopPropagation，用标志让父级跳过本次） */
-
-
-
-
-	const popoverRef = ref<ComponentPublicInstance | null>(null)
-
-
+	/** ==================== §4 主题与阅读设置启动恢复 ==================== */
+	/** 设置真源在 ReaderControl / utils/readerTypes：此处只恢复镜像，供首帧主题生效。 */
+	/** restoredModes 决定当前端可选翻页模式；不匹配时回退 fallbackPageTurn（避免选中无按钮模式）。 */
 
 	// 存储值不在当前端可选列表内（如非 APP 端的历史"仿真"设置）时回退端侧回退值（非 APP 端为覆盖，见 readerTypes.fallbackPageTurn），避免选中无按钮模式
 	const restoredModes = ['滚动', '覆盖', '平移']
@@ -621,198 +587,6 @@
 	/** 启动恢复本地设置镜像（真源同一存储，与 ReaderControl 组件各自恢复保持一致；字号/翻页模式/主题）。
 	 *  UTS script setup 顶层不支持裸块语句，原块内变量提升并改名避免遮蔽 */
 	const restoredSettings = loadSettings()
-
-
-
-
-	/** 序章标志：有序书含序章页（cid=0），底栏章数/章序换算时剔除 */
-	const bookHasPreface = ref(false)
-	/** 段落文本数组 → 段落对象数组（本地 txt 解析结果注入前的统一转换） */
-	function toParagraphs(texts : string[]) : Paragraph[] {
-		return texts.map((t : string) : Paragraph => {
-			return { text: t } as Paragraph
-		})
-	}
-	const underlineStore = ref<UnderlineEntry[]>([])
-	/** 读取章+段落的划线区间（跨段单条记录与本段求交，多条划线可覆盖同段；无则空列表） */
-	function rangesAt(cid : number, origin : number) : number[][] {
-		const paras = paragraphsOf(cid)
-		if (origin < 0 || origin >= paras.length) {
-			return [] as number[][]
-		}
-		return underlineRangesIn(underlineStore.value, cid, origin, paras[origin].text.length - 1)
-	}
-	/**
-	 * 云端笔记拉取并落当前书籍缓存（划线/想法/书签；云端为准覆盖本地，容错收口 readerTypes）。
-	 * 镜像刷新由调用方在落缓存后统一执行
-	 */
-	async function syncNotesFromCloud(bid : number) : Promise<void> {
-		// 复用云端行的离线书（dirty）：本地笔记尚未回补云端，先拉取会覆盖掉离线新增，跳过待书架回补完成后恢复
-		if (isBookDirty(bid)) {
-			return
-		}
-		await fetchNotesToCache(bid)
-		await fetchBookmarksToCache(bid)
-	}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-	/** ===== 书签（真源在 ReaderControl 组件：增删/持久化内聚；页面维护内存镜像供当前页旗帜渲染） ===== */
-	const bookmarks = ref<Bookmark[]>([])
-	/** 控制框组件书签变更通知（打开书籍云端落缓存后经 reloadNotesMirror 复用）：重读本地存储刷新当前页书签旗帜 */
-	function onBookmarksChanged() : void {
-		bookmarks.value = loadBookmarks()
-	}
-	const controlRef = ref<ComponentPublicInstance | null>(null)
-	/** ===== 翻页动画（仿真/覆盖/平移/上下：跟手位移 + 松手落定/回弹） ===== */
-	const flipActive = ref(false)
-	/** 跟手位移（px，0 至页宽/页高） */
-	const flipOffset = ref(0)
-	const flipSettling = ref(false)
-	/** 翻页方向：1 下一页 / -1 上一页 */
-	const flipDir = ref(0)
-	/** iOS/鸿蒙仿真卷曲画布是否已接管本帧（true 时页层不再滑入滑出，卷筒由 utils/flipcanvas.uts 绘制） */
-	const curlCanvasOn = ref(false)
-	/** 左右滑动翻页手势（Stitch 设置面板"翻页"模式：左滑下一章、右滑上一章，水平位移阈值避免与纵向滚动冲突） */
-	let touchStartX = 0
-	let touchStartY = 0
-	/** 本次触摸是否已完成原生翻页准备（App 原生引擎：首个跟手帧取消旧补间并截取移动页；其他端不参与） */
-	let flipGesturePrepared = false
-	/** ===== 阅读时长结算（onShow 起算，onHide/onUnload 落库；书架统计卡展示；时钟收口 utils/books.uts） ===== */
-	const readingClock = createReadingClock('txt')
-	onShow(() => {
-		readingClock.onShown()
-	})
-
-	/** 下拉添加进行中：正文纵向下拉超阈值时顶部出现「下拉添加书签」遮罩，松手落定 */
-	const pullState = ref('none')
-	/** 遮罩提示文案（随添加/移除态切换） */
-	const maskText = computed(() : string => {
-		if (pullState.value == 'removing') {
-			return t('reader.pullRemove')
-		}
-		return t('reader.pullAdd')
-	})
-	/** 下拉位移量（px，阻尼映射）：正文内容跟手下移，顶部遮罩同步增高填补空白 */
-	const pullOffset = ref(0)
-	/** 遮罩总高（px）：等于内容位移量（遮罩从 0 随下拉长出，内容顶贴遮罩底缘） */
-	const maskHeight = computed(() : number => {
-		return pullOffset.value
-	})
-	/** 松手回弹中：位移与遮罩高度以过渡动画归零（添加落定或取消取消均回弹归位） */
-	const pullSettling = ref(false)
-	function handleGestureStart(x : number, y : number) : void {
-		pullSettling.value = false
-		flipSettling.value = false
-		flipGesturePrepared = false
-		touchStartX = x
-		touchStartY = y
-	}
-	function onContentTouchStart(e: UniTouchEvent) : void {
-		handleGestureStart(e.touches[0].clientX, e.touches[0].clientY)
-	}
-	/** 回弹归位：内容位移与遮罩高度以过渡动画归零（松手后触发，触摸重新按下时立即恢复跟手） */
-	function settlePull() : void {
-		if (pullOffset.value == 0 && pullState.value == 'none') {
-			return
-		}
-		pullSettling.value = true
-		pullOffset.value = 0
-		pullState.value = 'none'
-		setTimeout(() => {
-			pullSettling.value = false
-		}, 350)
-	}
-
-
-
-
-
-	let paragraphTapHandled = false
-	/** 想法查看卡片关闭通知：复位划线段点击协调标志（卡片遮罩期间标志残留会吞掉关闭后首次点击） */
-	function onThoughtViewClosed() : void {
-		paragraphTapHandled = false
-	}
-	/** 手势位移已消费时抑制随后的合成 click（防止拖拽翻页/下拉后误触菜单显隐） */
-	let webClickSuppressed = false
-
-
-
-
-
-
-
-	/** 选区代次（锚点 id 组成部分）：选区每次变化递增 */
-	const selEpoch = ref(0)
-	/** 选区两端锚点节点 id（携带代次）：渲染未落地时按新 id 查询落空触发重试，旧代次节点不会被误读为当前锚点 */
-	const anchorStartId = computed(() : string => 'sel-anchor-start-' + selEpoch.value)
-	const anchorEndId = computed(() : string => 'sel-anchor-end-' + selEpoch.value)
-
-
-	/** 拖动中的段落视口矩形收集容器（触点→段落映射在气泡组件内换算，正文段落元素查询必须在宿主） */
-	let dragParaRects : ParaRect[] = []
-
-	/** 手柄拖动（跨段）与触摸事件处理已内聚气泡组件（正文段落矩形由宿主查询回传 setDragRects） */
-
-
-	/** 选中段落元素查询 id（滚动模式按段落所在章 id 前缀防多章同索引冲突，cid<0 为分页模式；滚动模式 id 同时用作 scroll-into-view 锚点） */
-	function selectionParaId(pi : number, cid : number) : string {
-		if (cid >= 0) {
-			return '#scroll-para-' + cid + '-' + pi
-		}
-		return '#ppara-' + pi
-	}
-
-
-
-
-	const bookTitle = ref('')
-	const thoughts = ref<Thought[]>([])
-	/** 恢复划线与想法镜像（打开书籍云端落缓存后经 reloadNotesMirror 刷新；气泡组件写入后经 onPopoverSync 重读刷新） */
-	function reloadUnderlineThoughtMirror() : void {
-		underlineStore.value = loadUnderlines()
-		thoughts.value = loadThoughts()
-	}
-	/** 气泡组件划线/想法写入通知：重读本地存储刷新正文划线渲染与目录抽屉卡片 */
-	function onPopoverSync() : void {
-		reloadUnderlineThoughtMirror()
-	}
-	/** 云端笔记落缓存后的统一镜像刷新（划线/想法/书签；书签面板经 bookId prop 变化自行重载） */
-	function reloadNotesMirror() : void {
-		reloadUnderlineThoughtMirror()
-		onBookmarksChanged()
-	}
-	/** 划词高亮镜像（选区真源在气泡组件：spanChanged 事件同步，驱动正文高亮渲染与派生上下文） */
-	const selSpan = ref<SelSpan | null>(null)
-	function onSpanChanged(s : SelSpan | null) : void {
-		selSpan.value = s
-		if (s != null) {
-			selEpoch.value++
-		}
-	}
-
-
-	/** ===== 用户信息（分享卡片头像下行气泡组件） ===== */
-	const userStore = useUserStore()
-	/** 分享卡片头像：登录用户取其头像 key 映射的静态图，未登录/无头像用默认 hei */
-	const shareLogoSrc = computed(() : string => avatarSrcOf(userStore.userInfo))
-
-
-
 
 	let relayoutTimer = -1
 	/** 覆盖遮罩面色（主题适配，随 applyReaderTheme 成组切换） */
@@ -835,14 +609,11 @@
 	const labelColor = ref(READER_THEME_LIGHT.labelColor)
 	/** 弱化文字色（想法引用等） */
 	const mutedColor = ref(READER_THEME_LIGHT.mutedColor)
-	/** 想法查看面板底色取底部面板毛玻璃色 */
-	const menuBottomBg = ref(READER_THEME_LIGHT.menuBottomBg)
 	/** 书签遮罩背景与文字色（夜间浅白遮罩 + 深色文字，与暗底视觉区分） */
 	const maskBg = ref(READER_THEME_LIGHT.maskBg)
 	const maskTextColor = ref(READER_THEME_LIGHT.maskTextColor)
 	/** 划词气泡背景（夜间提亮与暗底区分） */
 	const popoverBg = ref(READER_THEME_LIGHT.popoverBg)
-	const selectedBg = ref(READER_THEME_LIGHT.readerBg)
 	/** 当前主题 key：light / night / paper */
 	const themeKey = ref('light')
 	/** 想法查看面板底色：夜晚用深色浮层，白天用纯白与页面背景区分（下行气泡组件，随 applyReaderTheme 成组切换） */
@@ -853,12 +624,10 @@
 		themeKey.value = key
 		nightMode.value = key == 'night'
 		readerBg.value = theme.readerBg
-		selectedBg.value = theme.readerBg
 		bodyColor.value = theme.bodyColor
 		titleColor.value = theme.titleColor
 		labelColor.value = theme.labelColor
 		mutedColor.value = theme.mutedColor
-		menuBottomBg.value = theme.menuBottomBg
 		maskBg.value = theme.maskBg
 		maskTextColor.value = theme.maskTextColor
 		popoverBg.value = theme.popoverBg
@@ -869,9 +638,172 @@
 		applyReaderTheme(restoredSettings.theme)
 	}
 
-	/** 模式切换定位遮罩（翻页 → 滚动：盖住「章首渲染 → 锚点定位」的中间跳变，定位确认或超时后收起） */
-	const switchMask = ref(false)
+	/** ==================== §5 划线与想法镜像 ==================== */
+	/** 真源=utils/readerTypes（气泡组件写入存储）；页面只维护内存镜像供正文渲染与卡片组装。 */
+	/** 刷新时机：开书云端落缓存后 reloadNotesMirror；气泡写入后 onPopoverSync。 */
+	/** 存储无响应式：写入后必须整份重读，禁止在页面内增删本地数组当缓存。 */
+	/** 渲染按章取用：下文的 underlinesByCid / thoughtsByCid 索引避免「每段全量扫全书笔记」（段数×笔记数的开销）。 */
 
+	const underlineStore = ref<UnderlineEntry[]>([])
+	/** 读取章+段落的划线区间（只扫本章划线；跨段单条记录与本段求交；无则空列表） */
+	function rangesAt(cid : number, origin : number) : number[][] {
+		const paras = paragraphsOf(cid)
+		if (origin < 0 || origin >= paras.length) {
+			return [] as number[][]
+		}
+		const list = underlinesByCid.value.get(cid)
+		if (list == null) {
+			return [] as number[][]
+		}
+		return underlineRangesIn(list, cid, origin, paras[origin].text.length - 1)
+	}
+	/**
+	 * 云端笔记拉取并落当前书籍缓存（划线/想法/书签；云端为准覆盖本地，容错收口 readerTypes）。
+	 * 镜像刷新由调用方在落缓存后统一执行
+	 */
+	async function syncNotesFromCloud(bid : number) : Promise<void> {
+		// 复用云端行的离线书（dirty）：本地笔记尚未回补云端，先拉取会覆盖掉离线新增，跳过待书架回补完成后恢复
+		if (isBookDirty(bid)) {
+			return
+		}
+		await fetchNotesToCache(bid)
+		await fetchBookmarksToCache(bid)
+	}
+
+	const bookTitle = ref('')
+	const thoughts = ref<Thought[]>([])
+	/** 划线按章索引（跨段记录按首末章区间展开）：rangesAt 只扫本章，避免逐段遍历全书划线 */
+	const underlinesByCid = computed<Map<number, UnderlineEntry[]>>(() : Map<number, UnderlineEntry[]> => {
+		const m : Map<number, UnderlineEntry[]> = new Map()
+		const list = underlineStore.value
+		for (let i = 0; i < list.length; i++) {
+			const u = list[i]
+			const lo = u.fromCid <= u.toCid ? u.fromCid : u.toCid
+			const hi = u.fromCid <= u.toCid ? u.toCid : u.fromCid
+			for (let cid = lo; cid <= hi; cid++) {
+				const arr = m.get(cid)
+				if (arr != null) {
+					arr.push(u)
+				} else {
+					m.set(cid, [u] as UnderlineEntry[])
+				}
+			}
+		}
+		return m
+	})
+	/** 想法按章索引（跨章想法按覆盖章展开）：段落分段/条带/点击命中只扫本章想法 */
+	const thoughtsByCid = computed<Map<number, Thought[]>>(() : Map<number, Thought[]> => {
+		const m : Map<number, Thought[]> = new Map()
+		const list = thoughts.value
+		for (let i = 0; i < list.length; i++) {
+			const t = list[i]
+			const lo = t.fromCid <= t.toCid ? t.fromCid : t.toCid
+			const hi = t.fromCid <= t.toCid ? t.toCid : t.fromCid
+			for (let cid = lo; cid <= hi; cid++) {
+				const arr = m.get(cid)
+				if (arr != null) {
+					arr.push(t)
+				} else {
+					m.set(cid, [t] as Thought[])
+				}
+			}
+		}
+		return m
+	})
+	/** 指定章涉及的想法（无则 null：调用方只在非空时遍历，避免每次分配空数组） */
+	function thoughtsOfCid(cid : number) : Thought[] | null {
+		return thoughtsByCid.value.get(cid)
+	}
+	/** 恢复划线与想法镜像（打开书籍云端落缓存后经 reloadNotesMirror 刷新；气泡组件写入后经 onPopoverSync 重读刷新） */
+	function reloadUnderlineThoughtMirror() : void {
+		underlineStore.value = loadUnderlines()
+		thoughts.value = loadThoughts()
+	}
+	/** 气泡组件划线/想法写入通知：重读本地存储刷新正文划线渲染与目录抽屉卡片 */
+	function onPopoverSync() : void {
+		reloadUnderlineThoughtMirror()
+	}
+	/** 云端笔记落缓存后的统一镜像刷新（划线/想法/书签；书签面板经 bookId prop 变化自行重载） */
+	function reloadNotesMirror() : void {
+		reloadUnderlineThoughtMirror()
+		onBookmarksChanged()
+	}
+
+	/** ==================== §6 书签镜像与控制框引用 ==================== */
+	/** 书签增删/持久化内聚 ReaderControl（真源）；页面仅保留镜像供当前页旗帜判断。 */
+
+	const bookmarks = ref<Bookmark[]>([])
+	/** 控制框组件书签变更通知（打开书籍云端落缓存后经 reloadNotesMirror 复用）：重读本地存储刷新当前页书签旗帜 */
+	function onBookmarksChanged() : void {
+		bookmarks.value = loadBookmarks()
+	}
+	const controlRef = ref<ComponentPublicInstance | null>(null)
+
+	/** ==================== §7 划词选区状态 ==================== */
+	/** 选区真源在 SelectionPopover：页面只收 spanChanged 镜像 + 提供锚点节点 id / 段落矩形。 */
+	/** paragraphTapHandled / webClickSuppressed 是「段落点击先于父级 content 点击」的协调标志。 */
+
+	const popoverRef = ref<ComponentPublicInstance | null>(null)
+
+	/** 划线段点击协调标志：段落 click 先于父级 content click（微信端无有效 stopPropagation，用标志让父级跳过本次） */
+	let paragraphTapHandled = false
+
+	/** 想法查看卡片关闭通知：复位划线段点击协调标志（卡片遮罩期间标志残留会吞掉关闭后首次点击） */
+	function onThoughtViewClosed() : void {
+		paragraphTapHandled = false
+	}
+	/** 手势位移已消费时抑制随后的合成 click（防止拖拽翻页/下拉后误触菜单显隐） */
+	let webClickSuppressed = false
+
+	/** 选区代次（锚点 id 组成部分）：选区每次变化递增 */
+	const selEpoch = ref(0)
+	/** 选区两端锚点节点 id（携带代次）：渲染未落地时按新 id 查询落空触发重试，旧代次节点不会被误读为当前锚点 */
+	const anchorStartId = computed(() : string => 'sel-anchor-start-' + selEpoch.value)
+	const anchorEndId = computed(() : string => 'sel-anchor-end-' + selEpoch.value)
+
+	/** 拖动中的段落视口矩形收集容器（触点→段落映射在气泡组件内换算，正文段落元素查询必须在宿主） */
+	let dragParaRects : ParaRect[] = []
+
+	/** 手柄拖动（跨段）与触摸事件处理已内聚气泡组件（正文段落矩形由宿主查询回传 setDragRects） */
+
+	/** 选中段落元素查询 id（滚动模式按段落所在章 id 前缀防多章同索引冲突，cid<0 为分页模式；滚动模式 id 同时用作 scroll-into-view 锚点） */
+	function selectionParaId(pi : number, cid : number) : string {
+		if (cid >= 0) {
+			return '#scroll-para-' + cid + '-' + pi
+		}
+		return '#ppara-' + pi
+	}
+
+	/** 划词高亮镜像（选区真源在气泡组件：spanChanged 事件同步，驱动正文高亮渲染与派生上下文） */
+	const selSpan = ref<SelSpan | null>(null)
+	/** 气泡组件选区变化通知：镜像选区并递增代次（锚点 id 随之更换，防读到上一选区位置） */
+	function onSpanChanged(s : SelSpan | null) : void {
+		selSpan.value = s
+		if (s != null) {
+			selEpoch.value++
+		}
+	}
+
+	/** ==================== §8 分享与用户信息 ==================== */
+	/** 分享卡片头像取登录用户头像映射；封面图由气泡组件生成后经 share-image 回传（见「Web 鼠标桥接与卸载」）。 */
+
+	const userStore = useUserStore()
+	/** 分享卡片头像：登录用户取其头像 key 映射的静态图，未登录/无头像用默认 hei */
+	const shareLogoSrc = computed(() : string => avatarSrcOf(userStore.userInfo))
+
+	/** ==================== §9 控制面板显隐 ==================== */
+	/** menuVisible=上下控制框；settingsOpen=设置面板；drawerOpen=目录抽屉（互斥关系见「页面退出与浮层互斥」）。 */
+
+	/** 浮层状态（进入阅读默认正文全屏，点击正文空白切换控制项显隐；设置/抽屉开关经 ReaderControl 事件在页面维护） */
+	const menuVisible = ref(false)
+	const settingsOpen = ref(false)
+	/** 收起设置面板（正文点击/返回键路径复用） */
+	function closeSettings() : void {
+		settingsOpen.value = false
+	}
+
+	/** ==================== §10 页定位工具 ==================== */
+	/** 按「段+字符位」在分页结果中找页；字符位未命中（估算漂移）回退该段所在首页。 */
 
 	/** 定位覆盖目标字符位的页（跨页段落可精确到字符所在页；字符位未命中——分页回退估算漂移——回退目标段落所在首页，均未命中返回 -1） */
 	function findPageOf(breaks : PageSlice[][], origin : number, charTarget : number) : number {
@@ -895,16 +827,76 @@
 		return -1
 	}
 
-	/** 浮层状态（进入阅读默认正文全屏，点击正文空白切换控制项显隐；设置/抽屉开关经 ReaderControl 事件在页面维护） */
-	const menuVisible = ref(false)
-	const settingsOpen = ref(false)
-	function closeSettings() : void {
-		settingsOpen.value = false
+	/** ==================== §11 下拉书签手势 ==================== */
+	/** 无书签下拉=添加、有书签下拉=移除；遮罩高=内容位移（maskHeight=pullOffset），松手落定或回弹。 */
+	/** handleGestureStart 同时复位下拉与翻页两套跟手状态（翻页状态见「翻页动画状态」）。 */
+
+	/** 下拉添加进行中：正文纵向下拉超阈值时顶部出现「下拉添加书签」遮罩，松手落定 */
+	const pullState = ref('none')
+	/** 遮罩提示文案（随添加/移除态切换） */
+	const maskText = computed(() : string => {
+		if (pullState.value == 'removing') {
+			return t('reader.pullRemove')
+		}
+		return t('reader.pullAdd')
+	})
+	/** 下拉位移量（px，阻尼映射）：正文内容跟手下移，顶部遮罩同步增高填补空白 */
+	const pullOffset = ref(0)
+	/** 遮罩总高（px）：等于内容位移量（遮罩从 0 随下拉长出，内容顶贴遮罩底缘） */
+	const maskHeight = computed(() : number => {
+		return pullOffset.value
+	})
+	/** 松手回弹中：位移与遮罩高度以过渡动画归零（添加落定或取消取消均回弹归位） */
+	const pullSettling = ref(false)
+	/** 手势起点（触摸与 Web 鼠标桥接共用）：复位下拉/翻页跟手状态并记录起点坐标 */
+	function handleGestureStart(x : number, y : number) : void {
+		pullSettling.value = false
+		flipSettling.value = false
+		flipGesturePrepared = false
+		touchStartX = x
+		touchStartY = y
+	}
+	/** 触摸起点：交由统一手势入口（滚动模式下仅用于记录活性与起点） */
+	function onContentTouchStart(e: UniTouchEvent) : void {
+		handleGestureStart(e.touches[0].clientX, e.touches[0].clientY)
+	}
+	/** 回弹归位：内容位移与遮罩高度以过渡动画归零（松手后触发，触摸重新按下时立即恢复跟手） */
+	function settlePull() : void {
+		if (pullOffset.value == 0 && pullState.value == 'none') {
+			return
+		}
+		pullSettling.value = true
+		pullOffset.value = 0
+		pullState.value = 'none'
+		setTimeout(() => {
+			pullSettling.value = false
+		}, 350)
 	}
 
+	/** ==================== §12 翻页动画状态 ==================== */
+	/** flipOffset=跟手位移（px）；flipDir=+1 下一页 / -1 上一页；flipSettling=补间中。 */
+	/** 样式几何在 utils/flipstyle.uts；Android 原生引擎与 iOS/鸿蒙画布见 utils/flip*.uts。 */
 
-	/** 全书触底态（末章到底提示弹出后置真，底栏百分比按整本计 100%；经章跳复位回落实时章序） */
-	const bookFinished = ref(false)
+	const flipActive = ref(false)
+	/** 跟手位移（px，0 至页宽/页高） */
+	const flipOffset = ref(0)
+	const flipSettling = ref(false)
+	/** 翻页方向：1 下一页 / -1 上一页 */
+	const flipDir = ref(0)
+	/** iOS/鸿蒙仿真卷曲画布是否已接管本帧（true 时页层不再滑入滑出，卷筒由 utils/flipcanvas.uts 绘制） */
+	const curlCanvasOn = ref(false)
+	/** 左右滑动翻页手势（Stitch 设置面板"翻页"模式：左滑下一章、右滑上一章，水平位移阈值避免与纵向滚动冲突） */
+	let touchStartX = 0
+	let touchStartY = 0
+	/** 本次触摸是否已完成原生翻页准备（App 原生引擎：首个跟手帧取消旧补间并截取移动页；其他端不参与） */
+	let flipGesturePrepared = false
+
+	/** ==================== §13 排版测量基础设施 ==================== */
+	/** measureChain：离屏测量串行链（多章/多次请求排队，避免离屏节点交叉渲染）。 */
+	/** measuringCids：在测章门控（在测优先于缓存）；layoutEpoch：排版版本号，参数变化即作废在途结果。 */
+	/** measureHeaders/measureParas/layoutProbes：驱动离屏探针节点，测完即卸载。 */
+	/** mapWithEntry：Map 写时复制，响应式缓存落库的唯一入口。 */
+
 	/** 测量串行链：多章/多次请求排队执行，避免离屏节点交叉渲染 */
 	let measureChain : Promise<void> = Promise.resolve()
 	/** 在测章 id（含末行探测）：门控调用需等待在测章完成，避免提前放行造成可见换算 */
@@ -932,12 +924,11 @@
 		next.set(key, value)
 		return next
 	}
-	/** ===== 正文字体（默认思源黑体，未安装时经回退链落到系统黑体；选择后本地持久化） ===== */
-	const fontKey = ref(loadStoredFontKey())
-	/** 当前生效字体栈（应用至正文；字体真源在 ReaderControl 组件，change 事件同步镜像） */
-	const fontFamily = computed(() : string => {
-		return fontOptionOf(fontKey.value).family
-	})
+
+	/** ==================== §14 页面尺寸与正文区留白 ==================== */
+	/** pageH/pageW=页面实测尺寸（冷启动 windowWidth 可能为 0，故有 measurePageBox 兜底）。 */
+	/** contentTopPx/contentBottomPx=正文可排版区间：小程序在胶囊下方、App 控制栏为浮层只避让状态栏。 */
+
 	const pageH = ref(0)
 	pageH.value = initWin.windowHeight
 	/** 正文区顶部起点（px）：小程序在胶囊下方；App-Android 控制栏为浮层覆盖，正文只避让状态栏（整屏排版占满） */
@@ -967,9 +958,6 @@
 	// #ifndef APP-ANDROID
 	const contentBottomPx = computed(() : number => Math.max(safeAreaBottomPx.value - 10, 4) + 31)
 	// #endif
-	/** ===== 每行字数标定（渲染实测）：纯计算折行与真实渲染存在字距/标点禁则偏差，页尾空白据此累积；
-	 *  屏幕外标定节点（约 20 行字数）实测高度反推实际每行字数，标定前回退纯字宽估算 ===== */
-	const perLineExact = ref(0)
 	/** 翻页行程：页面全屏宽/高（px，与全屏翻页舞台容器宽一致，prev/next 屏外待命位移同源） */
 	const pageW = ref(0)
 	// #ifdef APP-ANDROID
@@ -1015,7 +1003,11 @@
 		})
 	}
 	// #endif
-	/** ===== 正文宽屏收口（尺寸，不限宽） =====
+	/** ==================== §15 内容列收口与页面几何 ==================== */
+	/** 阅读页不套设计画布、正文铺满全屏；章头/提示条等设计尺寸按内容列口径收口（readerRpx）。 */
+	/** 本组只换算尺寸、不限宽；pageW 优先取实测值（基座冷启动 windowWidth 不可靠）。 */
+
+	/** ---- 内容列口径换算（readerRpx 基准宽） ----
 	 *  阅读页不套设计画布、正文铺满全屏（2026-12-03 用户拍板：阅读页不做居中列），
 	 *  但画布外 CSS rpx 在宽屏按窗口宽无钳制放大（鸿蒙三屏 1108vp 实测达手机 3.2 倍），
 	 *  故章头/页脚/提示条等设计型尺寸一律按「内容列口径」（CONTENT_CAP_PX，与设计画布同源）收口。
@@ -1068,7 +1060,7 @@
 	const columnScale = computed(() : number => contentColumnScale())
 	/** 想法/划线查看卡片最大宽度（px）：钳制到内容列宽并随页面居中（0=列宽未知时保持页面满宽） */
 	const thoughtCardMaxW = computed(() : number => readerColumnW())
-	/** ===== 章头内联几何（内容列口径 px） =====
+	/** ---- 章头内联几何（内容列口径 px） ----
 	 *  章头探针与页内章头共用同一批内联值（离屏实测高度即页内真实占位，分页预算不漂移）；
 	 *  字号/间距一律按内容列宽收口，不再随窗口宽放大 */
 	const chapterHeaderStyle = computed(() : string => 'margin-bottom:' + chapterHeaderMarginPx() + 'px')
@@ -1080,7 +1072,7 @@
 	const chapterDividerStyle = computed(() : string => 'width:' + readerRpx(92) + 'px;height:' + readerRpx(8) + 'px;background-color:' + titleColor.value)
 	/** 滚动模式章前间距（140rpx 设计值，仅非首章） */
 	const scrollGapStyle = computed(() : string => 'height:' + readerRpx(140) + 'px')
-	/** ===== 书签下拉/移除提示条内联几何（内容列口径） ===== */
+	/** ---- 书签下拉/移除提示条内联几何（内容列口径） ---- */
 	const bookmarkMaskRowStyle = computed(() : string => 'height:' + readerRpx(90) + 'px')
 	const bookmarkMaskIconStyle = computed(() : string => 'right:' + readerRpx(38) + 'px;top:' + readerRpx(3) + 'px;width:' + readerRpx(56) + 'px;height:' + readerRpx(84) + 'px')
 	const bookmarkMaskTextStyle = computed(() : string => 'font-size:' + readerRpx(27) + 'px')
@@ -1093,10 +1085,20 @@
 	/** 覆盖模式遮罩透明度（当前页上，仅回翻）：被上一页取代越多越深 */
 	const coverCurrentMaskOpacity = computed(() : number => flipCoverCurrentOpacity(pageW.value, flipOffset.value))
 	pageW.value = initWin.windowWidth
+	/** ==================== §16 正文排版宽度（bodyW / calibWidth） ==================== */
+	/** bodyW=页宽（铺满全屏）；calibWidth=版心宽（扣左右内边距）。 */
+	/** 分页/标定/划词几何全部以此为准，禁止另建宽度口径。 */
+
 	/** 正文排版宽度（px）：阅读页不限宽（2026-10-22 用户拍板），恒等于窗口宽，
 	 *  每行字数标定/分页/划词换算全部以它为准（与 content-inner/scroll-mode-inner 铺满布局同源） */
 	const bodyW = computed(() : number => pageW.value)
 	const calibWidth = computed(() : number => bodyW.value - bodySidePaddingPx())
+	/** ==================== §17 排版缓存与几何口径 ==================== */
+	/** 四条缓存职责不同，改动前先确认该端走哪条： */
+	/** paraLayoutCache=Android 引擎初排（分页/划词真源）；paraCharGeomCache=小程序/H5 逐字探针实测； */
+	/** paraGeomMemo=渲染期几何记忆（非响应式，失效点见 clearParaGeomMemo 的调用处）； */
+	/** paraLinesPlain/paraNativeEnds/paraNativeRights=行数与非响应式原生断点镜像（渲染期只读这些，避免整页重排）。 */
+
 	/** APP 端 StaticLayout 初排缓存（该端分页/划词的唯一排版真源：真实行数+行边界+行右边界） */
 	const paraLayoutCache = ref<Map<number, ParaLineLayout>>(new Map())
 	/** 非 APP-ANDROID 端段落逐字几何缓存（离屏逐字探针实测，键=「章-id-段下标」；排版失效（字号/字体/宽变化）即清空）：
@@ -1118,8 +1120,63 @@
 	const paraNativeRights = new Map<number, number[][]>()
 	/** 最近一次行数自校正目标（防重复触发：校正无法收敛时不无限重排） */
 	let lastNativeFixKey = ''
+	/** 渲染期几何记忆失效（排版参数变化/行数落库/引擎初排落库/换书时调用） */
 	function clearParaGeomMemo() : void {
 		paraGeomMemo.clear()
+	}
+	/** 释放指定章已缓存的逐字几何（滚动窗口收缩时调用）：
+	 *  两处缓存键形如「章id-段下标」，按前缀清理；笔记卡片只依赖章节文本（chapterParasCache），
+	 *  几何按需重建，释放后不影响笔记展示 */
+	function releaseGeomOfChapter(cid : number) : void {
+		const prefix = cid + '-'
+		const memoKeys : string[] = []
+		paraGeomMemo.forEach((_v : ParaGeom, k : string) : void => {
+			if (k.startsWith(prefix)) {
+				memoKeys.push(k)
+			}
+		})
+		for (let i = 0; i < memoKeys.length; i++) {
+			paraGeomMemo.delete(memoKeys[i])
+		}
+		const probeKeys : string[] = []
+		paraCharGeomCache.forEach((_v : ParaGeom, k : string) : void => {
+			if (k.startsWith(prefix)) {
+				probeKeys.push(k)
+			}
+		})
+		for (let i = 0; i < probeKeys.length; i++) {
+			paraCharGeomCache.delete(probeKeys[i])
+		}
+	}
+	/** 只保留指定章的几何缓存（其余删除）：分页模式连续跳章时几何不再无限累积。
+	 *  键为「章id-段下标」，章 id 可能为负（离线导入书），用最后一个 '-' 切分 */
+	function releaseGeomOutsideCids(keep : number[]) : void {
+		const keepMap : Map<number, boolean> = new Map()
+		for (let i = 0; i < keep.length; i++) {
+			keepMap.set(keep[i], true)
+		}
+		const memoKeys : string[] = []
+		paraGeomMemo.forEach((_v : ParaGeom, k : string) : void => {
+			const dash = k.lastIndexOf('-')
+			const cid = dash > 0 ? parseInt(k.substring(0, dash)) : 0
+			if (!keepMap.has(cid)) {
+				memoKeys.push(k)
+			}
+		})
+		for (let i = 0; i < memoKeys.length; i++) {
+			paraGeomMemo.delete(memoKeys[i])
+		}
+		const probeKeys : string[] = []
+		paraCharGeomCache.forEach((_v : ParaGeom, k : string) : void => {
+			const dash = k.lastIndexOf('-')
+			const cid = dash > 0 ? parseInt(k.substring(0, dash)) : 0
+			if (!keepMap.has(cid)) {
+				probeKeys.push(k)
+			}
+		})
+		for (let i = 0; i < probeKeys.length; i++) {
+			paraCharGeomCache.delete(probeKeys[i])
+		}
 	}
 	/** 逐字探针渲染项（按段分组，空=未挂载；一批测完整页即卸） */
 	const charProbeParas = ref<CharProbePara[]>([])
@@ -1136,6 +1193,10 @@
 	const CHAR_PROBE_MAX_ATTEMPT = 7
 	/** 长按定位等待探针上限（ms）：超时先按估算字符建立选区（不卡交互），探针在后台继续并落缓存供随后拖动使用 */
 	const CHAR_PROBE_WAIT_MS = 250
+	/** ==================== §18 章节正文数据与笔记组装 ==================== */
+	/** 段落按章惰性构建（整文模式同步切片 / 分章文件模式异步补读，见「书籍内容注入与目录构建」）。 */
+	/** noteRecords 依赖段落文本：普通数组靠 parasEpoch 显式登记响应式依赖。 */
+
 	/** 全书各章段落缓存（章 id → 段落列表）：按章惰性取正文——首次访问该章时按目录字符区间切片建段落对象，
 	 *  之后复用。开书不再为全书 1900 章 / 18 万段落建对象（13MB 书实测的主要耗时与内存占用来源）。
 	 *  普通数组（非 ref）：段落构建发生在渲染/分页同步链路内，不需要响应式；依赖章节段落的数据源见 parasEpoch */
@@ -1277,6 +1338,37 @@
 			return { origin: i, from: 0, to: p.text.length - 1, text: p.text } as PageItem
 		})
 	}
+	/** ==================== §19 正文分段与选区上下文 ==================== */
+	/** spanRangeAt：跨段/跨章记录与某段求交（同章快速路径必须校验 renderCid，否则跨章串染）。 */
+	/** paragraphSegments：按区间切分段（非 App 端）；App 端恒「缩进+切片全文」，高亮全部走条带（见下一节）。 */
+	/** selSegs/selText/slicesToItems：下行气泡组件与分享卡片的选区数据（切片→渲染项也在本节）。 */
+
+	/** 段落渲染分段（按划线/想法区间与当前选区切分，相邻同属性段合并；选区起止字符段兼作边界锚点） */
+	type TextSeg = {
+		start: number
+		text: string
+		selected: boolean
+		underlined: boolean
+		/** 有想法的区间（下划线样式与纯划线区分，点击可查看想法） */
+		thought: boolean
+		/** 锚点标记：0=普通段 / 1=选区起点锚点段 / 2=选区终点锚点段 */
+		anchor: number
+	}
+
+	/** 分段样式类：选区高亮与下划线叠加；想法段实线下划线优先于划线波浪线 */
+	function segClass(seg : TextSeg) : string {
+		let cls = ''
+		if (seg.selected) {
+			cls = cls + 'para-highlight '
+		}
+		if (seg.thought) {
+			cls = cls + 'para-thought'
+		} else if (seg.underlined) {
+			cls = cls + 'para-underlined'
+		}
+		return cls
+	}
+
 	/** 跨段区间与某章某段落的交集（[start, end] 单元素或空数组）：同章取起点段到终点段之间、起点章取起点段及之后、终点章取终点段及之前、中间章全段 */
 	function spanRangeAt(fromCid : number, fromOrigin : number, fromStart : number, toCid : number, toOrigin : number, toEnd : number, renderCid : number, origin : number) : number[] {
 		// 段长按渲染章取：跨章预渲染层（上/下一页层）与滚动模式多章下 origin 属于 renderCid 章
@@ -1319,8 +1411,13 @@
 	 *  划线/想法/选区区间先与窗口求交再平移到切片内坐标（跨页切断的区间在两页各显示一半），文本取自整段切片；
 	 *  滚动模式传整段切片（from=0/to=段尾），行为与旧整段渲染一致；选区支持跨段跨页 */
 	function paragraphSegments(item : PageItem, renderCid : number) : TextSeg[] {
-		// 按渲染章取段落：跨章预渲染层（上/下一页层）的 origin 属于相邻章，不能用当前章段落索引；越界（数据未就绪）返回空段
-		const p = paragraphsOf(renderCid)[item.origin]
+		// 按渲染章取段落：跨章预渲染层（上/下一页层）的 origin 属于相邻章，不能用当前章段落索引；
+		// 先判界再取（App/Kotlin 数组越界直接抛异常，null 判断救不了）
+		const paras = paragraphsOf(renderCid)
+		if (item.origin < 0 || item.origin >= paras.length) {
+			return [] as TextSeg[]
+		}
+		const p = paras[item.origin]
 		if (p == null) {
 			return [] as TextSeg[]
 		}
@@ -1353,13 +1450,16 @@
 		}
 		// 当前章该段落的想法区间（想法段下划线样式与纯划线区分，想法支持跨段），同窗口化
 		const thoughtRanges : number[][] = []
-		for (const t of thoughts.value) {
-			const r = spanRangeAt(t.fromCid, t.fromOrigin, t.fromStart, t.toCid, t.toOrigin, t.toEnd, renderCid, item.origin)
-			if (r.length == 2) {
-				const s = Math.max(r[0], winFrom)
-				const e = Math.min(r[1], winTo)
-				if (s <= e) {
-					thoughtRanges.push([s - winFrom, e - winFrom])
+		const tlist = thoughtsOfCid(renderCid)
+		if (tlist != null) {
+			for (const t of tlist) {
+				const r = spanRangeAt(t.fromCid, t.fromOrigin, t.fromStart, t.toCid, t.toOrigin, t.toEnd, renderCid, item.origin)
+				if (r.length == 2) {
+					const s = Math.max(r[0], winFrom)
+					const e = Math.min(r[1], winTo)
+					if (s <= e) {
+						thoughtRanges.push([s - winFrom, e - winFrom])
+					}
 				}
 			}
 		}
@@ -1444,34 +1544,9 @@
 				}
 			}
 		}
-		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
-		// 锚点不单独成段：App 原生端嵌套 text 的背景按字形自身推进宽收边，单字锚点段落在选区首/末时
-		// 高亮条比字符格短一截（末字为标点时尤其明显，手柄与高亮之间露出缝隙，表现为「柄偏离」）。
-		// 锚点 id 改挂选区首/末的连续选段（App 端锚点矩形不参与定位，仅作测量就绪信号）
-		if (span != null && isSel && (renderCid == span.fromCid || renderCid == span.toCid)) {
-			const fromHere = renderCid == span.fromCid && item.origin == span.fromOrigin
-			const toHere = renderCid == span.toCid && item.origin == span.toOrigin
-			let firstSel = -1
-			let lastSel = -1
-			for (let si2 = 0; si2 < segs.length; si2++) {
-				if (segs[si2].selected) {
-					if (firstSel < 0) {
-						firstSel = si2
-					}
-					lastSel = si2
-				}
-			}
-			if (fromHere && firstSel >= 0) {
-				segs[firstSel].anchor = 1
-			}
-			// 跨段时终点段即使与起点段同为唯一选段也必须挂 anchor=2，否则宿主按缺锚点空等重试
-			if (toHere && lastSel >= 0 && (lastSel != firstSel || !fromHere)) {
-				if (segs[lastSel].anchor == 0) {
-					segs[lastSel].anchor = 2
-				}
-			}
-		}
-		// #endif
+		// App 端在本函数开头已提前返回（不做区间切分，高亮走浮层条带），锚点段只服务小程序/H5：
+		// 起止字符段在切段循环内直接挂 anchor=1/2（#ifndef APP-ANDROID || ... 分支）。
+		// 曾有一段「App 端把锚点挂到首末选段」的 #ifdef APP 分支，因上面的提前 return 永远不可达，已删除。
 		if (item.from == 0 && len > 0) {
 			// 段落首行缩进：渲染流头部插入两个全角空格（宽度=2×字号，全端字符级生效，不依赖 CSS text-indent；
 			// 空格为渲染装饰不入数据，划线/想法坐标与分页容量已按首行少 2 字适配）
@@ -1479,7 +1554,7 @@
 		}
 		return segs
 	}
-	/** ===== 选区上下文（划词气泡功能数据，按当前选区实时计算下行组件） ===== */
+	/** ---- 选区上下文（划词气泡功能数据，按当前选区实时计算下行组件） ---- */
 	/** 选区覆盖段序列（划线按项写入所在章） */
 	const selSegs = computed<SpanSeg[]>(() : SpanSeg[] => {
 		const s = selSpan.value
@@ -1519,9 +1594,12 @@
 			return { origin: s.origin, from: s.from, to: s.to, text: full.substring(s.from, s.to + 1) } as PageItem
 		})
 	}
-	/** ===== 离屏排版实测（分页数据源）：整章段落行数 + 被切断段落的末行字符数。
-	 *  测量全程在屏外进行，且于页面展示前完成（开书在 loading 遮罩内、切章先测后切、相邻章后台预取），阅读翻页无可见重排；
-	 *  实测未就绪时分页回退字数估算（computePageBreaks）。字号/字体变化使实测数据整体失效并自动重测 ===== */
+	/** ==================== §20 离屏排版实测（分页数据源） ==================== */
+	/** 链路：章头探针（measureChapterHeader）→ 整章行数（measureLinesAttempt）→ 被切断段末行（见「末行字符探测」）。 */
+	/** 全程屏外、展示前完成；实测未就绪时 chapterBreaks 回退字数估算；落库经 mapWithEntry 触发分页重算。 */
+	/** 串行链有兜底：单章测量超时（2.5s）/异常只放弃该章（回退估算），不会卡住后续切章与预取。 */
+	/** APP-ANDROID 不走本链路（引擎初排即真源，见 measureChapterAuto）。 */
+
 	const paraLinesCache = ref<Map<number, number[]>>(new Map())
 	/** 指定章实测行数（长度与段落对齐才有效，未测/失效返回 null） */
 	function measuredLinesOf(cid : number) : number[] | null {
@@ -1623,10 +1701,17 @@
 		}
 		return readerRpx(294)
 	}
+	/** ---- 滚动/定位锚点（本节的收尾小件：滚动复位、scrollIntoView 与模式切换遮罩） ---- */
 	/** 滚动模式程序滚动位置（绑 :scroll-top，仅切章复位/置底时更新，避免与原生滚动形成反馈循环） */
 	const scrollModeTop = ref(0)
 	/** 滚动锚点：前插上一章后定位回原首章顶部，视口保持不跳 */
 	const scrollIntoView = ref('')
+	/** 滚动锚点重算防抖计时器（scheduleAnchorCalc：停滚 300ms 后实测视口顶所在章+偏移） */
+	let anchorTimer = -1
+
+	/** 模式切换定位遮罩（翻页 → 滚动：盖住「章首渲染 → 锚点定位」的中间跳变，定位确认或超时后收起） */
+	const switchMask = ref(false)
+
 	/** 翻页 → 滚动的锚定落位：scroll-into-view 需在锚点 DOM 就绪后由空值变更才可靠触发，
 	 *  全程以纯色遮罩盖住「章首渲染 → 锚点跳位」的中间态；轮询锚点矩形确认滚至视口顶（滚动停滞则清空重设触发），
 	 *  超时兜底收遮罩（落章首，退化为原行为不循环遮罩） */
@@ -1642,6 +1727,7 @@
 			settled = true
 			switchMask.value = false
 		}
+		/** 轮询锚点矩形直至滚到视口顶（停滞则清空重设 scrollIntoView，超时兜底收遮罩） */
 		function verify() : void {
 			if (settled) {
 				return
@@ -1690,11 +1776,18 @@
 			verify()
 		}, 300)
 	}
+	/** ==================== §21 阅读位置与章节派生 ==================== */
+	/** bookId/bookHasPreface/chapters=书籍接入；pageIndex/scrollModePos/bookFinished=阅读位置。 */
+	/** scrollChapterGroups=滚动渲染项缓存（依赖 scrollChapters/parasEpoch，页面级 ref 变化不重建）；footer 章数/章序与上一页/下一页章名等展示量。 */
+	/** bookFinished 只影响底栏百分比（触底置真、章跳复位），不代表真实章序。 */
+
 	/** 当前页码（章内 0-based，左右滑动翻页切换） */
 	const pageIndex = ref(0)
 	/** 滚动模式实际阅读位置（@scroll 实时记录，用于进度持久化） */
 	const scrollModePos = ref(0)
-	/** ===== 书籍内容接入点 ===== */
+	/** 全书触底态（末章到底提示弹出后置真，底栏百分比按整本计 100%；经章跳复位回落实时章序） */
+	const bookFinished = ref(false)
+
 	/** 当前书籍（云端 id 用于进度/阅读状态回写与笔记拉取；title 用于顶栏与分享展示） */
 	const bookId = ref(0)
 	/** 根节点触摸：记录操作时间；距上次操作超 10 分钟则上一会话以「最后操作+10min」入账并重新起算 */
@@ -1704,6 +1797,15 @@
 	/** 滚动模式进度锚点（视口顶所在章 id + 距该章顶偏移 px）：滚动停稳后防抖实测，保存进度用 */
 	let anchorCid = 0
 	let anchorOffset = 0
+	/** 序章标志：有序书含序章页（cid=0），底栏章数/章序换算时剔除 */
+	const bookHasPreface = ref(false)
+	/** 段落文本数组 → 段落对象数组（本地 txt 解析结果注入前的统一转换） */
+	function toParagraphs(texts : string[]) : Paragraph[] {
+		return texts.map((t : string) : Paragraph => {
+			return { text: t } as Paragraph
+		})
+	}
+
 	/** 目录章节（默认空；真实书籍数据统一经 loadBookContent 注入，id 即章序号） */
 	const chapters = ref<Chapter[]>([])
 	/** 底栏章数/章序换算：序章不计入总数与章序（有序书总数减一、正文章序=cid-1；序章 cid=0 计 0） */
@@ -1739,6 +1841,7 @@
 	const currentChapterId = ref(0)
 	/** 气泡分享卡片预生成的封面图（引文长图临时文件路径；''=无，转发回落默认封面图）。模板 @share-image 绑定此 handler，vdom 模板绑定不可指向条件编译内函数，提为全端存在 */
 	const cardShareImage = ref('')
+	/** 气泡组件生成引文封面后回传路径（微信转发封面读取，见 shareCoverPath） */
 	function onCardShareImage(path : string) : void {
 		cardShareImage.value = path
 	}
@@ -1800,6 +1903,20 @@
 	const hasPrevPage = computed(() : boolean => pageIndex.value > 0 || currentChapterId.value > 0)
 	/** 滚动模式已加载的章节 id 序列（滚到底自动追加下一章，滚到顶自动前插上一章） */
 	const scrollChapters = ref<number[]>([currentChapterId.value])
+	/** 滚动章节渲染分组（依赖 scrollChapters/parasEpoch 才重建）：把每章 PageItem 数组从模板函数调用移到缓存，
+	 *  菜单/主题/选区等页面级 ref 变化时不再逐章逐段重建对象（滚动模式 5 章可达数千对象/帧） */
+	const scrollChapterGroups = computed<ScrollChapterGroup[]>(() : ScrollChapterGroup[] => {
+		const epoch = parasEpoch.value
+		if (epoch < 0) {
+			return [] as ScrollChapterGroup[]
+		}
+		const cids = scrollChapters.value
+		const out : ScrollChapterGroup[] = []
+		for (let i = 0; i < cids.length; i++) {
+			out.push({ cid: cids[i], items: chapterParagraphItems(cids[i]) } as ScrollChapterGroup)
+		}
+		return out
+	})
 	/** 滚动视口填充进行中标记（防重入：多处滚动序列重置后并发调用） */
 	let fillScrollRunning = false
 	/** 填充看门狗：节点查询回调可能不触发（渲染未就绪），超时解锁以便后续重试（不清会永久卡住填充） */
@@ -1872,6 +1989,16 @@
 			sideLayersHeld.value = false
 		}, 50)
 	}
+	/** ==================== §22 阅读设置镜像与正文行盒 ==================== */
+	/** 字号/字体由 ReaderControl 调节并持久化；页面镜像驱动排版与行盒。 */
+	/** 外层 .novel-text 必须显式 px 字号与行高（App 内层 text 不继承行高）。 */
+
+	const fontKey = ref(loadStoredFontKey())
+	/** 当前生效字体栈（应用至正文；字体真源在 ReaderControl 组件，change 事件同步镜像） */
+	const fontFamily = computed(() : string => {
+		return fontOptionOf(fontKey.value).family
+	})
+
 	/** 阅读设置镜像（真源在 ReaderControl 组件：调节/持久化内聚，change 事件同步镜像驱动排版与主题渲染） */
 	const fontSize = ref(18)
 	fontSize.value = restoredSettings.fontSize
@@ -1883,6 +2010,10 @@
 	const paragraphGapStyle = computed(() : string => {
 		return 'margin-top:' + readerParagraphGapPx(fontSize.value) + 'px'
 	})
+	/** ==================== §23 末行字符探测 ==================== */
+	/** applyProbeResults→probeTailChars→probeTailQuery 互递归，经函数值间接层断环（赋值在定义后）。 */
+	/** 语序后置是因为依赖 fontSize（见「阅读设置镜像与正文行盒」），属依赖驱动而非功能分块。 */
+
 	/** 末行探测轮次重入（环断链）：probeTailChars↔probeTailQuery↔applyProbeResults 互递归经两个函数值间接层，赋值在定义后（UTS 顶层无函数提升，直调后置定义报「找不到名称」） */
 	let probeTailQueryEntry : ((cid : number, probes : LayoutProbe[], lines : number[], search : Map<number, TailSearch>, found : Map<number, number>, epoch : number, round : number, resolve : (v : void) => void, attempt : number) => void) | null = null
 	let probeTailRestart : ((cid : number, epoch : number, search : Map<number, TailSearch>, found : Map<number, number>, round : number, resolve : (v : void) => void) => void) | null = null
@@ -2013,6 +2144,10 @@
 	}
 	probeTailQueryEntry = probeTailQuery
 	probeTailRestart = probeTailChars
+	/** ==================== §24 鸿蒙原生行断点（wz-text-layout） ==================== */
+	/** 系统文本引擎按正文同参排版整章，输出真实行数/行末字符/行右缘，替代 ±1 字估算。 */
+	/** 引擎不可用或口径不符（末行不含段末字符）时逐段弃用，回退估算几何。 */
+
 	// #ifdef APP-HARMONY
 	/** 原生测量结果落库（整章）：逐段拆行 + 末字符自洽校验（引擎口径不符的段落弃用、回退估算）；
 	 *  章行数尚无 DOM 实测结果时用原生行数补上（滚动模式本就不跑分页测量，分页模式离屏节点也可能不就绪） */
@@ -2161,6 +2296,27 @@
 	 *  随后按被切断段落探测末行字符数（末行探测见 probeTailChars） */
 	function measureChapterLines(cid : number, epoch : number) : Promise<void> {
 		return new Promise<void>((resolve : (v : void) => void) => {
+			let settled = false
+			let watchdog = -1
+			// 兜底放行：离屏节点查询回调可能永不触发（设备/引擎异常），2.5s 后结束本次测量：
+			// 该章回退估算分页，串行测量链继续，避免后续切章/预取被永久阻塞
+			const finish = () : void => {
+				if (settled) {
+					return
+				}
+				settled = true
+				if (watchdog >= 0) {
+					clearTimeout(watchdog)
+					watchdog = -1
+				}
+				measureParas.value = [] as number[]
+				measureHeaders.value = [] as number[]
+				layoutProbes.value = [] as LayoutProbe[]
+				resolve()
+			}
+			watchdog = setTimeout(() : void => {
+				finish()
+			}, 2500)
 			if (measuringCids.indexOf(cid) < 0) {
 				measuringCids.push(cid)
 			}
@@ -2179,7 +2335,7 @@
 			}
 			measureLinesAttempt(cid, epoch, 0, (v : void) : void => {
 				headerP.then(() : void => {
-					resolve()
+					finish()
 				})
 			})
 		})
@@ -2217,14 +2373,31 @@
 			for (let i = 0; i < paras.length; i++) {
 				texts.push(paras[i].text)
 			}
-			const layout = buildParaLayout(texts, fontSize.value, fontFamily.value, bodyLetterSpacingPx(), calibWidth.value, initWin.pixelRatio)
-			storeLayout(cid, layout)
+			let layoutOk = true
+			try {
+				const layout = buildParaLayout(texts, fontSize.value, fontFamily.value, bodyLetterSpacingPx(), calibWidth.value, initWin.pixelRatio)
+				storeLayout(cid, layout)
+			} catch (e) {
+				// 引擎初排失败（原生异常/内存不足）：该章回退估算分页，不阻塞测量链
+				console.warn('章节引擎初排失败，回退估算分页', e)
+				layoutOk = false
+			}
+			if (!layoutOk) {
+				resolve()
+				return
+			}
 			// 章头高度只占章首页预算：与排版并行实测，落定后落盘排版缓存（含章头高）并触发分页重算
 			measureChapterHeader(cid, epoch).then(() : void => {
-				const cached = paraLayoutCache.value.get(cid)
-				if (epoch == layoutEpoch && cached != null) {
-					saveLayout(activeBookId, activeBookSize, cid, sig, cached, chapterHeadHCache.value.get(cid) ?? 0)
+				try {
+					const cached = paraLayoutCache.value.get(cid)
+					if (epoch == layoutEpoch && cached != null) {
+						saveLayout(activeBookId, activeBookSize, cid, sig, cached, chapterHeadHCache.value.get(cid) ?? 0)
+					}
+				} catch (e) {
+					console.warn('排版缓存落盘失败（下次重测）', e)
 				}
+				resolve()
+			}, (_e : Error | null) : void => {
 				resolve()
 			})
 		})
@@ -2244,16 +2417,27 @@
 				// #ifdef APP-ANDROID
 				return measureChapterAuto(cid, epoch).then(() : void => {
 					removeMeasuring(cid)
+				}, (_e : Error | null) : void => {
+					console.warn('章节测量失败，保留估算分页', cid, _e)
+					removeMeasuring(cid)
 				})
 				// #endif
 				// #ifndef APP-ANDROID
 				return measureChapterLines(cid, epoch).then(() : void => {
 					removeMeasuring(cid)
+				}, (_e : Error | null) : void => {
+					console.warn('章节测量失败，保留估算分页', cid, _e)
+					removeMeasuring(cid)
 				})
 				// #endif
 			})
 		}
-		return p
+		// 兜底：单章异常不污染整条串行链（否则后续章节永远排队、跳章无响应）
+		return p.then(() : void => {}, (_e : Error | null) : void => {
+			console.warn('章节测量链异常，已跳过本批', _e)
+			// 清理在测标记：异常章节下次 ensure 会重新排队
+			measuringCids = []
+		})
 	}
 	/** 实测排队（同步部分）：收集未测章并入串行测量链 */
 	function measureChaptersQueued(cids : number[]) : Promise<void> {
@@ -2294,6 +2478,13 @@
 			return measureChaptersQueued(cids)
 		})
 	}
+	/** ==================== §25 每行字数标定与排版度量 ==================== */
+	/** perLineExact=屏幕外标定节点实测反推（渲染真值）；perLineEstimate=纯字宽估算（标定前回退）。 */
+	/** layoutMetrics：划词/条带/触点换算的唯一度量口径（charW 含字距，Android 除外）。 */
+
+	/** 每行字数实测值（标定节点反推；0=未标定，回退 perLineEstimate） */
+	const perLineExact = ref(0)
+
 	const perLineEstimate = computed(() : number => {
 		return Math.max(1, Math.floor((bodyW.value - bodySidePaddingPx()) / fontSize.value))
 	})
@@ -2306,7 +2497,7 @@
 		}
 		return s
 	})
-	/** ===== 每行字数标定（fontSize/字体变化后重跑；标定节点渲染完成约需一帧，延时后实测） ===== */
+	/** 每行字数标定：约 20 行文本的实测高 ÷ 行高 反推每行容量（字号/字体变化后重跑） */
 	function calibratePerLine() : void {
 		const epoch = layoutEpoch
 		const fontPx = fontSize.value
@@ -2357,7 +2548,10 @@
 	/** 排版度量（响应式：随字号/屏宽变化，下行气泡组件供划词换算） */
 	const metrics = computed<TextMetrics>(() : TextMetrics => layoutMetrics())
 
-	/** ===== 段落想法/划线的行底线条带（App 端；非 App 端线条由 text-decoration 着色） ===== */
+	/** ==================== §26 划线/想法/选区浮层条带（App 端） ==================== */
+	/** App 端不切分文本、不改文字背景：划线/想法画 1px 行底线，选区画整行高灰条，全由 paraGeomOf 驱动。 */
+	/** 行末 x 必须取 lineRights（charX[行末+1] 是下一行首字 x=0）。 */
+
 	/** 字符所在段落绝对行（真实行断点口径） */
 	function absLineOfChar(charIdx : number, ends : number[]) : number {
 		let line = 0
@@ -2420,14 +2614,26 @@
 		return [] as ParaBand[]
 		// #endif
 		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
-		const m = layoutMetrics()
-		// 该段无任何划线/想法：直接返回（拖动时选区每帧变化会重算本函数，逐段构建几何会拖帧）
+		// 该段无任何装饰：直接返回（拖动时选区每帧变化会重算本函数，逐段构建几何会拖帧）
 		const ranges = rangesAt(cid, item.origin)
-		if (ranges.length == 0 && thoughts.value.length == 0) {
+		// 先按本章想法算本段区间（不依赖几何）：确认本段确有装饰后才做逐字几何——
+		// 否则书里只要有一条想法，所有可见段都会白算一遍几何（滚动模式 5 章时尤其明显）
+		const thoughtRanges : number[][] = []
+		const tlist = thoughtsOfCid(cid)
+		if (tlist != null) {
+			for (const t of tlist) {
+				const r = spanRangeAt(t.fromCid, t.fromOrigin, t.fromStart, t.toCid, t.toOrigin, t.toEnd, cid, item.origin)
+				if (r.length == 2) {
+					thoughtRanges.push(r)
+				}
+			}
+		}
+		if (ranges.length == 0 && thoughtRanges.length == 0) {
 			return [] as ParaBand[]
 		}
 		// 逐字几何唯一取值口：Android 用引擎初排的真实行右缘，鸿蒙/iOS 无引擎初排 → 估算几何
 		// （行断点按真实行数校准）出线条，否则划线/想法在无引擎端完全看不到线条
+		const m = layoutMetrics()
 		const geom = paraGeomOf(cid, item.origin)
 		if (geom == null || geom.lineEnds.length == 0) {
 			return [] as ParaBand[]
@@ -2441,11 +2647,8 @@
 			pushNoteBands(bands, cx, ends, rights, u[0], u[1], item.from, item.to, false, m)
 		}
 		// 想法区间（正蓝；与划线重叠时后渲染覆盖，想法优先，与 segClass 同口径）
-		for (const t of thoughts.value) {
-			const r = spanRangeAt(t.fromCid, t.fromOrigin, t.fromStart, t.toCid, t.toOrigin, t.toEnd, cid, item.origin)
-			if (r.length == 2) {
-				pushNoteBands(bands, cx, ends, rights, r[0], r[1], item.from, item.to, true, m)
-			}
+		for (const r of thoughtRanges) {
+			pushNoteBands(bands, cx, ends, rights, r[0], r[1], item.from, item.to, true, m)
 		}
 		return bands
 		// #endif
@@ -2513,6 +2716,10 @@
 		return bands
 		// #endif
 	}
+	/** ==================== §27 触点→字符与逐字几何 ==================== */
+	/** 几何唯一取值口 paraGeomOf（优先级：引擎初排 → 逐字实测 → 估算）。 */
+	/** 长按起选/手柄拖动/点击判中/条带必须同源，否则同一次交互内位置互相跳。 */
+
 	/** 触点 → 整段字符索引（触点相对本页切片渲染矩形做行列换算，切片内索引加切片偏移对齐整段坐标；
 	 *  与分页排版同源公式：段首切片首行容量 perLine-2（缩进占 2 字），续切片首行即满容量，续行 perLine） */
 	function charIndexOfRect(rect : NodeInfo, clientX : number, clientY : number, from : number, to : number) : number {
@@ -2849,6 +3056,10 @@
 		}
 		return k
 	}
+	/** ==================== §28 分页结果与页渲染项 ==================== */
+	/** chapterBreaks 三路：引擎精确 / 实测行数 / 字数估算；pageBreaks=当前章结果。 */
+	/** 当前/上一页/下一页渲染项与 hasNext/flipHasTarget 等派生量都在本节。 */
+
 	/** 指定章的分页结果（跨章预渲染取相邻章末页/首页用）：APP 端引擎断行即真源（断点恒落在真实行边界），
 	 *  其余实测行数就绪走实测分页（切断段末行未探测时回退段均估算）；均未就绪回退字数估算（perLine 标定口径） */
 	function chapterBreaks(cid : number) : PageSlice[][] {
@@ -2930,6 +3141,10 @@
 		}
 	}
 	clampPageIndex()
+	/** ==================== §29 书籍内容注入与目录构建 ==================== */
+	/** loadBookContent：整文模式（Web/小程序）与分章文件模式（App）的统一注入口，重置段落缓存与阅读位置。 */
+	/** buildChaptersFromCatalog：旧书剔除序章以对齐存量进度；scheduleChapterSplit 后台补拆正文文件。 */
+
 	/** 注入真实书籍数据（章节目录 + 各章正文字符区间 / 分章文件下标 + 全文正文，二者取其一）并重置阅读位置：
 	 *  整文模式（Web/小程序/未拆分书）正文一次读入、按区间同步切片；分章文件模式（APP 端）正文逐章异步补读
 	 *  （见 ensureChapterTexts）。目录、分页、划线/想法/书签渲染全部基于注入后的数据重建 */
@@ -3007,6 +3222,10 @@
 			})
 		}, SPLIT_SCHEDULE_DELAY_MS)
 	}
+	/** ==================== §30 排版失效与页渲染项 ==================== */
+	/** invalidateLayoutMeasure：清全部实测/几何缓存、停用旧 perLine，150ms 后重标定并重测当前章邻域。 */
+	/** pageItemsAt/currentPageItems/prev/nextPageItems：三层页的数据源（侧层错峰见 holdSideLayers）。 */
+
 	/** 排版失效（字号/字体变化）：实测缓存即时清除（分页先按估算渲染），随后重标定并重测当前章邻域、钳制页码 */
 	function invalidateLayoutMeasure() : void {
 
@@ -3109,6 +3328,10 @@
 	 * 与字面量比较一律用 `==`：`===` 对 String 存在引用比较行为（实测），模式从存储/云端偏好恢复时
 	 * 与模板字面量 `===` 恒为假 —— 覆盖遮罩与仿真卷曲整组不渲染（见 utils/readerTypes 的设置真源）
 	 */
+	/** ==================== §31 翻页模式与仿真卷曲预热 ==================== */
+	/** pageTurn 比较一律用 ==（=== 对 String 是引用比较）；scrollMode 是模板分支的布尔别名。 */
+	/** iOS/鸿蒙画布快照随「章/页/字号/模式/底色」作废并 250ms 防抖重预热。 */
+
 	const pageTurn = ref(defaultPageTurn())
 	/** 当前页层样式（几何规则见 utils/flipstyle.uts，随翻页模式/方向/位移变化） */
 	const currentLayerStyle = computed(() : string => flipCurrentLayerStyle(pageTurn.value, flipDir.value, flipOffset.value, flipActive.value, flipSettling.value, curlCanvasOn.value))
@@ -3150,6 +3373,10 @@
 		}
 	}, 600)
 	// #endif
+	/** ==================== §32 滚动锚点、书签旗帜与手势核心 ==================== */
+	/** 进度锚点=视口顶所在章+章内偏移（绝对 scrollTop 在恢复单章渲染时会被 clamp）。 */
+	/** handleGestureMove：翻页跟手（各端引擎分支）与下拉书签二选一；划词激活时两者都不触发。 */
+
 	/**
 	 * 滚动模式锚点实测（停止滚动 300ms 后防抖执行）：滚动位置的绝对 scrollTop 含已拼接前置章的累计高，
 	 * 而恢复时只渲染当前章（单章高度远小于绝对值，scroll-top 会被 clamp 到章尾），直接保存会导致恢复定位错乱；
@@ -3272,12 +3499,23 @@
 			pullState.value = 'none'
 		}
 	}
+	/** 触摸移动 → 统一手势核心（翻页跟手/下拉书签） */
 	function onContentTouchMove(e: UniTouchEvent) : void {
 		if (e.touches.length == 0) {
 			return
 		}
 		handleGestureMove(e.touches[0].clientX, e.touches[0].clientY)
 	}
+	/** ==================== §33 进度持久化与阅读时长 ==================== */
+	/** 进度：saveProgress 防抖 400ms → persistProgressNow（本地即写+云端静默跟随）；退后台/卸载走 flushProgress。 */
+	/** 时长：readingClock 起算/结算（10 分钟无操作截断）；虚拟书（首页诗）跳过。 */
+	/** 滚动↔翻页模式切换的位置映射在 applyScrollToPage/locatePageFromScrollPos。 */
+
+	const readingClock = createReadingClock('txt')
+	onShow(() => {
+		readingClock.onShown()
+	})
+
 	/** 结算本次阅读：累计今日分钟数 + 回写书架最近阅读状态（onHide 先于 onUnload 触发，时钟结算防双计） */
 	function recordReadingSession() : void {
 		if (bookId.value == VIRTUAL_BOOK_ID) {
@@ -3410,6 +3648,11 @@
 			applyScrollToPage(cid, origin, offsetRows * perLineEffective.value)
 		}).exec()
 	}
+	/** ==================== §34 滚动视口填充与窗口收缩 ==================== */
+	/** 填充：内容不足一屏时预拼接下一章（否则 scrolltolower 永不触发）。 */
+	/** 收缩：保留以当前（到达）章为中心、总量 SCROLL_WINDOW_MAX 章的窗口——下翻裁头、上翻裁尾；
+	 *  裁头按实测高回拨 scrollTop，被裁章逐字几何同步释放（releaseGeomOfChapter）。 */
+
 	/**
 	 * 滚动模式视口填充：已加载内容不足一屏时 scroll-view 无法滚动，scrolltolower 永不触发
 	 * （首章/短章进入场景，如仅一行的序），静默预拼接下一章直至撑满视口或全书到底。
@@ -3431,10 +3674,10 @@
 	/** 收缩进行中标记（矩形测量到列表改写之间防重入） */
 	let trimRunning = false
 	/**
-	 * 滚动窗口收缩：以「到达章」（触底推进的 currentChapterId）为准，只裁头部——保留到达章前 1 章到末尾，
-	 * 总量不超过 SCROLL_WINDOW_MAX 章；裁剪按被裁章实测总高回拨 scroll-top，视口内容保持不动。
-	 * 不裁尾部：尾部是即将阅读的章，裁掉会在继续下滚时反复重读（回滚场景列表可暂时超过上限，触顶后自然收敛）。
-	 * 段落/排版缓存不随收缩清除：划线/想法卡片的引用文本取自对应章段落，清掉会让抽屉里的笔记卡片消失。
+	 * 滚动窗口收缩：保留以「到达章」（触底推进的 currentChapterId）为中心的 SCROLL_WINDOW_MAX 章窗口
+	 * （窗口内尽量保留当前章前 1 章，靠边时自然收缩）。下翻时裁头部，按被裁章实测总高回拨 scroll-top、
+	 * 视口内容保持不动；上翻时当前章位于头部，改为裁尾部，避免向上连续阅读时 DOM/内存线性增长。
+	 * 段落/排版缓存不随收缩清除（笔记卡片引用文本取自对应章段落），仅释放被裁章的逐字几何（按需重建）。
 	 */
 	function trimScrollChapters() : void {
 		if (trimRunning) {
@@ -3448,19 +3691,29 @@
 		if (centerIdx < 0) {
 			return
 		}
-		// 头部裁剪量取「到达章前 1 章」与「总量上限」的较小值（保证总量不超限），绝不裁到达章
-		const keepFrom = Math.max(0, Math.min(centerIdx - 1, cids.length - SCROLL_WINDOW_MAX))
-		if (keepFrom == 0) {
+		// 保留窗口以「当前（到达）章」为中心：前 1 章起、共 SCROLL_WINDOW_MAX 章。
+		// 下翻时自然只裁头部；上翻（前插上一章）时当前章位于头部，改为裁尾部——否则向上连续阅读会无限增长
+		let keepFrom = Math.max(0, centerIdx - 1)
+		let keepTo = Math.min(cids.length - 1, keepFrom + SCROLL_WINDOW_MAX - 1)
+		keepFrom = Math.max(0, keepTo - SCROLL_WINDOW_MAX + 1)
+		if (keepFrom == 0 && keepTo == cids.length - 1) {
 			return
 		}
-		const keepTo = cids.length - 1
-		const dropped : number[] = []
+		const droppedHead : number[] = []
 		for (let i = 0; i < keepFrom; i++) {
-			dropped.push(cids[i])
+			droppedHead.push(cids[i])
 		}
 		const next : number[] = []
 		for (let i = keepFrom; i <= keepTo; i++) {
 			next.push(cids[i])
+		}
+		// 尾部被裁章在视口下方，不影响滚动位置：释放几何后直接替换列表
+		for (let i = keepTo + 1; i < cids.length; i++) {
+			releaseGeomOfChapter(cids[i])
+		}
+		if (droppedHead.length == 0) {
+			scrollChapters.value = next
+			return
 		}
 		trimRunning = true
 		// 追加后立即查询会拿到上一轮渲染的节点数：等本轮渲染落地再测量；看门狗防查询回调不触发时永久锁死
@@ -3478,8 +3731,12 @@
 				if (rects == null || rects.length != total || scrollChapters.value.length != total || scrollChapters.value[0] != headCid) {
 					return
 				}
+				// 被裁章彻底移出列表：释放其逐字几何（段落文本缓存保留，笔记卡片仍需引用文本）
+				for (let i = 0; i < droppedHead.length; i++) {
+					releaseGeomOfChapter(droppedHead[i])
+				}
 				let droppedH = 0
-				for (let i = 0; i < dropped.length; i++) {
+				for (let i = 0; i < droppedHead.length; i++) {
 					droppedH += rects[i].height ?? 0
 				}
 				const target = Math.max(0, Math.round(scrollModePos.value - droppedH))
@@ -3498,6 +3755,10 @@
 			}).exec()
 		}, 150)
 	}
+	/** ==================== §35 页面退出与浮层互斥 ==================== */
+	/** 返回：浮层展开时先收浮层；Web 端绕开 navigateBack 的事件/历史差异。 */
+	/** 抽屉与设置面板互斥；目录点击的收起时机对齐切章完成（drawerClosePending）。 */
+
 	const drawerOpen = ref(false)
 	/** 异常退出阅读页：有上一页则返回，无页面栈（分享落地/朋友圈分享/浏览器直达）则回首页——不停在空白阅读页 */
 	function backOrHome() : void {
@@ -3528,6 +3789,7 @@
 		return false
 		// #endif
 	})
+	/** 控制栏返回：Web 端绕开 navigateBack，其余端复用 backOrHome */
 	function onBackTap() : void {
 		// #ifdef WEB
 		// Web 端绕过 uni.navigateBack（其触发的 onBackPress from 值与原生不同，会被浮层展开态拦截吞掉，
@@ -3553,6 +3815,7 @@
 			menuVisible.value = true
 		}
 	}
+	/** 收起目录抽屉（正文点击/返回键路径复用） */
 	function closeDrawer() : void {
 		drawerOpen.value = false
 	}
@@ -3573,6 +3836,14 @@
 	 *  目标章匹配防止连点场景下前一章切换提前收起抽屉） */
 	let drawerClosePending = false
 	let drawerCloseTarget = -1
+	/** 抽屉延迟收起兜底计时器（切章卡住/数据异常时复位 pending） */
+	let drawerCloseTimer = -1
+	/** ==================== §36 锚点测量与拖动矩形 ==================== */
+	/** measureAnchorsAttempt：选区锚点/两端段落同批查询，锚点代次防读旧位置，页层动画期间矩形不作数。
+	 *  App 端不渲染锚点段（见 paragraphSegments 的 #ifdef APP 提前返回），只查段落矩形、不按锚点缺失重试。 */
+	/** cacheParaRects：正文段落视口矩形回传气泡组件（跨组件查询不可行，必须宿主查）；两种模式共用 appendParaRect 组装，
+	 *  鸿蒙另走 harmonyRowMismatch 做行数自校正。 */
+
 	/** 单项矩形查询：在 exec 回调中解析结果，Android 对缺失节点的 boundingRect 回调可能不触发，exec 回调恒可达 */
 	function queryNodeInfo(selector : string, callback : (rect : NodeInfo | null) => void) : void {
 		uni.createSelectorQuery().select(selector).boundingClientRect().exec((res : any) : void => {
@@ -3590,8 +3861,8 @@
 		const b = r.bottom ?? 0
 		return b >= 0 && t <= pageHeight
 	}
-	/** 锚点测量尝试：选区起止字符分段随选区状态变更渲染，查询与渲染存在竞态——
-	 *  任一锚点缺失均延迟重试（至多 3 次）；Android 锚点矩形不可用时按两端各自的真实行边界换算 */
+	/** 锚点测量尝试：选区起止字符分段随选区状态变更渲染，查询与渲染存在竞态——非 App 端任一锚点缺失延迟重试（至多 3 次）。
+	 *  App 端 paragraphSegments 不产出锚点段（高亮走浮层条带、手柄用段落矩形+真实行边界），锚点为 null 属预期，不查锚点、不据此空等重试 */
 	function measureAnchorsAttempt(attempt : number) : void {
 		const s = selSpan.value
 		if (s == null) {
@@ -3625,8 +3896,11 @@
 			if (epochAtQuery != selEpoch.value) {
 				return
 			}
+			// 锚点选择器只在小程序/H5 使用（App 端不渲染锚点段）
+			// #ifndef APP
 			const startSelNow = '#' + anchorStartId.value
 			const endSelNow = '#' + anchorEndId.value
+			// #endif
 			// 段落节点选择器：滚动模式段落 id 带章前缀（#ppara-* 仅分页模式存在），跨章时终点段按终点章取
 			const fromParaSel = scrollMode.value ? '#scroll-para-' + s.fromCid + '-' + s.fromOrigin : '#ppara-' + s.fromOrigin
 			const toParaSel = scrollMode.value ? '#scroll-para-' + s.toCid + '-' + s.toOrigin : '#ppara-' + s.toOrigin
@@ -3651,8 +3925,16 @@
 				}
 				// 段落矩形随页层动画带位移时不采用（整页偏移会让手柄错位整屏），并入同一重试链
 				const rectBad = !rectOnScreen(fromPara, pageH.value) || !rectOnScreen(toPara, pageH.value)
-				// 锚点竞态重试：新代次锚点随选区状态异步渲染，查询早于渲染时读到 null（Android 同样存在）
-				if ((anchorStart == null || anchorEnd == null || rectBad) && attempt < 3) {
+				// 锚点缺失重试只对真正渲染锚点段的端（小程序/H5）有意义：App 端锚点恒为 null 属预期
+				let anchorsMissing = false
+				// #ifndef APP
+				anchorsMissing = anchorStart == null || anchorEnd == null
+				// #endif
+				// #ifdef APP
+				anchorsMissing = false
+				// #endif
+				// 锚点竞态重试：新代次锚点随选区状态异步渲染，查询早于渲染时读到 null
+				if ((anchorsMissing || rectBad) && attempt < 3) {
 					setTimeout(() : void => {
 						measureAnchorsAttempt(attempt + 1)
 					}, 80)
@@ -3686,28 +3968,27 @@
 				const toCharX : number[] | null = toGeom != null ? toGeom.charX : null
 				popoverRef.value?.$callMethod('setAnchors', s, anchorStart, anchorEnd, fromPara, toPara, fromSlice, toSlice, fromEnds, toEnds, toRights, fromCharX, toCharX)
 			}
-			// Android 起止字符锚点现在为真实字符分段，可尝试实测；矩形不可用时由真实行边界兜底。
-			// 段落节点与锚点同批查询
+			// App 端不渲染锚点段（paragraphSegments 提前返回），只查两端段落矩形；
+			// 手柄定位由段落矩形 + 真实行边界（from/toGeom）换算，不依赖锚点矩形
 			// #ifdef APP-ANDROID
-			remaining = 4
 			uni.createSelectorQuery()
-				.select(startSelNow).boundingClientRect()
-				.select(endSelNow).boundingClientRect()
 				.select(fromParaSel).boundingClientRect()
 				.select(toParaSel).boundingClientRect()
 				.exec((res : any) : void => {
 					const arr = res as Array<NodeInfo | null>
-					anchorStart = arr != null && arr.length > 0 ? arr[0] : null
-					anchorEnd = arr != null && arr.length > 1 ? arr[1] : null
-					fromPara = arr != null && arr.length > 2 ? arr[2] : null
-					toPara = arr != null && arr.length > 3 ? arr[3] : null
-					// 批量查询一次回传四项：remaining 是逐项查询口径，此处直接归零进入结算
-					// （此前漏了这一行，App 端锚点测量永远不结算，手柄停留在拖动估算位置）
+					fromPara = arr != null && arr.length > 0 ? arr[0] : null
+					toPara = arr != null && arr.length > 1 ? arr[1] : null
+					// 批量查询一次回传两项：remaining 是逐项查询口径，此处直接归零进入结算
 					remaining = 1
 					finish()
 				})
 			// #endif
 			// #ifndef APP-ANDROID
+			// #ifdef APP
+			// iOS/鸿蒙同样不渲染锚点段：只等两个段落查询回调
+			remaining = 2
+			// #endif
+			// #ifndef APP
 			queryNodeInfo(startSelNow, (rect : NodeInfo | null) : void => {
 				anchorStart = rect
 				finish()
@@ -3716,6 +3997,7 @@
 				anchorEnd = rect
 				finish()
 			})
+			// #endif
 			queryNodeInfo(fromParaSel, (rect : NodeInfo | null) : void => {
 				fromPara = rect
 				finish()
@@ -3748,6 +4030,45 @@
 	function measureAnchors() : void {
 		measureAnchorsAttempt(0)
 	}
+	/** 追加一条段落矩形（两种模式共用）：几何走 paraGeomOf 唯一取值口，from/len 取本模式切片口径 */
+	function appendParaRect(cid : number, origin : number, rect : NodeInfo, len : number, from : number) : void {
+		const geom = paraGeomOf(cid, origin)
+		const cx : number[] | null = geom != null ? geom.charX : null
+		const pends : number[] | null = geom != null ? geom.lineEnds : null
+		const prights : number[] | null = geom != null ? geom.lineRights : null
+		dragParaRects.push({
+			cid: cid,
+			origin: origin,
+			left: rect.left ?? 0,
+			top: rect.top ?? 0,
+			bottom: rect.bottom ?? 0,
+			right: rect.right ?? 0,
+			len: len,
+			from: from,
+			firstLen: -1,
+			secondOrigin: -1,
+			charX: cx,
+			lineEnds: pends,
+			lineRights: prights
+		} as ParaRect)
+	}
+	// #ifdef APP-HARMONY
+	/** 鸿蒙行数核对：rect 高折算行数与原生断点行数不符时，按该段修正排版宽整章重排。
+	 *  返回 true=已触发重排（调用方结束本次并重建一次矩形），false=数据一致。
+	 *  没有它，行数少算的段落选区够不到末行（终点手柄悬在下一行文字里） */
+	function harmonyRowMismatch(cid : number, origin : number, rect : NodeInfo) : boolean {
+		const rows = Math.max(1, Math.round((rect.height ?? 0) / layoutMetrics().lineH))
+		const ne = paraNativeEnds.get(cid)
+		const cur = ne != null && origin < ne.length ? ne[origin].length : -1
+		const fixKey = cid + '-' + origin + '-' + rows
+		if (cur > 0 && cur != rows && lastNativeFixKey != fixKey) {
+			lastNativeFixKey = fixKey
+			remeasureNativeRows(cid, origin, rows)
+			return true
+		}
+		return false
+	}
+	// #endif
 	/** 缓存正文段落视口矩形（滚动模式含已加载各章，分页模式仅当前页段落；rect 顺序与段序一致），完成后回传气泡组件 */
 	function cacheParaRects() : void {
 		dragParaRects = []
@@ -3764,44 +4085,17 @@
 					const cid = scrollChapters.value[ci]
 					const paras = paragraphsOf(cid)
 					for (let o = 0; o < paras.length && idx < rects.length; o++) {
-						// 逐字几何唯一取值口（引擎初排 → 逐字实测 → 估算）：长按时已预热，拖动即时可用
-						const geom = paraGeomOf(cid, o)
-						const cx : number[] | null = geom != null ? geom.charX : null
-						const pends : number[] | null = geom != null ? geom.lineEnds : null
-						const prights : number[] | null = geom != null ? geom.lineRights : null
-						dragParaRects.push({
-							cid: cid,
-							origin: o,
-							left: rects[idx].left ?? 0,
-							top: rects[idx].top ?? 0,
-							bottom: rects[idx].bottom ?? 0,
-							right: rects[idx].right ?? 0,
-							len: paras[o].text.length,
-							from: 0,
-							firstLen: -1,
-							secondOrigin: -1,
-							charX: cx,
-							lineEnds: pends,
-							lineRights: prights
-						} as ParaRect)
+						appendParaRect(cid, o, rects[idx], paras[o].text.length, 0)
 						rectOwners.push([cid, o])
 						idx++
 					}
 				}
 				// #ifdef APP-HARMONY
 				// 行数核对（全部已渲染段落）：rect 高 ÷ 行高 = 真实行数，与原生断点行数不符的段落
-				// 说明引擎排版宽与渲染有差异——按首个不符段修正排版宽整章重排，并重建拖动矩形。
-				// 没有它，行数少算的段落选区够不到末行（终点手柄悬在下一行文字里）
-				const mtrC = layoutMetrics()
+				// 说明引擎排版宽与渲染有差异——按首个不符段修正排版宽整章重排，并重建拖动矩形
 				for (let i = 0; i < rects.length && i < rectOwners.length; i++) {
 					const own = rectOwners[i]
-					const rows = Math.max(1, Math.round((rects[i].height ?? 0) / mtrC.lineH))
-					const ne = paraNativeEnds.get(own[0])
-					const cur = ne != null && own[1] < ne.length ? ne[own[1]].length : -1
-					const fixKey = own[0] + '-' + own[1] + '-' + rows
-					if (cur > 0 && cur != rows && lastNativeFixKey != fixKey) {
-						lastNativeFixKey = fixKey
-						remeasureNativeRows(own[0], own[1], rows)
+					if (harmonyRowMismatch(own[0], own[1], rects[i])) {
 						cacheParaRects()
 						return
 					}
@@ -3820,39 +4114,13 @@
 				const items = currentPageItems.value
 				for (let i = 0; i < rects.length && i < items.length; i++) {
 					const it = items[i]
-					// 逐字几何唯一取值口（引擎初排 → 逐字实测 → 估算）：长按时已预热，拖动即时可用
-					const geom = paraGeomOf(currentChapterId.value, it.origin)
-					const cx : number[] | null = geom != null ? geom.charX : null
-					const pends : number[] | null = geom != null ? geom.lineEnds : null
-					const prights : number[] | null = geom != null ? geom.lineRights : null
-					dragParaRects.push({
-						cid: currentChapterId.value,
-						origin: it.origin,
-						left: rects[i].left ?? 0,
-						top: rects[i].top ?? 0,
-						bottom: rects[i].bottom ?? 0,
-						right: rects[i].right ?? 0,
-						len: it.to - it.from + 1,
-						from: it.from,
-						firstLen: -1,
-						secondOrigin: -1,
-						charX: cx,
-						lineEnds: pends,
-						lineRights: prights
-					} as ParaRect)
+					appendParaRect(currentChapterId.value, it.origin, rects[i], it.to - it.from + 1, it.from)
 				}
 				// #ifdef APP-HARMONY
 				// 行数核对（分页模式当前页段落，与滚动模式同口径）
-				const mtrP = layoutMetrics()
 				for (let i = 0; i < rects.length && i < items.length; i++) {
 					const it = items[i]
-					const rows = Math.max(1, Math.round((rects[i].height ?? 0) / mtrP.lineH))
-					const ne = paraNativeEnds.get(currentChapterId.value)
-					const cur = ne != null && it.origin < ne.length ? ne[it.origin].length : -1
-					const fixKey = currentChapterId.value + '-' + it.origin + '-' + rows
-					if (cur > 0 && cur != rows && lastNativeFixKey != fixKey) {
-						lastNativeFixKey = fixKey
-						remeasureNativeRows(currentChapterId.value, it.origin, rows)
+					if (harmonyRowMismatch(currentChapterId.value, it.origin, rects[i])) {
 						cacheParaRects()
 						return
 					}
@@ -3866,6 +4134,11 @@
 	function onDragStarted() : void {
 		cacheParaRects()
 	}
+	/** ==================== §37 正文交互：长按选词、点击、滚动与尺寸变化 ==================== */
+	/** onLongPressAt：触点→字符（几何优先）；命中想法/划线则恢复完整选区，否则单字起选。 */
+	/** onContentTap/onParaTap：菜单显隐、清选区、划线/想法命中判定的先后关系（想法命中不依赖划线，见函数内注释）。 */
+	/** onScrollModeScroll：滚动即清选区 + 停稳后重算进度锚点；onResize：尺寸变化复用排版失效链（防抖 300ms）。 */
+
 	/** 长按核心（触摸与 Web 鼠标桥接共用；pressX/Y 为按点视口坐标） */
 	function onLongPressAt(pi : number, cid : number, pressX : number, pressY : number, from : number, to : number) : void {
 		menuVisible.value = false
@@ -4079,14 +4352,17 @@
 			settingsOpen.value = false
 		}
 	}
-	/** 点击正文段落（100% 可靠的 view 载体）：段落含划线/想法时吞掉父级点击，异步按点击坐标精判——命中想法弹查看面板，命中纯划线无展示，未命中划线自动补执行父级点击行为；
+	/** 点击正文段落（100% 可靠的 view 载体）：段落含划线/想法时吞掉父级点击，异步按点击坐标精判——命中想法弹查看面板，命中纯划线无展示，未命中自动补执行父级点击行为；
+	 *  想法命中不要求该字符落在划线内（撤销划线后想法仍存在并继续渲染），否则这类想法会「看得见、点不开」；
 	 *  from/to 为本页渲染的整段字符切片区间（流式分页段落可跨页），切片内行列换算后加 from 偏移对齐划线/想法的整段坐标 */
 	// 模板 @click 的 $event 为 Any（vdom 事件绑定无静态类型），内部收窄 UniPointerEvent
 	function onParaTap(e : any, origin : number, cid : number, from : number, to : number) : void {
 		const pe = e as UniPointerEvent
 		const renderCid = cid >= 0 ? cid : currentChapterId.value
 		const ranges = rangesAt(renderCid, origin)
-		if (ranges.length == 0) {
+		const tlist = thoughtsOfCid(renderCid)
+		// 本段既无划线也无想法：保持原快速路径，不发起节点查询，交回父级点击
+		if (ranges.length == 0 && (tlist == null || tlist.length == 0)) {
 			return
 		}
 		paragraphTapHandled = true
@@ -4108,19 +4384,28 @@
 					break
 				}
 			}
-			if (!inUl) {
-				// 点击段落内未划线区域：补执行父级点击行为（菜单/清选区等）
-				paragraphTapHandled = false
-				onContentTap()
+			// 想法命中独立于划线：撤销划线后想法记录仍在，按本书想法列表（已按章索引）判定
+			let hit : Thought | null = null
+			if (tlist != null) {
+				hit = thoughtAt(tlist, renderCid, origin, charIdx)
+			}
+			if (hit != null) {
+				// 命中想法：弹查看卡片（气泡组件内聚，锚定段落下方，空间不足转上方）
+				popoverRef.value?.$callMethod('showThoughtView', hit.quote, hit.content, rect.bottom ?? 0, rect.top ?? 0)
 				return
 			}
-			// 命中划线区间：有想法则弹查看卡片（气泡组件内聚，锚定划线下方，空间不足转上方），纯划线无展示
-			const hit = thoughtAt(thoughts.value, renderCid, origin, charIdx)
-			if (hit != null) {
-				popoverRef.value?.$callMethod('showThoughtView', hit.quote, hit.content, rect.bottom ?? 0, rect.top ?? 0)
+			if (!inUl) {
+				// 点击段落内既非划线也非想法：补执行父级点击行为（菜单/清选区等）
+				paragraphTapHandled = false
+				onContentTap()
 			}
-			}).exec()
-			}
+		}).exec()
+	}
+	/** ==================== §38 设置应用与章节跳转 ==================== */
+	/** onControlChange：字号/字体→排版失效；翻页模式切换→位置映射；主题→整组换色。 */
+	/** applyChapterSwitch/goToChapter/goToBookmark/goToUnderline：翻页模式先实测再切（切章无可见重排）；
+	 *  切章后仅保留当前邻域（分页 ±1 章 / 滚动已加载章）的逐字几何，连续跳章不再累积。 */
+
 	/** 控制框设置变更应用（设置真源在组件：调节/持久化/提示内聚；页面同步镜像并应用渲染） */
 	function onControlChange(s : ReaderSettings) : void {
 		const fontChanged = s.fontSize != fontSize.value
@@ -4183,6 +4468,12 @@
 		scrollModeTop.value = atLastPage ? 999999 : 0
 		scrollModePos.value = scrollModeTop.value
 		scrollIntoView.value = ''
+		// 几何缓存只保留当前邻域：连续跳章不再无限累积（滚动模式随后由 fill/trim 按加载章维护）
+		if (scrollMode.value) {
+			releaseGeomOutsideCids(scrollChapters.value)
+		} else {
+			releaseGeomOutsideCids([id - 1, id, id + 1])
+		}
 		// 进度锚点内存同步（末页跳转用超大偏移，恢复时 clamp 到章尾）
 		anchorCid = id
 		anchorOffset = scrollModeTop.value
@@ -4193,6 +4484,10 @@
 		holdSideLayers()
 		if (drawerClosePending && id == drawerCloseTarget) {
 			drawerClosePending = false
+			if (drawerCloseTimer >= 0) {
+				clearTimeout(drawerCloseTimer)
+				drawerCloseTimer = -1
+			}
 			// 等首帧渲染落地后收起抽屉：抽屉与 0.32s 收起动画掩盖测量等待后的切换与渲染过程
 			setTimeout(() : void => {
 				drawerOpen.value = false
@@ -4326,11 +4621,21 @@
 			return
 		}
 		// 先置位再切章：滚动模式 applyChapterSwitch 同步执行，后置位会错过消费（抽屉与控制面板不收）
+		if (drawerCloseTimer >= 0) {
+			clearTimeout(drawerCloseTimer)
+		}
 		drawerClosePending = true
 		drawerCloseTarget = id
+		// 兜底：目标章切不过去（数据异常/测量链未归）时复位，避免残留标志在以后切到该章时误收抽屉
+		drawerCloseTimer = setTimeout(() : void => {
+			drawerCloseTimer = -1
+			drawerClosePending = false
+		}, 3000)
 		goToChapter(id, false)
 	}
 
+	/** ==================== §39 提示与滚动加载 ==================== */
+	/** showToast 收口 ReaderToast；滚动到底/到顶追加或前插章节并维护进度。 */
 
 	const toastRef = ref<ComponentPublicInstance | null>(null)
 	/** 全局提示（ReaderToast 组件化：文案/显隐/自动消失计时内聚） */
@@ -4379,11 +4684,17 @@
 			scrollChapters.value.unshift(prev)
 			currentChapterId.value = prev
 			saveProgress()
+			// 上翻同样维持窗口上限：当前章在头部时裁尾部（下沉窗口保留当前章后 4 章）
+			trimScrollChapters()
 			setTimeout(() => {
 				scrollIntoView.value = 'scroll-ch-' + first
 			}, 50)
 		})
 	}
+	/** ==================== §40 开书管线 ==================== */
+	/** openLocalBook：本地缓存先出内容（云端笔记并行同步，落缓存后刷新镜像）→ 目录/分章缓存 → 注入 → 恢复进度 → 首屏实测（限时）→ 撤销 loading。 */
+	/** 所有 await 都必须有限时兜底：任一环节不落定会让「正在打开」永久滞留。 */
+
 	/** 读取本地书籍文件并解析注入（云端笔记先行落缓存）；失败（书被删/文件被清理/他人分享的本机无此书）提示后离开 */
 	async function openLocalBook(bid : number) : Promise<void> {
 		const book : LocalBook | null = findBook(bid)
@@ -4405,20 +4716,17 @@
 		bookHasPreface.value = book.hasPreface
 		uni.showLoading({ title: t('reader.opening'), mask: true })
 		try {
-			// 锁定当前书籍后拉取云端笔记（划线/想法/书签云端为准），落缓存后刷新镜像；
-			// bookId 赋值置于落缓存之后：书签面板 watch 该 prop 重载，避免先重载读到旧缓存。
-			// 云端同步限时 6s：无网/后端不可达/401 刷新链叠加时请求可能长时间不归，开书不能被笔记同步卡死
+			// 笔记同步与正文加载并行：先按本地缓存出内容（loading 不再等待云端，弱网不卡「正在打开」），
+			// 云端落缓存后经 then 刷新镜像。bookId 在本地镜像刷新后赋值：书签面板 watch 该 prop 时至少读到本地缓存
 			setActiveBookId(book.id)
-			await Promise.race([
-				syncNotesFromCloud(book.id),
-				new Promise<void>((resolve) => {
-					setTimeout(() : void => {
-						resolve()
-					}, 6000)
-				})
-			])
 			reloadNotesMirror()
 			bookId.value = book.id
+			const noteSync = syncNotesFromCloud(book.id)
+			noteSync.then(() : void => {
+				reloadNotesMirror()
+			}, (_e : Error | null) : void => {
+				// 云端笔记拉取失败：本地缓存已展示，无需打断开书
+			})
 			// 先让 loading 完成渲染，再进入同步的文件读取与章节解析（大文件解析耗时，主线程会短暂阻塞）
 			await new Promise<void>((resolve) => {
 				setTimeout(() : void => {
@@ -4493,7 +4801,6 @@
 			uni.hideLoading()
 		}
 	}
-	/** ===== 打开本地书籍（书架点击传入 bookId） ===== */
 	onLoad((options : OnLoadOptions) : void => {
 		const bid = options['bookId']
 		const bidNum = bid != null ? parseInt(bid) : 0
@@ -4505,6 +4812,9 @@
 		}
 		openLocalBook(bidNum)
 	})
+	/** ==================== §41 翻页手势收尾 ==================== */
+	/** handleGestureEnd：跟手落定（各端引擎）→ 章界提示 → 下拉书签落定，三组分支互斥。 */
+
 	/** 翻页（左滑下一页、右滑上一页；章首/章尾越界时切换上一章末页/下一章首页，Stitch 边界 toast 提示） */
 	function flipPage(delta: number) : void {
 		const next = pageIndex.value + delta
@@ -4681,6 +4991,7 @@
 			settlePull()
 		}
 	}
+	/** 触摸释放 → 手势收尾（滚动模式由原生处理，直接返回） */
 	function onContentTouchEnd(e: UniTouchEvent) : void {
 		if (scrollMode.value) {
 			return
@@ -4688,6 +4999,10 @@
 		handleGestureEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY)
 	}
 	// #ifdef WEB
+	/** ==================== §42 Web 鼠标桥接与卸载 ==================== */
+	/** Web 端把鼠标事件桥接到统一手势核心，并额外接 visibilitychange/pagehide 结算时长。 */
+	/** onUnload：解绑 Web 监听、释放原生翻页/画布引擎、立即落盘进度与时长。 */
+
 	/** PC 宽屏：触摸事件对鼠标不响应，桥接鼠标事件到统一手势核心，
 	 * 使覆盖/平移翻页与下拉书签手势在桌面浏览器与触屏同行为（滚轮/滚动模式不受影响） */
 	let webDragging = false
@@ -4721,6 +5036,7 @@
 			onLongPressAt(pi, -1, x, y, item.from, item.to)
 		}
 	}
+	/** 鼠标按下：记录起点并按在段落上时启动 350ms 长按计时（对齐 touch 长按） */
 	function onWebMouseDown(e : MouseEvent) : void {
 		if (e.button != 0) {
 			return
@@ -4744,6 +5060,7 @@
 			}, 350)
 		}
 	}
+	/** 鼠标移动：作为阅读活性信号 + 拖拽时驱动统一手势核心 */
 	function onWebMouseMove(e : MouseEvent) : void {
 		// 桌面端无 touch 事件：鼠标移动/滚轮作为阅读活性信号驱动时长跟踪（含 10 分钟无操作截断与会话滚动）
 		onPageTouchStart()
@@ -4756,6 +5073,7 @@
 		}
 		handleGestureMove(e.clientX, e.clientY)
 	}
+	/** 鼠标释放：结束拖拽/长按并抑制随后合成的 click（防误触菜单） */
 	function onWebMouseUp(e : MouseEvent) : void {
 		clearWebPressTimer()
 		if (!webDragging) {
@@ -4780,7 +5098,8 @@
 	/** 直接关闭标签页/刷新（未经 visibilitychange hidden）：安静结算，仅写本地镜像与离线流水队列，
 	 *  时长经下次进入书架补传聚合；进度本地落库，云端回写由下次结算/书架刷新覆盖 */
 	function onWebPageHide() : void {
-		saveProgress()
+		// 关标签/刷新时直接写盘：saveProgress 是 400ms 防抖，页面随即销毁时定时器可能不执行
+		flushProgress()
 		if (bookId.value == VIRTUAL_BOOK_ID) {
 			return
 		}
@@ -4803,7 +5122,33 @@
 	})
 	// #endif
 	onUnload(() => {
+		// 页面级定时器统一作废：卸载后回调仍可能触发（如卷曲预热会在 canvas dispose 后重建上下文、重排会再测量）
+		if (relayoutTimer >= 0) {
+			clearTimeout(relayoutTimer)
+			relayoutTimer = -1
+		}
+		if (anchorTimer >= 0) {
+			clearTimeout(anchorTimer)
+			anchorTimer = -1
+		}
+		if (fillWatchdog >= 0) {
+			clearTimeout(fillWatchdog)
+			fillWatchdog = -1
+		}
+		if (sideLayersTimer >= 0) {
+			clearTimeout(sideLayersTimer)
+			sideLayersTimer = -1
+		}
+		if (resizeDebounceTimer >= 0) {
+			clearTimeout(resizeDebounceTimer)
+			resizeDebounceTimer = -1
+		}
+		if (drawerCloseTimer >= 0) {
+			clearTimeout(drawerCloseTimer)
+			drawerCloseTimer = -1
+		}
 		// #ifdef WEB
+		clearWebPressTimer()
 		window.removeEventListener('mousemove', onWebMouseMove)
 		window.removeEventListener('mouseup', onWebMouseUp)
 		window.removeEventListener('wheel', onPageTouchStart)
@@ -4815,6 +5160,11 @@
 		flipNativeDispose()
 		// #endif
 		// #ifdef APP-IOS || APP-HARMONY
+		// 卷曲预热防抖在 dispose 之前作废，避免卸载后重建画布上下文
+		if (curlPrewarmTimer != -1) {
+			clearTimeout(curlPrewarmTimer)
+			curlPrewarmTimer = -1
+		}
 		// 画布卷曲释放（作废补间、清画布、释放位图引用）
 		flipCanvasDispose()
 		// #endif
@@ -4867,7 +5217,6 @@
 		box-sizing: border-box;
 		flex-direction: column;
 	}
-
 
 	.page-layer {
 		position: absolute;
