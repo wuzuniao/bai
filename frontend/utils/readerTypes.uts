@@ -29,22 +29,32 @@ export function spacedChapterTitle(title : string) : string {
  * 字体选项表（默认思源黑体，未安装时经回退链落到系统黑体）
  * App 原生端差异（官方 font-family 文档）：只接受「系统中已存在的单个字体名」，
  * 不支持 Web 的逗号回退栈——整串无法解析时静默回落默认黑体，表现为切换字体无变化。
- * Android 内置中文字族仅 Noto Sans CJK（sans-serif，即思源黑体字形）与 Noto Serif CJK（serif，
- * 宋体字形），楷体无内置实现，沿用设计回退链落到 serif（与宋体同字形，属平台能力上限）。
+ * 衬线项（思源宋体，key 沿用历史值 songti）：Android/iOS 取系统衬线 serif（Android=Noto Serif
+ * CJK 即思源宋体同源字形，iOS=Songti SC），不可用时由系统字体回退链落到设备宋体；
+ * 鸿蒙端 serif 泛型名与 Noto 家族名实测均不解析（回落 HarmonyOS Sans），设备侧也没有可引用的
+ * 宋体族名，故只能用 App.uvue onLaunch 注册的思源宋体 appSerif（注册失败则回落默认黑体）。
+ * 楷体各端都无内置实现，落在同一衬线字族（Android/iOS 属平台能力上限）；鸿蒙系统字体目录
+ * 只有 HarmonyOS Sans 与 Noto Sans/Serif CJK、没有楷体，选它必然与思源宋体同形，故不提供该项。
  */
-// #ifdef APP-ANDROID
+// #ifdef APP-ANDROID || APP-IOS
 export const FONT_OPTIONS : FontOption[] = [
 	{ key: 'sourcehan', label: '思源黑体', family: 'sans-serif' } as FontOption,
-	{ key: 'system', label: '系统黑体', family: 'sans-serif' } as FontOption,
-	{ key: 'songti', label: '宋体', family: 'serif' } as FontOption,
+	{ key: 'songti', label: '思源宋体', family: 'serif' } as FontOption,
 	{ key: 'kaiti', label: '楷体', family: 'serif' } as FontOption
 ]
 // #endif
-// #ifndef APP-ANDROID
+// #ifdef APP-HARMONY
+export const FONT_OPTIONS : FontOption[] = [
+	// 含空格的族名加引号：内联样式直接拼进 font-family，避免 CSS 把它当多个族名解析
+	{ key: 'sourcehan', label: '思源黑体', family: "'HarmonyOS Sans SC'" } as FontOption,
+	// appSerif = 启动时注册的系统思源宋体（Noto Serif CJK），族名与首页诗词卡片同源
+	{ key: 'songti', label: '思源宋体', family: 'appSerif' } as FontOption
+]
+// #endif
+// #ifndef APP
 export const FONT_OPTIONS : FontOption[] = [
 	{ key: 'sourcehan', label: '思源黑体', family: "'Source Han Sans SC', 'Noto Sans SC', sans-serif" } as FontOption,
-	{ key: 'system', label: '系统黑体', family: 'sans-serif' } as FontOption,
-	{ key: 'songti', label: '宋体', family: "'Source Han Serif SC', 'SimSun', serif" } as FontOption,
+	{ key: 'songti', label: '思源宋体', family: "'Source Han Serif SC', 'Noto Serif SC', 'SimSun', serif" } as FontOption,
 	{ key: 'kaiti', label: '楷体', family: 'KaiTi, STKaiti, serif' } as FontOption
 ]
 // #endif
@@ -69,6 +79,13 @@ export function loadStoredFontKey() : string {
 				return key
 			}
 		}
+		// 鸿蒙端已不提供楷体（系统无该字体），历史存过 kaiti 的设备沿同一衬线族落到思源宋体，
+		// 避免恢复成默认黑体造成的静默跳变
+		// #ifdef APP-HARMONY
+		if (key == 'kaiti') {
+			return 'songti'
+		}
+		// #endif
 	}
 	return FONT_OPTIONS[0].key
 }

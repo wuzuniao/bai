@@ -374,14 +374,19 @@
 	}
 
 	/* 「听」字用宋体栈（思源宋体优先、回落标准宋体）：App 端 font-family 不支持逗号回退栈、
-	   只接受系统已有的单个字体名（官方文档），故单写 serif（系统衬线，Android=Noto Serif CJK，
-	   即思源宋体字形）；其余端走令牌 $bai-font-serif 的完整回退链 */
+	   只接受系统已有的单个字体名（官方文档），故单写单个族名——Android/iOS 用 serif
+	   （系统衬线，Android=Noto Serif CJK 即思源宋体字形）；鸿蒙端 serif 泛型名与
+	   Noto Serif CJK 家族名均不解析（回落黑体），由 App.uvue onLaunch 注册的 appSerif 提供
+	   （与首页诗词卡片正文同源）；其余端走令牌 $bai-font-serif 的完整回退链 */
 	.listen-text {
 		font-weight: 900;
-		/* #ifdef APP-ANDROID || APP-IOS || APP-HARMONY */
+		/* #ifdef APP-HARMONY */
+		font-family: appSerif;
+		/* #endif */
+		/* #ifdef APP-ANDROID || APP-IOS */
 		font-family: serif;
 		/* #endif */
-		/* #ifndef APP-ANDROID || APP-IOS || APP-HARMONY */
+		/* #ifndef APP */
 		font-family: $bai-font-serif;
 		/* #endif */
 	}

@@ -360,16 +360,18 @@
 		font-size: 23rpx;
 	}
 
-	/* 字体选择列表（点字体按钮展开：选项 2×2 胶囊 + 右下保存按钮） */
+	/* 字体选择列表（点字体按钮展开：单行胶囊右对齐 + 右下保存按钮） */
 	.font-select {
 		padding: 8rpx 0 23rpx 92rpx;
 		flex-direction: column;
 	}
 
-	/* App 原生端 gap 不生效（规范 3.4）：2×2 字体选项间距用「子项 margin + 容器负 margin」抵消边缘 */
+	/* App 原生端 gap 不生效（规范 3.4）：字体选项间距用「子项 margin + 容器负 margin」抵消边缘；
+	   胶囊按 max-width 封顶后整行有剩余空间，右对齐使末个胶囊右缘与「保存」按钮对齐（左留白） */
 	.font-select-list {
 		flex-direction: row;
 		flex-wrap: wrap;
+		justify-content: flex-end;
 		margin: -7.5rpx;
 	}
 

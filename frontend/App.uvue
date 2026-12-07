@@ -68,17 +68,26 @@
 	// #endif
 
 	// #ifdef APP-HARMONY
-	/** 注册系统衬线字体（Noto Serif CJK = 思源宋体同源字形，系统字体目录内置）为应用内 family
-	 *  「appSerif」，供诗词卡片正文/标点使用——鸿蒙端 font-family 不解析 serif 泛型名与
-	 *  Noto Serif CJK 家族名（实测均回落黑体），只能走 registerFont 运行时注册。
-	 *  FontOptions 字段为 familySrc（字体文件路径，系统目录建议 file:// 前缀）+ familyName；
-	 *  注册失败（设备无此文件等）时 CSS 名字落空、回落默认黑体，功能不受影响 */
+	/** 注册系统衬线字体（思源宋体 = Noto Serif CJK 同源字形，系统字体目录内置）为应用内 family
+	 *  「appSerif」，供首页诗词卡片、阅读页「听」球与阅读字体选项的衬线项使用——鸿蒙端
+	 *  font-family 只认已注册的族名：serif/sans-serif 泛型名与 Noto 家族名实测均不解析
+	 *  （回落 HarmonyOS Sans），故 serif 不能当兜底，只能走 registerFont 运行时注册。
+	 *  候选路径覆盖新老系统命名，逐个尝试；全部失败时 CSS 名字落空、回落默认黑体，功能不受影响。
+	 *  注意：本函数必须留在 App.uvue（@ohos.font 在此导入可用）；挪到普通 utils 模块后
+	 *  registerFont 实测不生效（2026-12-07 鸿蒙真机复现：首页诗词与阅读正文双双回落黑体） */
 	function registerAppSerifFont() : void {
-		try {
-			let opts : font.FontOptions = { familySrc: 'file:///system/fonts/NotoSerifCJK-Regular.ttc', familyName: 'appSerif' }
-			font.registerFont(opts)
-		} catch (e) {
-			// 静默：注册失败沿用默认黑体
+		const files : string[] = [
+			'/system/fonts/NotoSerifCJK-Regular.ttc',
+			'/system/fonts/NotoSerifCJKsc-Regular.otf'
+		]
+		for (let i = 0; i < files.length; i++) {
+			try {
+				const opts : font.FontOptions = { familySrc: 'file://' + files[i], familyName: 'appSerif' }
+				font.registerFont(opts)
+				return
+			} catch (e) {
+				// 该候选不可注册：继续尝试下一候选
+			}
 		}
 	}
 	// #endif
