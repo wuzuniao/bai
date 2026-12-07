@@ -98,6 +98,7 @@
 	import ListCell from '@/components/list/ListCell.uvue'
 	import { useUserStore, avatarPathOf, hasMembershipRole } from '@/stores/user.uts'
 	import { t } from '@/utils/i18n.uts'
+	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
 	// 词典注册（settings 页文案 + 公共段）
 	import '@/pages/user/locales/settings.uts'
@@ -131,6 +132,13 @@
 	// 页面显示：刷新登录态与通知未读状态
 	onShow(() => {
 		noticeRef.value?.$callMethod('refresh')
+	})
+
+	/** 一级页返回：直接退出应用（首页/书架/我的之间无回退层级；被当作二级页压栈时保持默认返回） */
+	onBackPress((options : OnBackPressOptions) : boolean => {
+		const stack = getCurrentPages()
+		const belowRoute = stack.length > 1 ? stack[stack.length - 2].route : ''
+		return handleRootPageBackPress(options.from, belowRoute)
 	})
 
 	// 会员引导卡片渠道可见性：H5 / 安卓 / 鸿蒙渠道可见（微信小程序端任何情况下不显示，

@@ -227,6 +227,7 @@
 	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, canvasStyleOf, initWindowMetrics, syncWindowMetrics, navRowHeightPx } from '@/utils/layout.uts'
 	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/utils/rewards.uts'
 	import { fetchActivitySummary, claimReadingReward } from '@/api/activity.uts'
+	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t, tf } from '@/utils/i18n.uts'
 
 	// 词典注册（bookshelf 页文案 + 公共段）
@@ -1078,6 +1079,13 @@
 	onShow(() => {
 		syncWindowMetrics()
 		refreshShelf()
+	})
+
+	/** 一级页返回：直接退出应用（首页/书架/我的之间无回退层级；被当作二级页压栈时保持默认返回） */
+	onBackPress((options : OnBackPressOptions) : boolean => {
+		const stack = getCurrentPages()
+		const belowRoute = stack.length > 1 ? stack[stack.length - 2].route : ''
+		return handleRootPageBackPress(options.from, belowRoute)
 	})
 
 	/** 全端尺寸变化回调：重标定画布（导航避让按状态栏高度，旋转不影响）；

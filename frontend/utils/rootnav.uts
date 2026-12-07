@@ -1,0 +1,58 @@
+/**
+ * 一级页（首页 / 书架 / 我的）返回策略：三页是并列的导航根页面，彼此没有层级关系，
+ * 系统返回直接退出应用，不回退到页面栈里残留的上一个 tab。
+ *
+ * 为什么不在三页里各写一份：判定口径（来源过滤 + 栈判定 + 平台边界）只允许一处定义。
+ * 为什么不用 reLaunch（yao 的 tab 切法，栈内恒一页、返回即退出）：reLaunch/redirectTo 先关旧页
+ * 再建新页，首页 300+ 文本节点首帧约 240ms 只剩背景色（切页闪屏），本项目切 tab 固定走页面栈复用
+ * （见项目规范 3.3 / BottomNavBar 注释），栈内因此会残留其它 tab，只能在返回事件里拦截对齐。
+ *
+ * 判定规则：一级页按系统返回即退出应用（含本页为栈底时——不再走 App.uvue 模板的
+ * 「再按一次退出应用」二次确认，三页口径一致）。唯一例外：该页被当作二级页压栈时
+ * （页面栈倒二页是活动页等二级页，如活动页「去阅读」进入书架）保持默认返回，回到进入它的页面。
+ *
+ * 平台边界：仅 APP-ANDROID / APP-HARMONY 支持 uni.exit（iOS 只允许 SDK 模式退出；Web 与微信小程序
+ * 无 onBackPress 拦截能力），其余端返回 false 保持平台默认返回行为。
+ */
+
+/** 底部导航三页路由（真源：BottomNavBar 的 items.path 引用本组常量，新增一级页须同时登记） */
+export const TAB_ROUTE_HOME: string = '/pages/index/index'
+export const TAB_ROUTE_BOOKSHELF: string = '/pages/reading/bookshelf'
+export const TAB_ROUTE_SETTINGS: string = '/pages/user/settings'
+
+/** 一级页路由表（返回判定用） */
+const TAB_ROOT_ROUTES: string[] = [TAB_ROUTE_HOME, TAB_ROUTE_BOOKSHELF, TAB_ROUTE_SETTINGS]
+
+/** 路由是否一级页（getCurrentPages 的 route 可能带或不带前导斜杠，两种写法都认） */
+function isRootTabRoute(route : string) : boolean {
+	for (let i = 0; i < TAB_ROOT_ROUTES.length; i++) {
+		const target = TAB_ROOT_ROUTES[i]
+		if (route == target || '/' + route == target) {
+			return true
+		}
+	}
+	return false
+}
+
+/**
+ * 一级页系统返回处理（页面 onBackPress 调用）
+ * @param from 返回来源（OnBackPressOptions.from：backbutton / navigateBack）
+ * @param belowRoute 页面栈倒二页路由（无倒二页传空串）
+ */
+export function handleRootPageBackPress(from : string, belowRoute : string) : boolean {
+	// 代码主动回退（tab 回切复用的 uni.navigateBack）放行，不参与退出判定
+	if (from == 'navigateBack') {
+		return false
+	}
+	// 下方是二级页：本页是被当作二级页压栈的一级页（如活动页「去阅读」进入书架），保持默认返回
+	if (belowRoute != '' && !isRootTabRoute(belowRoute)) {
+		return false
+	}
+	// #ifdef APP-ANDROID || APP-HARMONY
+	uni.exit()
+	return true
+	// #endif
+	// #ifndef APP-ANDROID || APP-HARMONY
+	return false
+	// #endif
+}

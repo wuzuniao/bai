@@ -111,6 +111,7 @@
 	import type { PoemLine } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
 	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX } from '@/utils/layout.uts'
+	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
 	// #ifdef MP-WEIXIN
 	import { buildShareAppContent } from '@/utils/shareCover.uts'
@@ -1028,6 +1029,13 @@
 		setTimeout(() : void => { syncViewport() }, 900)
 		setTimeout(() : void => { syncViewport() }, 1800)
 		loadHomeNotes()
+	})
+
+	/** 一级页返回：直接退出应用（首页/书架/我的之间无回退层级；被当作二级页压栈时保持默认返回） */
+	onBackPress((options : OnBackPressOptions) : boolean => {
+		const stack = getCurrentPages()
+		const belowRoute = stack.length > 1 ? stack[stack.length - 2].route : ''
+		return handleRootPageBackPress(options.from, belowRoute)
 	})
 </script>
 

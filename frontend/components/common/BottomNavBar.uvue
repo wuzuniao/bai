@@ -23,6 +23,7 @@
 <script setup lang="uts">
 	import type { BottomNavItem } from './navItemDefs.ts'
 	import { rpxToPx } from '@/utils/layout.uts'
+	import { TAB_ROUTE_HOME, TAB_ROUTE_BOOKSHELF, TAB_ROUTE_SETTINGS } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（底部导航文案）
 	import '@/utils/locales/common.uts'
@@ -36,7 +37,7 @@
 			iconActive: '/static/icons/home-active.svg',
 			iconWidth: 31,
 			iconHeight: 31,
-			path: '/pages/index/index'
+			path: TAB_ROUTE_HOME
 		} as BottomNavItem,
 		{
 			key: 'bookshelf',
@@ -44,7 +45,7 @@
 			iconActive: '/static/icons/bookshelf-active.svg',
 			iconWidth: 38,
 			iconHeight: 38,
-			path: '/pages/reading/bookshelf'
+			path: TAB_ROUTE_BOOKSHELF
 		} as BottomNavItem,
 		{
 			key: 'mine',
@@ -52,7 +53,7 @@
 			iconActive: '/static/icons/mine-active.svg',
 			iconWidth: 31,
 			iconHeight: 31,
-			path: '/pages/user/settings'
+			path: TAB_ROUTE_SETTINGS
 		} as BottomNavItem
 	]
 
@@ -74,7 +75,8 @@
 
 	const emit = defineEmits(['change'])
 
-	/** 切页动画进行中标记：动画期间丢弃连点（防重复压栈；约 400ms 覆盖默认转场时长） */
+	/** 切页进行中标记：页面创建期间丢弃连点（防重复压栈）；
+	 *  App 端已关闭窗口转场动画（animationType: 'none'），400ms 只覆盖页面创建耗时 */
 	let switching = false
 
 	/** 目标路径是否即该页面（route 可能带或不带前导斜杠，两种写法都认） */
@@ -113,6 +115,8 @@
 		return out
 	})
 
+	/** 一级页的系统返回不在此处理：三页各自 onBackPress 交 utils/rootnav.uts 直接退出应用，
+	 *  栈内残留的上一个 tab 不参与回退（新增一级页须同步补 onBackPress） */
 	function onTap(index: number) : void {
 		// 每次点击均通知页面（如书架页借此关闭浮层菜单）
 		emit('change', index)
@@ -134,7 +138,13 @@
 			if (delta > 0) {
 				switching = true
 				setTimeout(() : void => { switching = false }, 400)
-				uni.navigateBack({ delta: delta })
+				uni.navigateBack({
+					// 三页是并列根页面：关闭窗口转场，切 tab 不应有「进出层级」的横滑
+					// #ifdef APP
+					animationType: 'none',
+					// #endif
+					delta: delta
+				})
 			}
 			return
 		}
@@ -142,9 +152,15 @@
 		// 与 reLaunch/redirectTo 的「先关旧页再建新页」不同——首页含 300+ 文本节点，重建首帧约需 240ms，
 		// 那段时间整屏只剩页面背景色，即用户看到的「闪屏」）。
 		// 栈深最多三（三个 tab 各一层）：回切已在栈中的 tab 走上面 navigateBack，不重建页面
+		// App 端两向都关掉转场动画（小程序无此参数，H5 本身无转场），切 tab 表现为原位切换而非页面进出
 		switching = true
 		setTimeout(() : void => { switching = false }, 400)
-		uni.navigateTo({ url: target })
+		uni.navigateTo({
+			// #ifdef APP
+			animationType: 'none',
+			// #endif
+			url: target
+		})
 	}
 </script>
 
