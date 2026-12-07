@@ -5,7 +5,7 @@
 	     2 .content       阅读内容区（点击/手势宿主）
 	       a scroll-view  上下滚动模式：整章列表，滚动加载/前插/窗口收缩
 	       b .page-stack  分页模式三层：当前页 / 上一页 / 下一页（预渲染 + 翻页动画）
-	       c ReaderFooterBar 底部信息栏（进度/章节/百分比）
+	       c ReaderFooterBar 底部信息栏（时间/章节标题/百分比）
 	     3 SelectionPopover 划词气泡：选区/手柄/五项功能/想法查看卡片
 	     4 ReaderControl    上下控制框：顶栏/目录抽屉/设置面板/听书球/底栏导航
 	     5 .bookmark-mask   下拉添加/移除书签提示条（高度=内容位移）
@@ -253,11 +253,11 @@
 				<canvas id="flip-curl-canvas" type="2d" class="flip-curl-canvas"></canvas>
 				<!-- #endif -->
 			</view>
-			<!-- 底部信息栏（组件化：进度/百分比/贴底计算与滚动淡入淡出出现时机内聚 ReaderFooterBar，滚动信号经 ref 驱动） -->
+			<!-- 底部信息栏（组件化：章节标题/百分比/贴底计算与滚动淡入淡出出现时机内聚 ReaderFooterBar，滚动信号经 ref 驱动） -->
 			<ReaderFooterBar
 				ref="footerRef"
 				:scroll-mode="scrollMode"
-				:chapter-label="currentChapter.label"
+				:chapter-title="currentChapter.title"
 				:chapter-count="footerChapterCount"
 				:chapter-index="footerChapterIndex"
 				:safe-bottom="safeAreaBottomPx"

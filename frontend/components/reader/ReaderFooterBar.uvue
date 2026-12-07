@@ -1,29 +1,28 @@
 <template>
-	<!-- 底部进度（Stitch: 时间 + 章节进度 + 百分比标签；文字行底仅比手势条横条高一点；滚动模式随滚动淡入、停止淡出） -->
+	<!-- 底部信息（Stitch: 时间 + 章节标题 + 百分比；单行展示，标题过长时末尾省略；文字行底仅比手势条横条高一点；
+	     滚动模式随滚动淡入、停止淡出） -->
 	<view class="reader-footer" :style="footerStyle + ';padding-bottom:' + bottomPx + 'px;opacity:' + opacity">
-		<view class="footer-left">
-			<view class="footer-dot" :style="dotStyle"></view>
+		<view class="footer-row">
 			<text class="footer-time" :style="timeStyle">{{ timeText }}</text>
-		</view>
-		<view class="footer-right">
-			<text class="footer-progress" :style="progressStyle">{{ progress }}</text>
-			<text class="footer-percent" :style="percentStyle">{{ percent }}</text>
+			<!-- 章节标题紧邻百分比左侧：右侧组占据余量、内容靠右，标题装不下时末尾省略（与顶栏章节标题同文案） -->
+			<view class="footer-right" :style="rightStyle">
+				<text class="footer-title" :style="titleStyle">{{ titleText }}</text>
+				<text class="footer-percent" :style="percentStyle">{{ percent }}</text>
+			</view>
 		</view>
 	</view>
 </template>
 
 <script setup lang="uts">
-	import { tf } from '@/utils/i18n.uts'
+	import { spacedChapterTitle } from '@/utils/readerTypes.uts'
 	import { columnRpxToPx } from '@/utils/layout.uts'
-	// 词典注册（阅读器组件文案）
-	import '@/utils/locales/readercomp.uts'
-	import '@/utils/locales/common.uts'
 
 	/**
 	 * ReaderFooterBar —— 阅读页底部信息栏（可复用组件）
 	 * --------------------------------------------------------------
-	 * 职责：进度文案/百分比/贴底避让的计算与出现时机全部内聚。
-	 * 进度文案：当前章标签 + 总章数（未加载时仅显示总章数）；
+	 * 职责：时间/章节标题/百分比/贴底避让的计算与出现时机全部内聚。
+	 * 章节标题：与阅读页顶栏章节标题同文案（同一 spacedChapterTitle 口径）；
+	 *   单行展示——标题紧邻百分比左侧，装不下时末尾省略（不换行）；
 	 * 百分比：章序 / 总章数；贴底内边距：安全区高度下沉 10px（不低于 4px）。
 	 * 出现时机：滚动模式滚动时淡入、停止 1.5s 后淡出（宿主滚动回调经
 	 * ref 调 notifyScroll() 驱动，计时内聚组件内）；分页/翻页模式常驻；
@@ -32,8 +31,8 @@
 	const props = defineProps<{
 		/** 是否上下滚动模式（滚动模式按出现时机显隐，其他模式常驻） */
 		scrollMode: boolean
-		/** 当前章标签（如：第 1 章，空=书籍未加载） */
-		chapterLabel: string
+		/** 当前章原始标题（组件内按顶栏同款加空格后展示；空=书籍未加载） */
+		chapterTitle: string
 		/** 总章数 */
 		chapterCount: number
 		/** 当前章序（章 id，百分比按其占总章数计算） */
@@ -42,12 +41,12 @@
 		safeBottom: number
 	}>()
 
-	/** 进度文案（章节标签 / 共 N 章） */
-	const progress = computed(() : string => {
-		if (props.chapterLabel.length == 0) {
-			return tf('readercomp.totalChapters', [props.chapterCount.toString()])
+	/** 章节标题文案（与阅读页顶栏一致：章/回/卷…后补一个空格） */
+	const titleText = computed(() : string => {
+		if (props.chapterTitle.length == 0) {
+			return ''
 		}
-		return tf('readercomp.chapterOfTotal', [props.chapterLabel, props.chapterCount.toString()])
+		return spacedChapterTitle(props.chapterTitle)
 	})
 
 	/** 全书百分比（章序/总章数，一位小数） */
@@ -65,13 +64,19 @@
 	/** ===== 视觉尺寸（内容列口径 px） =====
 	 *  阅读页是画布外宿主，CSS rpx 在宽屏按窗口宽无钳制放大（鸿蒙三屏实测 3 倍），故行内尺寸
 	 *  按内容列宽收口；栏宽保持满窗口（与正文铺满全屏一致）；窄屏等价 rpxToPx，行为不变 */
+	const PAD_RPX = 70
+	/** 时间与章节标题之间的最小间隔（避免两者紧挨） */
+	const MIN_GAP_RPX = 40
+	/** 章节标题与百分比之间距 */
+	const GAP_RPX = 15
+
 	const footerStyle = computed(() : string => {
-		return 'left:0;right:0;padding-top:' + columnRpxToPx(40) + 'px;padding-left:' + columnRpxToPx(70) + 'px;padding-right:' + columnRpxToPx(70) + 'px'
+		return 'left:0;right:0;padding-top:' + columnRpxToPx(40) + 'px;padding-left:' + columnRpxToPx(PAD_RPX) + 'px;padding-right:' + columnRpxToPx(PAD_RPX) + 'px'
 	})
-	const dotStyle = computed(() : string => 'width:' + columnRpxToPx(12) + 'px;height:' + columnRpxToPx(12) + 'px')
-	const timeStyle = computed(() : string => 'margin-left:' + columnRpxToPx(15) + 'px;font-size:' + columnRpxToPx(25) + 'px')
-	const progressStyle = computed(() : string => 'font-size:' + columnRpxToPx(25) + 'px')
-	const percentStyle = computed(() : string => 'margin-left:' + columnRpxToPx(15) + 'px;font-size:' + columnRpxToPx(21) + 'px;padding:' + columnRpxToPx(4) + 'px ' + columnRpxToPx(12) + 'px')
+	const timeStyle = computed(() : string => 'font-size:' + columnRpxToPx(25) + 'px')
+	const rightStyle = computed(() : string => 'margin-left:' + columnRpxToPx(MIN_GAP_RPX) + 'px')
+	const titleStyle = computed(() : string => 'margin-right:' + columnRpxToPx(GAP_RPX) + 'px;font-size:' + columnRpxToPx(25) + 'px')
+	const percentStyle = computed(() : string => 'font-size:' + columnRpxToPx(21) + 'px')
 
 	/** ===== 本地时间（客户端系统时间，24 小时制 HH:mm:ss，每秒刷新） ===== */
 	const timeText = ref('')
@@ -138,47 +143,54 @@
 </script>
 
 <style lang="scss">
-	/* 底部进度（浮于翻页层之上：尽量贴近屏幕底部；栏宽/内边距/字号由 footerStyle 等内联下发，
+	/* 底部信息栏（浮于翻页层之上：尽量贴近屏幕底部；栏宽/内边距/字号由 footerStyle 等内联下发，
 	   宽屏与正文列同宽对齐；底部内边距内联绑定避让手势条；滚动模式透明度过渡淡入淡出；
 	   z 序高于页层、低于顶栏/面板/书签遮罩） */
 	.reader-footer {
 		position: absolute;
 		bottom: 0;
-		flex-direction: row;
-		align-items: center;
-		justify-content: space-between;
+		flex-direction: column;
+		/* 子行占满栏宽（右侧组弹性占满余量，把百分比推到最右；App 原生端默认值不可靠，显式声明） */
+		align-items: stretch;
 		z-index: 20;
 		transition: opacity 0.3s ease-in-out;
 	}
 
-	.footer-left {
+	/* 单行：时间靠左、右侧组（章节标题 + 百分比）贴右 */
+	.footer-row {
 		flex-direction: row;
 		align-items: center;
 	}
 
-	.footer-dot {
-		border-radius: $bai-rounded-pill;
-		background-color: rgba($bai-mute, 0.4);
-	}
-
-	/* App 原生端 gap 不生效（规范 3.4）：圆点与时间间距由内联 margin 承担 */
+	/* 时间宽度固定，不参与压缩（装不下时由章节标题省略承担），与右侧组间距由内联 margin 承担（App 端 gap 不生效） */
 	.footer-time {
 		color: $bai-mute;
+		flex-shrink: 0;
 	}
 
+	/* 右侧组：占满时间之后的余量、内容靠右（短标题紧邻百分比）；overflow 兜底裁剪，极端情况也不越界到时间上 */
 	.footer-right {
+		flex: 1;
 		flex-direction: row;
 		align-items: center;
+		justify-content: flex-end;
+		overflow: hidden;
 	}
 
-	.footer-progress {
+	/* 章节标题可收缩（min-width:0 允许压到内容宽以下），单行末尾省略（与顶栏章节名同口径；
+	   App 端 lines 生效，小程序端 white-space 系生效） */
+	.footer-title {
+		flex-shrink: 1;
+		min-width: 0;
 		color: $bai-mute;
+		lines: 1;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
-	/* 章进度与百分比间距改内联 margin（同 App 端 gap 不生效） */
 	.footer-percent {
 		color: $bai-mute;
-		border-radius: $bai-rounded-sm;
-		background-color: $bai-pale;
+		flex-shrink: 0;
 	}
 </style>
