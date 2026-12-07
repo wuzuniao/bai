@@ -219,11 +219,12 @@
 	 *  卡片宽 = min(可用宽, 诗句宽 + 2×内边距)（贴合诗句，不另设列宽上限——双屏 712px 用满可用宽）。
 	 *  版式全端统一：**每行一整句**（16 单元 = 两句 7 字 + 逗号/句号，行末以句号收尾）共 8 行；
 	 *  标题区在诗句上方（标题一行、时间与作者一行）。
-	 *  字号取「宽度约束」与「高度约束」较小者；手机档（窗口宽 < 460px）卡片左右外边距收窄到设计值的一半，
-	 *  省出的横向空间给诗句单元——拼音最长音节实测约 17.7px（6px 字号），18px 单元几乎顶满。
+	 *  字号取「宽度约束」与「高度约束」较小者；手机档（窗口宽 < 460px）卡片左右外边距与左右/下
+	 *  内边距同口径收窄到设计值的一半（底部不留等量留白），省出的横向空间给诗句单元——拼音最长
+	 *  音节实测约 17.7px（6px 字号），18px 单元几乎顶满，故两侧留白必须让位。
 	 *  卡片高度只由内容决定（行距固定，不随窗口高度伸缩）：装得下时在导航上方竖向居中，
 	 *  内容超高时整页滚动，可滚到导航胶囊之下。 */
-	/** 手机档窗口宽上限（px）：低于此值收窄卡片外边距（拼音需要更多横向排列宽度） */
+	/** 手机档窗口宽上限（px）：低于此值收窄卡片外边距与内边距（拼音需要更多横向排列宽度） */
 	const PHONE_WIN_W = 460
 
 	/** 设计比例（390 宽基准）：卡片外边距 / 内边距，按窗口宽等比放大并设上下限 */
@@ -231,6 +232,8 @@
 	/** 手机档左右外边距比例：设计值的一半（宽档沿用设计比例） */
 	const PHONE_OUTER_GAP_RATIO = 8 / 390
 	const PAD_X_RATIO = 16 / 390
+	/** 手机档卡片内边距比例（左右与下）：设计值的一半——左右让宽给诗句/拼音，底部与左右同宽 */
+	const PHONE_PAD_RATIO = 8 / 390
 	const PAD_Y_RATIO = 24 / 390
 	/** 行距（u）：行盒 1.68u（拼音区 0.4 + 汉字行 1.28）+ 行间空 0.17u——固定密度，不随卡片高度伸缩 */
 	const LINE_PITCH_U = 1.85
@@ -253,9 +256,22 @@
 		}
 		return Math.max(12, Math.round(pageW.value * OUTER_GAP_RATIO))
 	})
-	const padX = computed(() : number => Math.min(28, Math.max(12, Math.round(pageW.value * PAD_X_RATIO))))
-	/** 卡片上下内边距：与左右同量级（大屏上取 22）——卡片上下留白只保留这一层 */
+	/** 卡片左右内边距：手机档与外边距同口径收窄（拼音需要更多横向排列宽度），宽档沿用设计比例 */
+	const padX = computed(() : number => {
+		if (isPhoneCard.value) {
+			return Math.max(6, Math.round(pageW.value * PHONE_PAD_RATIO))
+		}
+		return Math.min(28, Math.max(12, Math.round(pageW.value * PAD_X_RATIO)))
+	})
+	/** 卡片上内边距（宽档与下边距同量，大屏取 22）：卡片上下留白只保留这一层 */
 	const padY = computed(() : number => Math.min(22, Math.max(12, Math.round(pageW.value * PAD_Y_RATIO))))
+	/** 卡片下内边距：手机档与左右同宽（底部不留等量留白），宽档与上同量 */
+	const padBottom = computed(() : number => {
+		if (isPhoneCard.value) {
+			return Math.max(6, Math.round(pageW.value * PHONE_PAD_RATIO))
+		}
+		return padY.value
+	})
 	/** 卡片宽上限（border-box，含内边距）：窗口宽 - 2×外边距（不另设列宽上限，双屏即用满可用宽） */
 	const maxCardW = computed(() : number => Math.max(120, pageW.value - 2 * outerGap.value))
 	/** 每行单元数：恒 16（两句并排 = 一行一整句，行末标点即句号） */
@@ -269,7 +285,7 @@
 	/** 卡片可用区高度：页面高 - 顶部状态栏留白 - 导航占位 */
 	const availH = computed<number>(() : number => Math.max(160, pageH.value - topInset.value - navReserve.value))
 	/** 正文可用高度（高度约束换算字号用）：可用区 - 上下内边距 */
-	const contentH = computed<number>(() : number => Math.max(100, availH.value - 2 * padY.value))
+	const contentH = computed<number>(() : number => Math.max(100, availH.value - padY.value - padBottom.value))
 	/** 宽度约束下的单元宽（= 字号） */
 	const widthUnitW = computed(() : number => Math.floor((maxCardW.value - 2 * padX.value) / unitsPerLine.value))
 	/** 内容总高（以单元宽 u 为单位）：标题区 + 行数 × 固定行距 */
@@ -301,7 +317,7 @@
 	/** 行间空（px）：固定密度（行距 1.85u - 行盒 1.68u），不随卡片高度伸缩 */
 	const lineGap = computed<number>(() : number => Math.max(0, Math.round(unitW.value * (LINE_PITCH_U - 1.68))))
 	/** 卡片内容高（px，按行距估算）：标题区 + 行数 × 行距，用于在导航上方竖向居中 */
-	const cardH = computed<number>(() : number => Math.round(contentUnitH() * unitW.value) + 2 * padY.value)
+	const cardH = computed<number>(() : number => Math.round(contentUnitH() * unitW.value) + padY.value + padBottom.value)
 	/** 卡片上方留白：可用区内竖向居中；内容超出可用区时不留（从状态栏留白下开始，整页滚动） */
 	const cardTopPad = computed<number>(() : number => topInset.value + Math.max(0, Math.round((availH.value - cardH.value) / 2)))
 
@@ -311,7 +327,7 @@
 	 *  使末行诗句能滚到导航胶囊之上（手机端换行后整页滚动） */
 	const stageStyle = computed<string>(() : string => 'left:0;right:0;top:0;height:' + pageH.value + 'px')
 	const innerStyle = computed<string>(() : string => 'padding-top:' + cardTopPad.value + 'px;padding-bottom:' + navReserve.value + 'px')
-	const cardStyle = computed<string>(() : string => 'width:' + cardW.value + 'px;padding-top:' + padY.value + 'px;padding-right:' + padX.value + 'px;padding-bottom:' + padY.value + 'px;padding-left:' + padX.value + 'px;border-radius:' + cardRadius.value + 'px')
+	const cardStyle = computed<string>(() : string => 'width:' + cardW.value + 'px;padding-top:' + padY.value + 'px;padding-right:' + padX.value + 'px;padding-bottom:' + padBottom.value + 'px;padding-left:' + padX.value + 'px;border-radius:' + cardRadius.value + 'px')
 	const headStyle = computed<string>(() : string => 'margin-bottom:' + headGap.value + 'px')
 	const titleStyle = computed<string>(() : string => 'font-size:' + titleFont.value + 'px;line-height:' + titleLH.value + 'px')
 	const metaStyle = computed<string>(() : string => 'font-size:' + metaFont.value + 'px;line-height:' + metaLH.value + 'px')

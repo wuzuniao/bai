@@ -61,7 +61,7 @@ export const POEM_LINES : PoemLine[] = [
 		chars: [
 			{ char: '三', pinyin: 'sān' } as PoemChar,
 			{ char: '生', pinyin: 'shēng' } as PoemChar,
-			{ char: '长', pinyin: 'cháng' } as PoemChar,
+			{ char: '长', pinyin: 'zhǎng' } as PoemChar,
 			{ char: '有', pinyin: 'yǒu' } as PoemChar,
 			{ char: '心', pinyin: 'xīn' } as PoemChar,
 			{ char: '虚', pinyin: 'xū' } as PoemChar,

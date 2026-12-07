@@ -1073,8 +1073,9 @@
 	const chapterTitleStyle = computed(() : string => 'font-size:' + readerRpx(69) + 'px;margin-bottom:' + readerRpx(31) + 'px')
 	/** 章头分隔条（宽度/高度与主题色内联；色值随日/夜/纸张主题） */
 	const chapterDividerStyle = computed(() : string => 'width:' + readerRpx(92) + 'px;height:' + readerRpx(8) + 'px;background-color:' + titleColor.value)
-	/** 滚动模式章前间距（140rpx 设计值，仅非首章） */
-	const scrollGapStyle = computed(() : string => 'height:' + readerRpx(140) + 'px')
+	/** 滚动模式章前间距设计值（rpx，仅非首章；锚点偏移需扣除它，见 scheduleAnchorCalc） */
+	const SCROLL_GAP_RPX = 140
+	const scrollGapStyle = computed(() : string => 'height:' + readerRpx(SCROLL_GAP_RPX) + 'px')
 	/** ---- 书签下拉/移除提示条内联几何（内容列口径） ---- */
 	const bookmarkMaskRowStyle = computed(() : string => 'height:' + readerRpx(90) + 'px')
 	const bookmarkMaskIconStyle = computed(() : string => 'right:' + readerRpx(38) + 'px;top:' + readerRpx(3) + 'px;width:' + readerRpx(56) + 'px;height:' + readerRpx(84) + 'px')
@@ -1797,9 +1798,11 @@
 	function onPageTouchStart() : void {
 		readingClock.onActive(bookId.value)
 	}
-	/** 滚动模式进度锚点（视口顶所在章 id + 距该章顶偏移 px）：滚动停稳后防抖实测，保存进度用 */
+	/** 滚动模式进度锚点（视口顶所在章 id + 距该章内容顶偏移 px）：滚动停稳后防抖实测，保存进度用 */
 	let anchorCid = 0
 	let anchorOffset = 0
+	/** 锚点落定后的进度落盘入口（saveProgress 定义在其后：顶层函数不可先用后定义，经函数值间接） */
+	let progressSaveEntry : (() => void) | null = null
 	/** 序章标志：有序书含序章页（cid=0），底栏章数/章序换算时剔除 */
 	const bookHasPreface = ref(false)
 	/** 段落文本数组 → 段落对象数组（本地 txt 解析结果注入前的统一转换） */
@@ -3106,25 +3109,6 @@
 	const nextChapterLabel = computed(() : string => chapterAt(nextPageChapterId.value).label)
 	/** 下层章节头大标题 */
 	const nextChapterTitle = computed(() : string => chapterAt(nextPageChapterId.value).contentTitle)
-	/** 恢复上次阅读进度（进度随书籍记录存储，云端为准经缓存读取；章节/页码/滚动位置）。在 loadBookContent 注入数据后调用：窗口页序依赖流高实测（未实测前按估算钳制） */
-	function restoreProgress(bid : number) : void {
-		const p = loadBookProgress(bid)
-		if (p == null) {
-			return
-		}
-		if (p.chapterId >= 0 && p.chapterId < chapters.value.length) {
-			currentChapterId.value = p.chapterId
-			if (p.pageIndex >= 0 && p.pageIndex < pageBreaks.value.length) {
-				pageIndex.value = p.pageIndex
-			}
-			scrollChapters.value = [p.chapterId]
-			scrollModeTop.value = p.scrollTop > 0 ? p.scrollTop : 0
-			scrollModePos.value = scrollModeTop.value
-			// 进度锚点内存同步（未滚动前退出按恢复位置保存）
-			anchorCid = p.chapterId
-			anchorOffset = scrollModeTop.value
-		}
-	}
 	/** 是否存在下一页（末章为 false） */
 	const hasNextPage = computed(() : boolean => pageIndex.value < pageBreaks.value.length - 1 || currentChapterId.value < chapters.value.length - 1)
 	/** 跟手方向上是否存在目标页（书首/末章边界为 false，松手回弹并提示） */
@@ -3383,7 +3367,7 @@
 	/**
 	 * 滚动模式锚点实测（停止滚动 300ms 后防抖执行）：滚动位置的绝对 scrollTop 含已拼接前置章的累计高，
 	 * 而恢复时只渲染当前章（单章高度远小于绝对值，scroll-top 会被 clamp 到章尾），直接保存会导致恢复定位错乱；
-	 * 故实测「视口顶落在哪一章 + 距该章顶的偏移」，恢复时单章渲染按偏移定位即可精确回到原位（跨设备亦稳定）
+	 * 故实测「视口顶落在哪一章 + 距该章内容顶的偏移」，恢复时单章渲染按偏移定位即可精确回到原位（跨设备亦稳定）
 	 */
 	function scheduleAnchorCalc() : void {
 		if (!scrollMode.value || bookId.value == VIRTUAL_BOOK_ID) {
@@ -3406,14 +3390,102 @@
 				for (let i = rects.length - 1; i >= 0; i--) {
 					if ((rects[i].top ?? 0) <= viewTop) {
 						cid = scrollChapters.value[i]
-						offset = Math.max(0, Math.round(viewTop - (rects[i].top ?? 0)))
+						// 章间 gap 渲染在章容器内部（仅非首章，见 scrollGapStyle）：扣除后才是「距章内容顶」的偏移，
+						// 恢复时该章按单章渲染（无 gap）才能落到同一位置
+						const gapPx = i > 0 ? readerRpx(SCROLL_GAP_RPX) : 0
+						offset = Math.max(0, Math.round(viewTop - (rects[i].top ?? 0) - gapPx))
 						break
 					}
 				}
+				if (cid == anchorCid && offset == anchorOffset) {
+					return
+				}
 				anchorCid = cid
 				anchorOffset = offset
+				// 滚动本身不触发 saveProgress：锚点落定即落盘（防抖 + 退出 flush），否则退出时锚点从未持久化、恢复丢位置
+				const saveEntry = progressSaveEntry
+				if (saveEntry != null) {
+					saveEntry()
+				}
 			}).exec()
 		}, 300)
+	}
+	/** 滚动进度恢复落位：scroll-top 与首帧内容同批下发时，原生滚动会按旧内容高 clamp 到 0（表现为回到章首）；
+	 *  故渲染落地后重设目标偏移，并按首章容器实测位置校正。约 1.5s 内未成就放弃（停在章首，不阻塞开书） */
+	function applyScrollRestore(cid : number, offset : number) : void {
+		let attempts = 0
+		let lastSet = offset
+		/** 单轮：设值（相邻轮次交替 ±1px，属性需真变化才触发滚动）→ 实测首章容器顶 → 未到位则下一轮 */
+		function attempt() : void {
+			// 章节序列头部已变（上翻前插）或用户已向下滚动：放弃校正，避免把视口拽回记录位置
+			if (scrollChapters.value.length == 0 || scrollChapters.value[0] != cid || scrollModePos.value > lastSet + 8) {
+				return
+			}
+			attempts++
+			if (attempts > 10) {
+				return
+			}
+			lastSet = attempts % 2 == 1 ? offset + 1 : offset
+			scrollModeTop.value = lastSet
+			setTimeout(() : void => {
+				uni.createSelectorQuery().select('.scroll-chapter').boundingClientRect((res : any) : void => {
+					const r = res == null ? null : (res as NodeInfo | null)
+					if (r == null) {
+						// 节点未就绪：稍后再试（不立即递归，避免空转消耗次数）
+						setTimeout(() : void => {
+							attempt()
+						}, 100)
+						return
+					}
+					// 首章无章间 gap：章容器顶应在 contentTopPx - 偏移
+					if (Math.abs((r.top ?? 0) - (contentTopPx.value - lastSet)) <= 2) {
+						if (lastSet != offset) {
+							scrollModeTop.value = offset
+						}
+						return
+					}
+					attempt()
+				}).exec()
+			}, 100)
+		}
+		setTimeout(() : void => {
+			attempt()
+		}, 60)
+	}
+	/** 恢复上次阅读进度（进度随书籍记录存储，云端为准经缓存读取；章节/页码/滚动位置）。
+	 *  在 loadBookContent 注入数据并按上次阅读章补读正文后调用；滚动偏移按渲染落地后的实测位置重设（见 applyScrollRestore） */
+	function restoreProgress(bid : number) : void {
+		const p = loadBookProgress(bid)
+		if (p == null) {
+			return
+		}
+		if (p.chapterId >= 0 && p.chapterId < chapters.value.length) {
+			currentChapterId.value = p.chapterId
+			if (p.pageIndex >= 0 && p.pageIndex < pageBreaks.value.length) {
+				pageIndex.value = p.pageIndex
+			}
+			scrollChapters.value = [p.chapterId]
+			const top = p.scrollTop > 0 ? p.scrollTop : 0
+			scrollModeTop.value = top
+			scrollModePos.value = top
+			// 进度锚点内存同步（未滚动前退出按恢复位置保存）
+			anchorCid = p.chapterId
+			anchorOffset = top
+			if (top > 0 && scrollMode.value) {
+				applyScrollRestore(p.chapterId, top)
+			}
+		}
+	}
+	/** 翻页模式：实测分页就绪后按保存页码再落定一次。restoreProgress 在实测前只能按估算分页（冷启动时窗口/标定
+	 *  尚未就绪，甚至只是占位分页）校验，估算页数偏少时保存的页码会被判超界而回落章首；实测完成后按实测页数复核 */
+	function restorePageIndexMeasured(bid : number) : void {
+		const p = loadBookProgress(bid)
+		if (p == null || p.chapterId != currentChapterId.value) {
+			return
+		}
+		if (p.pageIndex >= 0 && p.pageIndex < pageBreaks.value.length) {
+			pageIndex.value = p.pageIndex
+		}
 	}
 	/** 书签标记（右上角旗帜）是否展示：滚动模式无页码概念，仅分页模式展示 */
 	const bookmarkFlagVisible = computed(() : boolean => {
@@ -3541,7 +3613,9 @@
 			saveBookProgress(bookId.value, { chapterId: anchorCid, pageIndex: 0, scrollTop: anchorOffset } as BookProgress)
 			return
 		}
-		const p = { chapterId: currentChapterId.value, pageIndex: pageIndex.value, scrollTop: scrollModePos.value } as BookProgress
+		// 翻页模式不写滚动偏移：scrollModePos 属滚动模式语义（翻页链路上只会被切章置 0/999999），
+		// 落盘会让下次以滚动模式开书时按它定位（999999 → 章尾）
+		const p = { chapterId: currentChapterId.value, pageIndex: pageIndex.value, scrollTop: 0 } as BookProgress
 		saveBookProgress(bookId.value, p)
 	}
 	/** 立即落盘当前进度（防抖窗口外的兜底：退后台/离开页面时调用） */
@@ -3572,6 +3646,10 @@
 				persistProgressNow()
 			}
 		}, PROGRESS_SAVE_DELAY_MS)
+	}
+	// 滚动锚点落定后落盘（scheduleAnchorCalc 经函数值间接调用，见 progressSaveEntry 声明处）
+	progressSaveEntry = () : void => {
+		saveProgress()
 	}
 	onHide(() => {
 		flushProgress()
@@ -4272,7 +4350,7 @@
 	function clearSelection() : void {
 		popoverRef.value?.$callMethod('hideSelection')
 	}
-	/** 滚动模式实时滚动位置（仅内存记录，随 onHide/onUnload 持久化）；滚动阅读时隐藏上下控制项，并通知信息栏淡入（停止后组件内计时淡出） */
+	/** 滚动模式实时滚动位置（进度由停滚后的锚点实测落盘，见 scheduleAnchorCalc；退出经 flushProgress 兜底）；滚动阅读时隐藏上下控制项，并通知信息栏淡入（停止后组件内计时淡出） */
 	function onScrollModeScroll(e : UniScrollEvent) : void {
 		scrollModePos.value = e.detail.scrollTop
 		// 滚动使内容位移，选区与手柄位置失效，随滚动清除
@@ -4791,6 +4869,8 @@
 						})
 					])
 					clampPageIndex()
+					// 页码上次是按实测分页保存的：实测就绪后按保存值再落定（开书时按估算校验可能误判超界）
+					restorePageIndexMeasured(book.id)
 				} else {
 					// 滚动模式：首章/恢复章内容不足一屏时预拼接下一章（否则 scrolltolower 永不触发）
 					fillScrollViewport()
