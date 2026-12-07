@@ -1,88 +1,88 @@
 {
-	"name": "无足鸟古诗词学习助手",
-	"appid": "__UNI__2880D46",
-	"description": "古诗词学习与个人阅读工具：每日一诗、本地书籍导入、划线笔记、书签与阅读时长统计。",
-	"versionName": "1.0.1",
-	"versionCode": "100",
-	"uni-app-x": {
-		"styleIsolationVersion": "2",
-		"vapor": false
-	},
-	/* 快应用特有相关 */
-	"quickapp": {},
-	/* 小程序特有相关 */
-	"mp-weixin": {
-		"appid": "wx1fe7d69d23fdffb4",
-		"lazyCodeLoading": "requiredComponents",
-		"setting": {
-			"urlCheck": false
-		},
-		"usingComponents": true
-	},
-	"mp-alipay": {
-		"usingComponents": true
-	},
-	"mp-baidu": {
-		"usingComponents": true
-	},
-	"mp-toutiao": {
-		"usingComponents": true
-	},
-	"uniStatistics": {
-		"enable": false
-	},
-	/* Web 端（H5）子目录部署：站点发布于域名 /h5/ 路径下（如 bai.wuzuniao.com/h5/），
+    "name" : "无足鸟古诗词学习助手",
+    "appid" : "__UNI__2880D46",
+    "description" : "古诗词学习与个人阅读工具：每日一诗、本地书籍导入、划线笔记、书签与阅读时长统计。",
+    "versionName" : "1.0.1",
+    "versionCode" : "100",
+    "uni-app-x" : {
+        "styleIsolationVersion" : "2",
+        "vapor" : false
+    },
+    /* 快应用特有相关 */
+    "quickapp" : {},
+    /* 小程序特有相关 */
+    "mp-weixin" : {
+        "appid" : "wx1fe7d69d23fdffb4",
+        "lazyCodeLoading" : "requiredComponents",
+        "setting" : {
+            "urlCheck" : false
+        },
+        "usingComponents" : true
+    },
+    "mp-alipay" : {
+        "usingComponents" : true
+    },
+    "mp-baidu" : {
+        "usingComponents" : true
+    },
+    "mp-toutiao" : {
+        "usingComponents" : true
+    },
+    "uniStatistics" : {
+        "enable" : false
+    },
+    /* Web 端（H5）子目录部署：站点发布于域名 /h5/ 路径下（如 bai.wuzuniao.com/h5/），
 	 * 域名根路径保留给 Web 端。nginx 侧以 rewrite 去前缀复用原有静态规则（见 scripts/deploy.sh）。
 	 * 注意：仅影响 Web 构建，小程序/App 端不读取本节点。 */
-	"web": {
-		"title": "无足鸟古诗词学习助手 | 古诗词阅读与个人书架",
-		"router": {
-			"mode": "history",
-			"base": "/h5/"
-		}
-	},
-	"vueVersion": "3",
-	"app": {
-		"distribute": {
-			"icons": {
-				"android": {
-					"hdpi": "unpackage/res/icons/72x72.png",
-					"xhdpi": "unpackage/res/icons/96x96.png",
-					"xxhdpi": "unpackage/res/icons/144x144.png",
-					"xxxhdpi": "unpackage/res/icons/192x192.png"
-				}
-			}
-		}
-	},
-	"app-android": {
-		"distribute": {
-			"modules": {},
-			"icons": {
-				"hdpi": "unpackage/res/icons/72x72.png",
-				"xhdpi": "unpackage/res/icons/96x96.png",
-				"xxhdpi": "unpackage/res/icons/144x144.png",
-				"xxxhdpi": "unpackage/res/icons/192x192.png"
-			},
-			"splashScreens": {
-				"default": {}
-			}
-		}
-	},
-	"app-ios": {
-		"distribute": {
-			"modules": {},
-			"icons": {
-				"appstore": "unpackage/res/icons/1024x1024.png"
-			},
-			"splashScreens": {}
-		}
-	},
-	/* 鸿蒙应用包名（等价 harmony-configs/AppScope/app.json5 的 bundleName，此节点优先级更高）；
+    "web" : {
+        "title" : "无足鸟古诗词学习助手 | 古诗词阅读与个人书架",
+        "router" : {
+            "mode" : "history",
+            "base" : "/h5/"
+        }
+    },
+    "vueVersion" : "3",
+    "app" : {
+        "distribute" : {
+            "icons" : {
+                "android" : {
+                    "hdpi" : "unpackage/res/icons/72x72.png",
+                    "xhdpi" : "unpackage/res/icons/96x96.png",
+                    "xxhdpi" : "unpackage/res/icons/144x144.png",
+                    "xxxhdpi" : "unpackage/res/icons/192x192.png"
+                }
+            }
+        }
+    },
+    "app-android" : {
+        "distribute" : {
+            "modules" : {},
+            "icons" : {
+                "hdpi" : "unpackage/res/icons/72x72.png",
+                "xhdpi" : "unpackage/res/icons/96x96.png",
+                "xxhdpi" : "unpackage/res/icons/144x144.png",
+                "xxxhdpi" : "unpackage/res/icons/192x192.png"
+            },
+            "splashScreens" : {
+                "default" : {}
+            }
+        }
+    },
+    "app-ios" : {
+        "distribute" : {
+            "modules" : {},
+            "icons" : {
+                "appstore" : "unpackage/res/icons/1024x1024.png"
+            },
+            "splashScreens" : {}
+        }
+    },
+    /* 鸿蒙应用包名（等价 harmony-configs/AppScope/app.json5 的 bundleName，此节点优先级更高）；
 	 * 不配置时 HBuilderX 取默认 io.dcloud.uniappx，会导致与其它 uni-app x 应用同包名互相覆盖，
 	 * 且签名描述文件（.p7b）按包名签发、必须与此处一致。 */
-	"app-harmony": {
-		"distribute": {
-			"bundleName": "com.wuzuniao.bai"
-		}
-	}
+    "app-harmony" : {
+        "distribute" : {
+            "bundleName" : "com.wuzuniao.bai"
+        }
+    }
 }
