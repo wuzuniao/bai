@@ -744,7 +744,7 @@
 
 	/** ==================== §7 划词选区状态 ==================== */
 	/** 选区真源在 SelectionPopover：页面只收 spanChanged 镜像 + 提供锚点节点 id / 段落矩形。 */
-	/** paragraphTapHandled / webClickSuppressed 是「段落点击先于父级 content 点击」的协调标志。 */
+	/** paragraphTapHandled / gestureClickSuppressed 是「段落点击先于父级 content 点击」的协调标志。 */
 
 	const popoverRef = ref<ComponentPublicInstance | null>(null)
 
@@ -755,8 +755,9 @@
 	function onThoughtViewClosed() : void {
 		paragraphTapHandled = false
 	}
-	/** 手势位移已消费时抑制随后的合成 click（防止拖拽翻页/下拉后误触菜单显隐） */
-	let webClickSuppressed = false
+	/** 手势位移已消费时抑制随后的合成 click（防止拖拽翻页/下拉后误触菜单显隐；鸿蒙端松手会补发 click，
+	 *  翻页后控制框会因此弹出，故触摸与 Web 鼠标共用同一标志，仅无位移的单击才切换控制框） */
+	let gestureClickSuppressed = false
 
 	/** 选区代次（锚点 id 组成部分）：选区每次变化递增 */
 	const selEpoch = ref(0)
@@ -856,6 +857,8 @@
 		pullSettling.value = false
 		flipSettling.value = false
 		flipGesturePrepared = false
+		// 新手势序列：上一轮未消费的抑制标记作废（松手无合成 click 时不能误吞本次单击）
+		gestureClickSuppressed = false
 		touchStartX = x
 		touchStartY = y
 	}
@@ -4499,16 +4502,15 @@
 	})
 	/** 点击正文空白（Stitch: 划线段点击已处理→跳过；想法查看卡片由其全屏遮罩自行拦截点击关闭；抽屉打开→收起；划词激活→清除；设置展开→收起；否则切换菜单显隐） */
 	function onContentTap() : void {
-		// #ifdef WEB
-		// 鼠标拖拽手势已消费时吞掉随后合成的 click（避免翻页/下拉后误触菜单显隐）
-		if (webClickSuppressed) {
-			webClickSuppressed = false
-			return
-		}
-		// #endif
-		// 正文划线段 click 已处理（含纯划线吞点击）：跳过本次父级点击
+		// 正文划线段 click 已处理（含纯划线吞点击）：跳过本次父级点击（先于抑制标记判断：
+		// 划线段点击的异步回调还会再进本函数一次，由那次消费抑制标记，避免同一点击被放行两次）
 		if (paragraphTapHandled) {
 			paragraphTapHandled = false
+			return
+		}
+		// 手势位移已消费时吞掉随后合成的 click（翻页/下拉书签后不再弹出控制框，只有无位移的单击才切换菜单显隐）
+		if (gestureClickSuppressed) {
+			gestureClickSuppressed = false
 			return
 		}
 		if (drawerOpen.value) {
@@ -5022,6 +5024,11 @@
 	function handleGestureEnd(x : number, y : number) : void {
 		const dx = x - touchStartX
 		const dy = y - touchStartY
+		// 位移/跟手已消费（翻页、下拉书签）：框架松手后可能补发合成 click（鸿蒙端实测翻页后控制框弹出），
+		// 统一抑制，翻页模式只有无位移的单击才呼出控制框
+		if (flipActive.value || Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+			gestureClickSuppressed = true
+		}
 		// #ifdef APP-ANDROID
 		// 翻页跟手收尾（原生）：位移过阈值（或快速轻扫）且有目标页时，原生补间到满行程，
 		// 补间结束回调里再切换内容（提交与动画同刻完成，无竞态跳变）
@@ -5234,7 +5241,7 @@
 			webPressTimer = setTimeout(() => {
 				webPressTimer = -1
 				// 长按命中：抑制随后的合成 click（防止气泡出现后被点击收起）
-				webClickSuppressed = true
+				gestureClickSuppressed = true
 				onWebLongPress(pid, px, py)
 			}, 350)
 		}
@@ -5259,11 +5266,8 @@
 			return
 		}
 		webDragging = false
-		const moved = Math.abs(e.clientX - touchStartX) > 10 || Math.abs(e.clientY - touchStartY) > 10
+		// 位移抑制由 handleGestureEnd 统一置位（Web 无触摸：mouseup 即手势收尾）
 		handleGestureEnd(e.clientX, e.clientY)
-		if (moved) {
-			webClickSuppressed = true
-		}
 	}
 	/** 切走标签页/最小化：结算本次阅读（含进度回写）；切回重新起算。onShow 若被框架同场景触发，
 	 *  settle 防双计与 onShown 幂等重置均无害 */
