@@ -52,10 +52,16 @@ export const FONT_OPTIONS : FontOption[] = [
 ]
 // #endif
 // #ifndef APP
+// 小程序 / H5 只能用设备已装的字体名（微信小程序真机不支持包内字体、本地路径，
+// loadFontFace 也只认 https / Data URL），族名必须按真实端列全，缺一个名字就整条链回落默认黑体：
+// iOS/macOS = Songti SC / Kaiti SC（系统族名，KaiTi 是 Windows 名，iOS 不认）；
+// Windows = SimSun / KaiTi（开发者工具跑在桌面系统上，命中这两项，故「工具正常、真机无变化」）；
+// 安卓/鸿蒙没有可命名的宋体、楷体系统字体，只有 serif 泛型能兜底（仅内置 Noto Serif CJK 的机型生效，
+// 微信安卓端 DOM 多数不解析中文字体族名），楷体因此在安卓上与思源宋体同形（与 App-Android 口径一致）。
 export const FONT_OPTIONS : FontOption[] = [
 	{ key: 'sourcehan', label: '思源黑体', family: "'Source Han Sans SC', 'Noto Sans SC', sans-serif" } as FontOption,
-	{ key: 'songti', label: '思源宋体', family: "'Source Han Serif SC', 'Noto Serif SC', 'SimSun', serif" } as FontOption,
-	{ key: 'kaiti', label: '楷体', family: 'KaiTi, STKaiti, serif' } as FontOption
+	{ key: 'songti', label: '思源宋体', family: "'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', 'Noto Serif CJK SC', 'STSong', 'SimSun', serif" } as FontOption,
+	{ key: 'kaiti', label: '楷体', family: "'Kaiti SC', 'Kaiti TC', 'STKaiti', 'KaiTi', 'AR PL UKai CN', serif" } as FontOption
 ]
 // #endif
 
