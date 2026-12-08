@@ -791,6 +791,14 @@
 			})
 	}
 
+	/** 拖动刚结束标志：鸿蒙 App 端拖动手柄松手后会在 up 落点合成一次 click，落点大概率落在诗行上
+	 *  → 行点击会当作「点正文清除选区」，把拖动结果整段清掉。
+	 *  由组件经 dragStarted/spanChanged 重建的计时器驱动自动过期；
+	 *  不给页面根挂 touchstart（会改变手势竞争，实测导致诗行长按失灵）。
+	 *  声明必须在 onDragStarted/onSpanChanged 之前（vdom 引擎要求先定义后使用） */
+	let lineDragRecent = false
+	let lineTapClearTimer = -1
+
 	/** 拖动开始（组件 emit dragStarted）：进入行点击抑制期（1.2s 自动解除，覆盖两次拖动之间的空档）
 	 *  + 幂等刷新行矩形缓存（长按已预查，此处防御布局变化） */
 	function onDragStarted() : void {
@@ -926,13 +934,6 @@
 		window.removeEventListener('mouseup', onWebLineMouseUp)
 	})
 	// #endif
-
-	/** 拖动刚结束标志：鸿蒙 App 端拖动手柄松手后会在 up 落点合成一次 click，落点大概率落在诗行上
-	 *  → 行点击会当作「点正文清除选区」，把拖动结果整段清掉。
-	 *  由组件经 dragStarted 上报的时间戳驱动（见 onDragStarted），800ms 自动过期；
-	 *  不给页面根挂 touchstart（会改变手势竞争，实测导致诗行长按失灵） */
-	let lineDragRecent = false
-	let lineTapClearTimer = -1
 
 	/** 行点击：选区打开时清除（长按松手不触发 click，无冲突）；无选区时行级预筛想法后
 	 *  按点击字符单元查表换算 origin/列精判命中——弹查看卡片（锚定该行上下，与阅读页点击查看同语义） */

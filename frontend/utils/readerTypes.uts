@@ -237,7 +237,16 @@ export function spanRangeIn(s : SelSpan, cid : number, origin : number, fullEnd 
 export function underlineRangesIn(underlines : UnderlineEntry[], cid : number, origin : number, fullEnd : number) : number[][] {
 	const out : number[][] = []
 	for (const u of underlines) {
-		const r = spanRangeIn(u, cid, origin, fullEnd)
+		// UnderlineEntry 与 SelSpan 结构同构但为相互独立的 UTS 类型（强类型不隐式互转，as 为 unchecked
+		// 强转会在运行时炸），按选区端点显式构造后再求交（与 underlineAt 同口径）
+		const r = spanRangeIn({
+			fromCid: u.fromCid,
+			fromOrigin: u.fromOrigin,
+			fromStart: u.fromStart,
+			toCid: u.toCid,
+			toOrigin: u.toOrigin,
+			toEnd: u.toEnd
+		} as SelSpan, cid, origin, fullEnd)
 		if (r.length == 2) {
 			out.push(r)
 		}

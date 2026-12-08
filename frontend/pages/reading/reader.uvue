@@ -600,11 +600,6 @@
 	function themeIcon(name: string) : string {
 		return readerThemeIcon(name, nightMode.value)
 	}
-	/** 遮罩内书签图标：夜间浅白遮罩上用墨色描边的日间版图标保证对比，其余用主题变体 */
-	const maskIconSrc = computed(() : string => {
-		const name = pullState.value == 'removing' ? 'reader-bookmark-active' : 'reader-bookmark'
-		return nightMode.value ? '/static/icons/' + name + '.svg' : themeIcon(name)
-	})
 	const readerBg = ref(READER_THEME_LIGHT.readerBg)
 	const bodyColor = ref(READER_THEME_LIGHT.bodyColor)
 	const titleColor = ref(READER_THEME_LIGHT.titleColor)
@@ -648,18 +643,6 @@
 	/** 渲染按章取用：下文的 underlinesByCid / thoughtsByCid 索引避免「每段全量扫全书笔记」（段数×笔记数的开销）。 */
 
 	const underlineStore = ref<UnderlineEntry[]>([])
-	/** 读取章+段落的划线区间（只扫本章划线；跨段单条记录与本段求交；无则空列表） */
-	function rangesAt(cid : number, origin : number) : number[][] {
-		const paras = paragraphsOf(cid)
-		if (origin < 0 || origin >= paras.length) {
-			return [] as number[][]
-		}
-		const list = underlinesByCid.value.get(cid)
-		if (list == null) {
-			return [] as number[][]
-		}
-		return underlineRangesIn(list, cid, origin, paras[origin].text.length - 1)
-	}
 	/**
 	 * 云端笔记拉取并落当前书籍缓存（划线/想法/书签；云端为准覆盖本地，容错收口 readerTypes）。
 	 * 镜像刷新由调用方在落缓存后统一执行
@@ -726,11 +709,6 @@
 	function onPopoverSync() : void {
 		reloadUnderlineThoughtMirror()
 	}
-	/** 云端笔记落缓存后的统一镜像刷新（划线/想法/书签；书签面板经 bookId prop 变化自行重载） */
-	function reloadNotesMirror() : void {
-		reloadUnderlineThoughtMirror()
-		onBookmarksChanged()
-	}
 
 	/** ==================== §6 书签镜像与控制框引用 ==================== */
 	/** 书签增删/持久化内聚 ReaderControl（真源）；页面仅保留镜像供当前页旗帜判断。 */
@@ -739,6 +717,12 @@
 	/** 控制框组件书签变更通知（打开书籍云端落缓存后经 reloadNotesMirror 复用）：重读本地存储刷新当前页书签旗帜 */
 	function onBookmarksChanged() : void {
 		bookmarks.value = loadBookmarks()
+	}
+	/** 云端笔记落缓存后的统一镜像刷新（划线/想法/书签；书签面板经 bookId prop 变化自行重载）。
+	 *  调用 onBookmarksChanged，声明必须在其定义之后（vdom 引擎先定义后使用全序） */
+	function reloadNotesMirror() : void {
+		reloadUnderlineThoughtMirror()
+		onBookmarksChanged()
 	}
 	const controlRef = ref<ComponentPublicInstance | null>(null)
 
@@ -837,6 +821,12 @@
 
 	/** 下拉添加进行中：正文纵向下拉超阈值时顶部出现「下拉添加书签」遮罩，松手落定 */
 	const pullState = ref('none')
+	/** 遮罩内书签图标：夜间浅白遮罩上用墨色描边的日间版图标保证对比，其余用主题变体
+	 *  （依赖 pullState 区分添加/移除态，声明须在 pullState 之后） */
+	const maskIconSrc = computed(() : string => {
+		const name = pullState.value == 'removing' ? 'reader-bookmark-active' : 'reader-bookmark'
+		return nightMode.value ? '/static/icons/' + name + '.svg' : themeIcon(name)
+	})
 	/** 遮罩提示文案（随添加/移除态切换） */
 	const maskText = computed(() : string => {
 		if (pullState.value == 'removing') {
@@ -852,20 +842,6 @@
 	})
 	/** 松手回弹中：位移与遮罩高度以过渡动画归零（添加落定或取消取消均回弹归位） */
 	const pullSettling = ref(false)
-	/** 手势起点（触摸与 Web 鼠标桥接共用）：复位下拉/翻页跟手状态并记录起点坐标 */
-	function handleGestureStart(x : number, y : number) : void {
-		pullSettling.value = false
-		flipSettling.value = false
-		flipGesturePrepared = false
-		// 新手势序列：上一轮未消费的抑制标记作废（松手无合成 click 时不能误吞本次单击）
-		gestureClickSuppressed = false
-		touchStartX = x
-		touchStartY = y
-	}
-	/** 触摸起点：交由统一手势入口（滚动模式下仅用于记录活性与起点） */
-	function onContentTouchStart(e: UniTouchEvent) : void {
-		handleGestureStart(e.touches[0].clientX, e.touches[0].clientY)
-	}
 	/** 回弹归位：内容位移与遮罩高度以过渡动画归零（松手后触发，触摸重新按下时立即恢复跟手） */
 	function settlePull() : void {
 		if (pullOffset.value == 0 && pullState.value == 'none') {
@@ -896,6 +872,23 @@
 	let touchStartY = 0
 	/** 本次触摸是否已完成原生翻页准备（App 原生引擎：首个跟手帧取消旧补间并截取移动页；其他端不参与） */
 	let flipGesturePrepared = false
+
+	/** 手势起点（触摸与 Web 鼠标桥接共用）：复位下拉/翻页两套跟手状态并记录起点坐标。
+	 *  同时写 pullSettling（§11）与 flipSettling/touchStartX/touchStartY/flipGesturePrepared（本节），
+	 *  故声明置于 §12 状态之后（vdom 引擎先定义后使用全序） */
+	function handleGestureStart(x : number, y : number) : void {
+		pullSettling.value = false
+		flipSettling.value = false
+		flipGesturePrepared = false
+		// 新手势序列：上一轮未消费的抑制标记作废（松手无合成 click 时不能误吞本次单击）
+		gestureClickSuppressed = false
+		touchStartX = x
+		touchStartY = y
+	}
+	/** 触摸起点：交由统一手势入口（滚动模式下仅用于记录活性与起点） */
+	function onContentTouchStart(e: UniTouchEvent) : void {
+		handleGestureStart(e.touches[0].clientX, e.touches[0].clientY)
+	}
 
 	/** ==================== §13 排版测量基础设施 ==================== */
 	/** measureChain：离屏测量串行链（多章/多次请求排队，避免离屏节点交叉渲染）。 */
@@ -1242,6 +1235,13 @@
 	const noteRecords = computed<NoteRecord[]>(() : NoteRecord[] => {
 		return buildNoteRecordsByEpoch(parasEpoch.value)
 	})
+	/** 段落文本数组 → 段落对象数组（本地 txt 解析结果注入前的统一转换）。
+	 *  ensureChapterTextsInner/paragraphsOf 均依赖它，声明置于两者之前 */
+	function toParagraphs(texts : string[]) : Paragraph[] {
+		return texts.map((t : string) : Paragraph => {
+			return { text: t } as Paragraph
+		})
+	}
 	/** 分章文件模式下补读章节正文（失败按空章保留，下次开书走整文路径重建）；读入后 bump epoch 触发分页/渲染重算 */
 	async function ensureChapterTextsInner(cids : number[]) : Promise<void> {
 		if (!chapterFilesMode) {
@@ -1311,6 +1311,19 @@
 			parasLoaded[cid] = true
 		}
 		return chapterParasCache[cid]
+	}
+	/** 读取章+段落的划线区间（只扫本章划线；跨段单条记录与本段求交；无则空列表）。
+	 *  依赖 paragraphsOf/underlinesByCid，声明必须在其定义之后（vdom 引擎先定义后使用全序） */
+	function rangesAt(cid : number, origin : number) : number[][] {
+		const paras = paragraphsOf(cid)
+		if (origin < 0 || origin >= paras.length) {
+			return [] as number[][]
+		}
+		const list = underlinesByCid.value.get(cid)
+		if (list == null) {
+			return [] as number[][]
+		}
+		return underlineRangesIn(list, cid, origin, paras[origin].text.length - 1)
 	}
 	/** 预建指定章段落（笔记卡片/首屏分页等需要即时段落的场景先显式触发，避免渲染期隐式构建） */
 	function preloadChapterParas(cids : number[]) : void {
@@ -1802,6 +1815,9 @@
 
 	/** 当前书籍（云端 id 用于进度/阅读状态回写与笔记拉取；title 用于顶栏与分享展示） */
 	const bookId = ref(0)
+	/** 阅读计时器（起算/结算见 §33 时长统计）：onPageTouchStart 与 Web wheel 都经它记录操作时间，
+	 *  声明须先于上述使用点（vdom 引擎先定义后使用全序） */
+	const readingClock = createReadingClock('txt')
 	/** 根节点触摸：记录操作时间；距上次操作超 10 分钟则上一会话以「最后操作+10min」入账并重新起算 */
 	function onPageTouchStart() : void {
 		readingClock.onActive(bookId.value)
@@ -1813,13 +1829,6 @@
 	let progressSaveEntry : (() => void) | null = null
 	/** 序章标志：有序书含序章页（cid=0），底栏章数/章序换算时剔除 */
 	const bookHasPreface = ref(false)
-	/** 段落文本数组 → 段落对象数组（本地 txt 解析结果注入前的统一转换） */
-	function toParagraphs(texts : string[]) : Paragraph[] {
-		return texts.map((t : string) : Paragraph => {
-			return { text: t } as Paragraph
-		})
-	}
-
 	/** 目录章节（默认空；真实书籍数据统一经 loadBookContent 注入，id 即章序号） */
 	const chapters = ref<Chapter[]>([])
 	/** 底栏章数/章序换算：序章不计入总数与章序（有序书总数减一、正文章序=cid-1；序章 cid=0 计 0） */
@@ -2620,6 +2629,266 @@
 			} as ParaBand)
 		}
 	}
+	/** ==================== §27 触点→字符与逐字几何 ==================== */
+	/** 几何唯一取值口 paraGeomOf（优先级：引擎初排 → 逐字实测 → 估算）。 */
+	/** 长按起选/手柄拖动/点击判中/条带必须同源，否则同一次交互内位置互相跳。 */
+
+	/** 触点 → 整段字符索引（触点相对本页切片渲染矩形做行列换算，切片内索引加切片偏移对齐整段坐标；
+	 *  与分页排版同源公式：段首切片首行容量 perLine-2（缩进占 2 字），续切片首行即满容量，续行 perLine） */
+	function charIndexOfRect(rect : NodeInfo, clientX : number, clientY : number, from : number, to : number) : number {
+		const m = layoutMetrics()
+		const sliceLen = to - from + 1
+		// 首行容量：段首切片被两个全角缩进占去 2 字，续切片（段落跨页）首行即满容量
+		const firstCap = from == 0 ? Math.max(1, m.perLine - 2) : m.perLine
+		// 切片行数：段首切片首行容量 firstCap，续切片每行 perLine
+		let maxRow : number
+		if (from == 0) {
+			const rest = sliceLen - firstCap
+			maxRow = rest <= 0 ? 0 : Math.ceil(rest / m.perLine)
+		} else {
+			maxRow = Math.max(0, Math.ceil(sliceLen / m.perLine) - 1)
+		}
+		let row = Math.floor((clientY - (rect.top ?? 0)) / m.lineH)
+		row = Math.max(0, Math.min(row, maxRow))
+		// 首行触点先扣除缩进宽（两个全角空格）；字距：App 原生端左对齐恒为自然字距，
+		// 非 App 端首行/末行未拉伸用自然字距、中间满行用两端对齐拉伸字距
+		const indent = (from == 0 && row == 0) ? m.indentPx : 0
+		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
+		const spacing = m.charW
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
+		const spacing = row == 0 ? m.charW : (row < maxRow ? m.fullCharW : m.charW)
+		// #endif
+		const rowCap = row == 0 ? firstCap : m.perLine
+		let col = Math.floor((clientX - (rect.left ?? 0) - indent) / spacing)
+		col = Math.max(0, Math.min(col, rowCap - 1))
+		// 切片内字符索引（首行容量 firstCap）加切片偏移 = 整段坐标
+		const sliceIdx = row == 0 ? col : firstCap + (row - 1) * m.perLine + col
+		return Math.min(sliceIdx, sliceLen - 1) + from
+	}
+	/** 逐字矩形 → 段落几何（口径与 App 端 StaticLayout 一致：charX 第 k 字左界=charX[k]、末字右界=charX[段长]，
+	 *  lineEnds 为段内末字符下标）。base 为本段在批量查询结果中的窗口起点——每段 n+1 个节点：
+	 *  1 个缩进节点（两个全角空格同在一个 text 内，与正文渲染同构）+ n 个逐字节点。
+	 *  行归组按行盒顶（同行为同一 top）；数据不自洽（末行不含段末字符）返回 null */
+	function buildParaGeom(rects : NodeInfo[], base : number, n : number, lineH : number) : ParaGeom | null {
+		const x0 = rects[base].left ?? 0
+		const xs : number[] = []
+		for (let k = 0; k < n; k++) {
+			xs.push((rects[base + 1 + k].left ?? 0) - x0)
+		}
+		xs.push((rects[base + n].right ?? 0) - x0)
+		const ends : number[] = []
+		const rights : number[] = []
+		let rowTop = rects[base].top ?? 0
+		let rowRight = 0
+		for (let i = base + 1; i <= base + n; i++) {
+			const t = rects[i].top ?? 0
+			if (Math.abs(t - rowTop) > lineH * 0.5) {
+				// 前一节点（i-1）为上一行末节点，窗口首节点是缩进 → 段内字符下标 = (i-1)-base-1
+				ends.push(i - base - 2)
+				rights.push(rowRight - x0)
+				rowTop = t
+				rowRight = 0
+			}
+			const r = rects[i].right ?? 0
+			if (r > rowRight) {
+				rowRight = r
+			}
+		}
+		ends.push(n - 1)
+		rights.push(rowRight - x0)
+		if (ends[ends.length - 1] != n - 1) {
+			return null
+		}
+		// 逐字推进校验：同段同行内字左界必须严格递增。App 原生端嵌套 <text> 的实测矩形会整体回落为
+		// 父文本盒（每字 left/top 相同），此时 xs 全为 0 而「末行含段末字符」与「行数 = 整段实测行数」
+		// 两条校验都能通过（单行段落 lineEnds 恰好为 [n-1]）——坏几何会让触点恒命中行末字符、
+		// 选区手柄贴到段落左缘（鸿蒙三屏实测）。此类数据直接弃用，调用方回退均分字格估算
+		let prevLineEnd = -1
+		for (let li = 0; li < ends.length; li++) {
+			const lineEnd = ends[li]
+			for (let k = prevLineEnd + 2; k <= lineEnd; k++) {
+				if (xs[k] <= xs[k - 1]) {
+					return null
+				}
+			}
+			prevLineEnd = lineEnd
+		}
+		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
+	}
+	/** 单个字符的字宽权重（以「整字」为单位）：ASCII 半角字符（数字/字母/半角标点）实测约 0.55 字宽，
+	 *  其余（汉字、全角标点、全角空格）按 1 算。仅用于估算几何的行内分布，行宽本身取原生实测值 */
+	function charWidthWeight(code : number) : number {
+		if (code >= 32 && code <= 126) {
+			return 0.55
+		}
+		return 1.0
+	}
+	/** 带行数拟合的估算几何：targetRows>0 时（被触段落 rect 高 ÷ 行高 = 真实行数），
+	 *  行断点经 fitParaLineEndsToRows 拟合到真实行数——引擎排版宽与渲染的细微差异
+	 *  （字体回退/标点压缩）会让估算/native 行数差 ±1 行，表现为「高亮短一行、
+	 *  终点手柄卡进下一行文字」。其余口径与 estimateParaGeom 一致 */
+	function estimateParaGeomWithRows(cid : number, origin : number, targetRows : number) : ParaGeom | null {
+		// 段落/行数一律走普通数组与普通 Map（不走 paragraphsOf / measuredLinesOf 的 ref）：
+		// 本函数在渲染期被 paraBands 逐段调用，任何 ref 读取都会把「章节注入 / 行数落库」挂成整页重渲染
+		if (cid < 0 || cid >= chapterParasCache.length) {
+			return null
+		}
+		const paras = chapterParasCache[cid]
+		if (origin < 0 || origin >= paras.length) {
+			return null
+		}
+		const text = paras[origin].text
+		const n = text.length
+		const perLine = perLineEffective.value
+		if (n <= 0 || perLine <= 0) {
+			return null
+		}
+		const lines = plainLinesOf(cid)
+		const lineCount = lines != null && origin < lines.length ? lines[origin] : 0
+		// 行断点优先级：鸿蒙原生排版实测（真实断行）→ 估算（真实行数校准 + 禁则 + 行数拟合）
+		const nativeEnds = paraNativeEnds.get(cid)
+		let nativeRights : number[] | null = null
+		let ends : number[]
+		if (nativeEnds != null && origin < nativeEnds.length && nativeEnds[origin].length > 0) {
+			ends = nativeEnds[origin]
+			const nr = paraNativeRights.get(cid)
+			if (nr != null && origin < nr.length && nr[origin].length == ends.length) {
+				nativeRights = nr[origin]
+			}
+		} else {
+			ends = fitParaLineEndsToRows(text, lineCount, perLine, targetRows)
+		}
+		if (ends.length == 0) {
+			return null
+		}
+		const mtr = layoutMetrics()
+		const charW = mtr.charW
+		const xs : number[] = []
+		const rights : number[] = []
+		let rowStart = 0
+		for (let r = 0; r < ends.length; r++) {
+			const rowEnd = ends[r]
+			// 行内字宽按「整字」累计：ASCII 半角字符（年份/数字/字母）实测只有约 0.55 字宽，
+			// 若一律按整字推进，含数字的行会整行向右错开（4 个数字即偏 2 字），长按落点、手柄与高亮都对不上字。
+			// 首行另有两个全角空格缩进（各 1 字）
+			let slots : number = r == 0 ? 2 : 0
+			for (let k = rowStart; k <= rowEnd; k++) {
+				slots += charWidthWeight(text.charCodeAt(k) ?? 0)
+			}
+			// 行右缘优先用原生实测行宽（含缩进与真实字距），否则按字格推算
+			const nativeRight = nativeRights != null && r < nativeRights.length ? nativeRights[r] : 0
+			const right = nativeRight > 0 ? nativeRight : (r == 0 ? mtr.indentPx : 0) + slots * charW
+			// 单位字宽用本行真实行宽反推：「字号 + 正文字距」只是推定字宽，与真实字形推进差 1~2%，
+			// 按固定 charW 累加会随列号放大到半个字。以行宽为锚，行首/行末都与实测对齐，
+			// 残差只在本行内摊平、不再跨行累积；行宽缺失或明显失真（不在 charW 的 0.75~1.25 倍）时保持原口径
+			let unit = charW
+			if (nativeRight > 0 && slots > 0) {
+				const u = nativeRight / slots
+				if (u >= charW * 0.75 && u <= charW * 1.25) {
+					unit = u
+				}
+			}
+			// 行首缩进只占首行（两个全角空格），行内列位置按累计字宽换算
+			const base = r == 0 ? unit * 2 : 0
+			let acc : number = 0
+			for (let k = rowStart; k <= rowEnd; k++) {
+				xs.push(base + acc * unit)
+				acc += charWidthWeight(text.charCodeAt(k) ?? 0)
+			}
+			rights.push(right)
+			rowStart = rowEnd + 1
+		}
+		if (xs.length != n) {
+			return null
+		}
+		// charX 末位 = 末字右界（与 StaticLayout 口径一致：charX[段长]）
+		xs.push(rights[rights.length - 1])
+		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
+	}
+	/** 段落几何估算（无引擎初排、无逐字实测几何时的统一真源）：行断点按整段真实行数校准
+	 *  （estimateParaLineEnds），逐字左缘按「整字权重 × 行宽反推的单位字宽」累加（见 estimateParaGeomWithRows）。
+	 *  行高与字宽均与正文渲染同源，故行号/列号换算确定——长按定位、手柄拖动、选区高亮在同一交互内
+	 *  始终一致（无「先估算后实测」的跳动）。声明须在 estimateParaGeomWithRows 之后 */
+	function estimateParaGeom(cid : number, origin : number) : ParaGeom | null {
+		return estimateParaGeomWithRows(cid, origin, 0)
+	}
+	// #ifdef APP-HARMONY
+	/** 逐字左缘实测（长按/拖动前置，同步执行一次并按段缓存）：
+	 *  与行断点同参的系统文本引擎逐字取矩形，替代估算字格作为该段 charX 的真源——
+	 *  估算无论怎么锚定行宽、怎么给半角字符加权，字体真实推进与窄字形的差异都会把边界推进字里 */
+	function ensureParaCharXExact(cid : number, origin : number) : void {
+		const key = cid + '-' + origin
+		if (paraCharXExact.has(key)) {
+			return
+		}
+		if (cid < 0 || cid >= chapterParasCache.length) {
+			return
+		}
+		const paras = chapterParasCache[cid]
+		if (origin < 0 || origin >= paras.length) {
+			return
+		}
+		const text = paras[origin].text
+		const n = text.length
+		// 逐字调用一次引擎（每字一次 getRectsForRange）：常规段落 100~300 字开销很小；
+		// 超长段落（>1000 字）跳过以免长按卡顿，这类段落回退到行宽锚定的估算几何
+		if (n <= 0 || n > 1000) {
+			return
+		}
+		const dpr = initWin.pixelRatio > 0 ? initWin.pixelRatio : 1
+		try {
+			const lefts = measureParaCharLefts(text, fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, calibWidth.value * dpr)
+			if (lefts.length != n) {
+				return
+			}
+			const xs : number[] = []
+			for (let i = 0; i < lefts.length; i++) {
+				xs.push(lefts[i] / dpr)
+			}
+			paraCharXExact.set(key, xs)
+			// 该段已有几何记忆（估算）：失效以便下次按实测重取
+			paraGeomMemo.delete(key)
+		} catch (e) {
+			console.warn('鸿蒙逐字左缘实测失败，回退估算几何', e)
+		}
+	}
+	// #endif
+	/** 段落逐字几何唯一取值口（优先级：段落几何缓存 → APP-ANDROID 引擎初排 → 逐字实测缓存 → 估算，
+	 *  鸿蒙另有逐字左缘实测覆盖 charX——见 paraCharXExact）。
+	 *  长按定位/手柄拖动/选区高亮/划线想法线条带全部经此取值，避免不同链路用不同几何导致位置互相跳变 */
+	function paraGeomOf(cid : number, origin : number) : ParaGeom | null {
+		const key = cid + '-' + origin
+		const memo = paraGeomMemo.get(key)
+		if (memo != null) {
+			return memo
+		}
+		let geom : ParaGeom | null = null
+		const lay = paraLayoutCache.value.get(cid)
+		if (lay != null && origin >= 0 && origin < lay.charX.length && origin < lay.lineEnds.length && lay.lineEnds[origin].length > 0) {
+			const rights = origin < lay.lineRights.length ? lay.lineRights[origin] : ([] as number[])
+			geom = { charX: lay.charX[origin], lineEnds: lay.lineEnds[origin], lineRights: rights } as ParaGeom
+		} else {
+			const hit = paraCharGeomCache.get(key)
+			geom = hit != null ? hit : estimateParaGeom(cid, origin)
+		}
+		// #ifdef APP-HARMONY
+		// 逐字左缘实测优先：只替换 charX（行断点/行右缘仍取同一引擎的行测量结果，两者同参同批一致）
+		const exact = paraCharXExact.get(key)
+		if (exact != null && geom != null && geom.charX.length == exact.length + 1) {
+			const xs : number[] = []
+			for (let i = 0; i < exact.length; i++) {
+				xs.push(exact[i])
+			}
+			xs.push(geom.charX[geom.charX.length - 1])
+			geom = { charX: xs, lineEnds: geom.lineEnds, lineRights: geom.lineRights } as ParaGeom
+		}
+		// #endif
+		if (geom != null) {
+			paraGeomMemo.set(key, geom)
+		}
+		return geom
+	}
 	/** 段落装饰线条带：想法=正蓝 1px、划线=弱灰 1px，置于所在行底部（与首页诗 band 同视觉）。
 	 *  App 原生端 text-decoration-color 不支持（想法与划线的线色无法区分），改由 charX 逐字几何
 	 *  逐行计算带状；非 App 端返回空数组（线条由 .para-underlined/.para-thought 着色） */
@@ -2729,266 +2998,6 @@
 		}
 		return bands
 		// #endif
-	}
-	/** ==================== §27 触点→字符与逐字几何 ==================== */
-	/** 几何唯一取值口 paraGeomOf（优先级：引擎初排 → 逐字实测 → 估算）。 */
-	/** 长按起选/手柄拖动/点击判中/条带必须同源，否则同一次交互内位置互相跳。 */
-
-	/** 触点 → 整段字符索引（触点相对本页切片渲染矩形做行列换算，切片内索引加切片偏移对齐整段坐标；
-	 *  与分页排版同源公式：段首切片首行容量 perLine-2（缩进占 2 字），续切片首行即满容量，续行 perLine） */
-	function charIndexOfRect(rect : NodeInfo, clientX : number, clientY : number, from : number, to : number) : number {
-		const m = layoutMetrics()
-		const sliceLen = to - from + 1
-		// 首行容量：段首切片被两个全角缩进占去 2 字，续切片（段落跨页）首行即满容量
-		const firstCap = from == 0 ? Math.max(1, m.perLine - 2) : m.perLine
-		// 切片行数：段首切片首行容量 firstCap，续切片每行 perLine
-		let maxRow : number
-		if (from == 0) {
-			const rest = sliceLen - firstCap
-			maxRow = rest <= 0 ? 0 : Math.ceil(rest / m.perLine)
-		} else {
-			maxRow = Math.max(0, Math.ceil(sliceLen / m.perLine) - 1)
-		}
-		let row = Math.floor((clientY - (rect.top ?? 0)) / m.lineH)
-		row = Math.max(0, Math.min(row, maxRow))
-		// 首行触点先扣除缩进宽（两个全角空格）；字距：App 原生端左对齐恒为自然字距，
-		// 非 App 端首行/末行未拉伸用自然字距、中间满行用两端对齐拉伸字距
-		const indent = (from == 0 && row == 0) ? m.indentPx : 0
-		// #ifdef APP-ANDROID || APP-IOS || APP-HARMONY
-		const spacing = m.charW
-		// #endif
-		// #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
-		const spacing = row == 0 ? m.charW : (row < maxRow ? m.fullCharW : m.charW)
-		// #endif
-		const rowCap = row == 0 ? firstCap : m.perLine
-		let col = Math.floor((clientX - (rect.left ?? 0) - indent) / spacing)
-		col = Math.max(0, Math.min(col, rowCap - 1))
-		// 切片内字符索引（首行容量 firstCap）加切片偏移 = 整段坐标
-		const sliceIdx = row == 0 ? col : firstCap + (row - 1) * m.perLine + col
-		return Math.min(sliceIdx, sliceLen - 1) + from
-	}
-	/** 逐字矩形 → 段落几何（口径与 App 端 StaticLayout 一致：charX 第 k 字左界=charX[k]、末字右界=charX[段长]，
-	 *  lineEnds 为段内末字符下标）。base 为本段在批量查询结果中的窗口起点——每段 n+1 个节点：
-	 *  1 个缩进节点（两个全角空格同在一个 text 内，与正文渲染同构）+ n 个逐字节点。
-	 *  行归组按行盒顶（同行为同一 top）；数据不自洽（末行不含段末字符）返回 null */
-	function buildParaGeom(rects : NodeInfo[], base : number, n : number, lineH : number) : ParaGeom | null {
-		const x0 = rects[base].left ?? 0
-		const xs : number[] = []
-		for (let k = 0; k < n; k++) {
-			xs.push((rects[base + 1 + k].left ?? 0) - x0)
-		}
-		xs.push((rects[base + n].right ?? 0) - x0)
-		const ends : number[] = []
-		const rights : number[] = []
-		let rowTop = rects[base].top ?? 0
-		let rowRight = 0
-		for (let i = base + 1; i <= base + n; i++) {
-			const t = rects[i].top ?? 0
-			if (Math.abs(t - rowTop) > lineH * 0.5) {
-				// 前一节点（i-1）为上一行末节点，窗口首节点是缩进 → 段内字符下标 = (i-1)-base-1
-				ends.push(i - base - 2)
-				rights.push(rowRight - x0)
-				rowTop = t
-				rowRight = 0
-			}
-			const r = rects[i].right ?? 0
-			if (r > rowRight) {
-				rowRight = r
-			}
-		}
-		ends.push(n - 1)
-		rights.push(rowRight - x0)
-		if (ends[ends.length - 1] != n - 1) {
-			return null
-		}
-		// 逐字推进校验：同段同行内字左界必须严格递增。App 原生端嵌套 <text> 的实测矩形会整体回落为
-		// 父文本盒（每字 left/top 相同），此时 xs 全为 0 而「末行含段末字符」与「行数 = 整段实测行数」
-		// 两条校验都能通过（单行段落 lineEnds 恰好为 [n-1]）——坏几何会让触点恒命中行末字符、
-		// 选区手柄贴到段落左缘（鸿蒙三屏实测）。此类数据直接弃用，调用方回退均分字格估算
-		let prevLineEnd = -1
-		for (let li = 0; li < ends.length; li++) {
-			const lineEnd = ends[li]
-			for (let k = prevLineEnd + 2; k <= lineEnd; k++) {
-				if (xs[k] <= xs[k - 1]) {
-					return null
-				}
-			}
-			prevLineEnd = lineEnd
-		}
-		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
-	}
-	/** 单个字符的字宽权重（以「整字」为单位）：ASCII 半角字符（数字/字母/半角标点）实测约 0.55 字宽，
-	 *  其余（汉字、全角标点、全角空格）按 1 算。仅用于估算几何的行内分布，行宽本身取原生实测值 */
-	function charWidthWeight(code : number) : number {
-		if (code >= 32 && code <= 126) {
-			return 0.55
-		}
-		return 1.0
-	}
-	/** 段落几何估算（无引擎初排、无逐字实测几何时的统一真源）：行断点按整段真实行数校准
-	 *  （estimateParaLineEnds），逐字左缘按「整字权重 × 行宽反推的单位字宽」累加（见 estimateParaGeomWithRows）。
-	 *  行高与字宽均与正文渲染同源，故行号/列号换算确定——长按定位、手柄拖动、选区高亮在同一交互内
-	 *  始终一致（无「先估算后实测」的跳动） */
-	function estimateParaGeom(cid : number, origin : number) : ParaGeom | null {
-		return estimateParaGeomWithRows(cid, origin, 0)
-	}
-	/** 带行数拟合的估算几何：targetRows>0 时（被触段落 rect 高 ÷ 行高 = 真实行数），
-	 *  行断点经 fitParaLineEndsToRows 拟合到真实行数——引擎排版宽与渲染的细微差异
-	 *  （字体回退/标点压缩）会让估算/native 行数差 ±1 行，表现为「高亮短一行、
-	 *  终点手柄卡进下一行文字」。其余口径与 estimateParaGeom 一致 */
-	function estimateParaGeomWithRows(cid : number, origin : number, targetRows : number) : ParaGeom | null {
-		// 段落/行数一律走普通数组与普通 Map（不走 paragraphsOf / measuredLinesOf 的 ref）：
-		// 本函数在渲染期被 paraBands 逐段调用，任何 ref 读取都会把「章节注入 / 行数落库」挂成整页重渲染
-		if (cid < 0 || cid >= chapterParasCache.length) {
-			return null
-		}
-		const paras = chapterParasCache[cid]
-		if (origin < 0 || origin >= paras.length) {
-			return null
-		}
-		const text = paras[origin].text
-		const n = text.length
-		const perLine = perLineEffective.value
-		if (n <= 0 || perLine <= 0) {
-			return null
-		}
-		const lines = plainLinesOf(cid)
-		const lineCount = lines != null && origin < lines.length ? lines[origin] : 0
-		// 行断点优先级：鸿蒙原生排版实测（真实断行）→ 估算（真实行数校准 + 禁则 + 行数拟合）
-		const nativeEnds = paraNativeEnds.get(cid)
-		let nativeRights : number[] | null = null
-		let ends : number[]
-		if (nativeEnds != null && origin < nativeEnds.length && nativeEnds[origin].length > 0) {
-			ends = nativeEnds[origin]
-			const nr = paraNativeRights.get(cid)
-			if (nr != null && origin < nr.length && nr[origin].length == ends.length) {
-				nativeRights = nr[origin]
-			}
-		} else {
-			ends = fitParaLineEndsToRows(text, lineCount, perLine, targetRows)
-		}
-		if (ends.length == 0) {
-			return null
-		}
-		const mtr = layoutMetrics()
-		const charW = mtr.charW
-		const xs : number[] = []
-		const rights : number[] = []
-		let rowStart = 0
-		for (let r = 0; r < ends.length; r++) {
-			const rowEnd = ends[r]
-			// 行内字宽按「整字」累计：ASCII 半角字符（年份/数字/字母）实测只有约 0.55 字宽，
-			// 若一律按整字推进，含数字的行会整行向右错开（4 个数字即偏 2 字），长按落点、手柄与高亮都对不上字。
-			// 首行另有两个全角空格缩进（各 1 字）
-			let slots : number = r == 0 ? 2 : 0
-			for (let k = rowStart; k <= rowEnd; k++) {
-				slots += charWidthWeight(text.charCodeAt(k))
-			}
-			// 行右缘优先用原生实测行宽（含缩进与真实字距），否则按字格推算
-			const nativeRight = nativeRights != null && r < nativeRights.length ? nativeRights[r] : 0
-			const right = nativeRight > 0 ? nativeRight : (r == 0 ? mtr.indentPx : 0) + slots * charW
-			// 单位字宽用本行真实行宽反推：「字号 + 正文字距」只是推定字宽，与真实字形推进差 1~2%，
-			// 按固定 charW 累加会随列号放大到半个字。以行宽为锚，行首/行末都与实测对齐，
-			// 残差只在本行内摊平、不再跨行累积；行宽缺失或明显失真（不在 charW 的 0.75~1.25 倍）时保持原口径
-			let unit = charW
-			if (nativeRight > 0 && slots > 0) {
-				const u = nativeRight / slots
-				if (u >= charW * 0.75 && u <= charW * 1.25) {
-					unit = u
-				}
-			}
-			// 行首缩进只占首行（两个全角空格），行内列位置按累计字宽换算
-			const base = r == 0 ? unit * 2 : 0
-			let acc : number = 0
-			for (let k = rowStart; k <= rowEnd; k++) {
-				xs.push(base + acc * unit)
-				acc += charWidthWeight(text.charCodeAt(k))
-			}
-			rights.push(right)
-			rowStart = rowEnd + 1
-		}
-		if (xs.length != n) {
-			return null
-		}
-		// charX 末位 = 末字右界（与 StaticLayout 口径一致：charX[段长]）
-		xs.push(rights[rights.length - 1])
-		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
-	}
-	// #ifdef APP-HARMONY
-	/** 逐字左缘实测（长按/拖动前置，同步执行一次并按段缓存）：
-	 *  与行断点同参的系统文本引擎逐字取矩形，替代估算字格作为该段 charX 的真源——
-	 *  估算无论怎么锚定行宽、怎么给半角字符加权，字体真实推进与窄字形的差异都会把边界推进字里 */
-	function ensureParaCharXExact(cid : number, origin : number) : void {
-		const key = cid + '-' + origin
-		if (paraCharXExact.has(key)) {
-			return
-		}
-		if (cid < 0 || cid >= chapterParasCache.length) {
-			return
-		}
-		const paras = chapterParasCache[cid]
-		if (origin < 0 || origin >= paras.length) {
-			return
-		}
-		const text = paras[origin].text
-		const n = text.length
-		// 逐字调用一次引擎（每字一次 getRectsForRange）：常规段落 100~300 字开销很小；
-		// 超长段落（>1000 字）跳过以免长按卡顿，这类段落回退到行宽锚定的估算几何
-		if (n <= 0 || n > 1000) {
-			return
-		}
-		const dpr = initWin.pixelRatio > 0 ? initWin.pixelRatio : 1
-		try {
-			const lefts = measureParaCharLefts(text, fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, calibWidth.value * dpr)
-			if (lefts.length != n) {
-				return
-			}
-			const xs : number[] = []
-			for (let i = 0; i < lefts.length; i++) {
-				xs.push(lefts[i] / dpr)
-			}
-			paraCharXExact.set(key, xs)
-			// 该段已有几何记忆（估算）：失效以便下次按实测重取
-			paraGeomMemo.delete(key)
-		} catch (e) {
-			console.warn('鸿蒙逐字左缘实测失败，回退估算几何', e)
-		}
-	}
-	// #endif
-	/** 段落逐字几何唯一取值口（优先级：段落几何缓存 → APP-ANDROID 引擎初排 → 逐字实测缓存 → 估算，
-	 *  鸿蒙另有逐字左缘实测覆盖 charX——见 paraCharXExact）。
-	 *  长按定位/手柄拖动/选区高亮/划线想法线条带全部经此取值，避免不同链路用不同几何导致位置互相跳变 */
-	function paraGeomOf(cid : number, origin : number) : ParaGeom | null {
-		const key = cid + '-' + origin
-		const memo = paraGeomMemo.get(key)
-		if (memo != null) {
-			return memo
-		}
-		let geom : ParaGeom | null = null
-		const lay = paraLayoutCache.value.get(cid)
-		if (lay != null && origin >= 0 && origin < lay.charX.length && origin < lay.lineEnds.length && lay.lineEnds[origin].length > 0) {
-			const rights = origin < lay.lineRights.length ? lay.lineRights[origin] : ([] as number[])
-			geom = { charX: lay.charX[origin], lineEnds: lay.lineEnds[origin], lineRights: rights } as ParaGeom
-		} else {
-			const hit = paraCharGeomCache.get(key)
-			geom = hit != null ? hit : estimateParaGeom(cid, origin)
-		}
-		// #ifdef APP-HARMONY
-		// 逐字左缘实测优先：只替换 charX（行断点/行右缘仍取同一引擎的行测量结果，两者同参同批一致）
-		const exact = paraCharXExact.get(key)
-		if (exact != null && geom != null && geom.charX.length == exact.length + 1) {
-			const xs : number[] = []
-			for (let i = 0; i < exact.length; i++) {
-				xs.push(exact[i])
-			}
-			xs.push(geom.charX[geom.charX.length - 1])
-			geom = { charX: xs, lineEnds: geom.lineEnds, lineRights: geom.lineRights } as ParaGeom
-		}
-		// #endif
-		if (geom != null) {
-			paraGeomMemo.set(key, geom)
-		}
-		return geom
 	}
 	/** 逐字探针批量查询（30ms 轮询：探针节点经 setData 异步渲染，总节点数不符视为未就绪）。
 	 *  结果按段切窗逐段落缓存；与整段离屏行数实测交叉校验：逐字节点若改变换行（行数不符）即弃用该段，回退均匀字格口径 */
@@ -3682,7 +3691,6 @@
 	/** 时长：readingClock 起算/结算（10 分钟无操作截断）；虚拟书（首页诗）跳过。 */
 	/** 滚动↔翻页模式切换的位置映射在 applyScrollToPage/locatePageFromScrollPos。 */
 
-	const readingClock = createReadingClock('txt')
 	onShow(() => {
 		readingClock.onShown()
 	})
