@@ -493,7 +493,7 @@
 	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, navRowHeightPx, canvasLayoutW, CONTENT_CAP_PX, contentColumnScale } from '@/utils/layout.uts'
 	// #ifdef APP-HARMONY
 	// 鸿蒙原生排版测量（系统文本引擎直读行断点，替代 ±1 字的估算）
-	import { measureParagraphLines, paraLineCounts, paraLineEnds, paraLineRights } from '@/uni_modules/wz-text-layout'
+	import { measureParagraphLines, paraLineCounts, paraLineEnds, paraLineRights, measureParaCharLefts } from '@/uni_modules/wz-text-layout'
 	// #endif
 	// #ifdef APP-ANDROID
 	// 原生翻页引擎（仅 Android：原生视图位移/补间 + Canvas 卷曲；其他端仍走 CSS 实现）
@@ -1122,11 +1122,16 @@
 	 *  有此数据即用真实行断点，无则回退 estimateParaLineEnds 的估算（±1 字） */
 	const paraNativeEnds = new Map<number, number[][]>()
 	const paraNativeRights = new Map<number, number[][]>()
+	/** 鸿蒙逐字左缘实测（getRectsForRange，键=「章id-段下标」，普通 Map）：只测被长按的段落，随排版失效清空。
+	 *  估算字格再怎么做行宽锚定与半角加权，字体真实推进与窄字形的差异仍会残留半字偏差，
+	 *  精确划词以这份实测为准（缺失时回退估算几何） */
+	const paraCharXExact = new Map<string, number[]>()
 	/** 最近一次行数自校正目标（防重复触发：校正无法收敛时不无限重排） */
 	let lastNativeFixKey = ''
 	/** 渲染期几何记忆失效（排版参数变化/行数落库/引擎初排落库/换书时调用） */
 	function clearParaGeomMemo() : void {
 		paraGeomMemo.clear()
+		paraCharXExact.clear()
 	}
 	/** 释放指定章已缓存的逐字几何（滚动窗口收缩时调用）：
 	 *  两处缓存键形如「章id-段下标」，按前缀清理；笔记卡片只依赖章节文本（chapterParasCache），
@@ -2809,9 +2814,18 @@
 		}
 		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
 	}
+	/** 单个字符的字宽权重（以「整字」为单位）：ASCII 半角字符（数字/字母/半角标点）实测约 0.55 字宽，
+	 *  其余（汉字、全角标点、全角空格）按 1 算。仅用于估算几何的行内分布，行宽本身取原生实测值 */
+	function charWidthWeight(code : number) : number {
+		if (code >= 32 && code <= 126) {
+			return 0.55
+		}
+		return 1.0
+	}
 	/** 段落几何估算（无引擎初排、无逐字实测几何时的统一真源）：行断点按整段真实行数校准
-	 *  （estimateParaLineEnds），逐字左缘按字格步进。行高与字宽均与正文渲染同源，
-	 *  故行号/列号换算确定——长按定位、手柄拖动、选区高亮在同一交互内始终一致（无「先估算后实测」的跳动） */
+	 *  （estimateParaLineEnds），逐字左缘按「整字权重 × 行宽反推的单位字宽」累加（见 estimateParaGeomWithRows）。
+	 *  行高与字宽均与正文渲染同源，故行号/列号换算确定——长按定位、手柄拖动、选区高亮在同一交互内
+	 *  始终一致（无「先估算后实测」的跳动） */
 	function estimateParaGeom(cid : number, origin : number) : ParaGeom | null {
 		return estimateParaGeomWithRows(cid, origin, 0)
 	}
@@ -2855,19 +2869,39 @@
 		}
 		const mtr = layoutMetrics()
 		const charW = mtr.charW
-		const indent = mtr.indentPx
 		const xs : number[] = []
 		const rights : number[] = []
 		let rowStart = 0
 		for (let r = 0; r < ends.length; r++) {
 			const rowEnd = ends[r]
-			// 行首缩进只占首行（两个全角空格），行内列位置按字格步进累加
-			const base = r == 0 ? indent : 0
+			// 行内字宽按「整字」累计：ASCII 半角字符（年份/数字/字母）实测只有约 0.55 字宽，
+			// 若一律按整字推进，含数字的行会整行向右错开（4 个数字即偏 2 字），长按落点、手柄与高亮都对不上字。
+			// 首行另有两个全角空格缩进（各 1 字）
+			let slots : number = r == 0 ? 2 : 0
 			for (let k = rowStart; k <= rowEnd; k++) {
-				xs.push(base + (k - rowStart) * charW)
+				slots += charWidthWeight(text.charCodeAt(k))
 			}
 			// 行右缘优先用原生实测行宽（含缩进与真实字距），否则按字格推算
-			rights.push(nativeRights != null ? nativeRights[r] : base + Math.max(0, rowEnd - rowStart + 1) * charW)
+			const nativeRight = nativeRights != null && r < nativeRights.length ? nativeRights[r] : 0
+			const right = nativeRight > 0 ? nativeRight : (r == 0 ? mtr.indentPx : 0) + slots * charW
+			// 单位字宽用本行真实行宽反推：「字号 + 正文字距」只是推定字宽，与真实字形推进差 1~2%，
+			// 按固定 charW 累加会随列号放大到半个字。以行宽为锚，行首/行末都与实测对齐，
+			// 残差只在本行内摊平、不再跨行累积；行宽缺失或明显失真（不在 charW 的 0.75~1.25 倍）时保持原口径
+			let unit = charW
+			if (nativeRight > 0 && slots > 0) {
+				const u = nativeRight / slots
+				if (u >= charW * 0.75 && u <= charW * 1.25) {
+					unit = u
+				}
+			}
+			// 行首缩进只占首行（两个全角空格），行内列位置按累计字宽换算
+			const base = r == 0 ? unit * 2 : 0
+			let acc : number = 0
+			for (let k = rowStart; k <= rowEnd; k++) {
+				xs.push(base + acc * unit)
+				acc += charWidthWeight(text.charCodeAt(k))
+			}
+			rights.push(right)
 			rowStart = rowEnd + 1
 		}
 		if (xs.length != n) {
@@ -2877,7 +2911,49 @@
 		xs.push(rights[rights.length - 1])
 		return { charX: xs, lineEnds: ends, lineRights: rights } as ParaGeom
 	}
-	/** 段落逐字几何唯一取值口（优先级：段落几何缓存 → APP-ANDROID 引擎初排 → 逐字实测缓存 → 估算）。
+	// #ifdef APP-HARMONY
+	/** 逐字左缘实测（长按/拖动前置，同步执行一次并按段缓存）：
+	 *  与行断点同参的系统文本引擎逐字取矩形，替代估算字格作为该段 charX 的真源——
+	 *  估算无论怎么锚定行宽、怎么给半角字符加权，字体真实推进与窄字形的差异都会把边界推进字里 */
+	function ensureParaCharXExact(cid : number, origin : number) : void {
+		const key = cid + '-' + origin
+		if (paraCharXExact.has(key)) {
+			return
+		}
+		if (cid < 0 || cid >= chapterParasCache.length) {
+			return
+		}
+		const paras = chapterParasCache[cid]
+		if (origin < 0 || origin >= paras.length) {
+			return
+		}
+		const text = paras[origin].text
+		const n = text.length
+		// 逐字调用一次引擎（每字一次 getRectsForRange）：常规段落 100~300 字开销很小；
+		// 超长段落（>1000 字）跳过以免长按卡顿，这类段落回退到行宽锚定的估算几何
+		if (n <= 0 || n > 1000) {
+			return
+		}
+		const dpr = initWin.pixelRatio > 0 ? initWin.pixelRatio : 1
+		try {
+			const lefts = measureParaCharLefts(text, fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, calibWidth.value * dpr)
+			if (lefts.length != n) {
+				return
+			}
+			const xs : number[] = []
+			for (let i = 0; i < lefts.length; i++) {
+				xs.push(lefts[i] / dpr)
+			}
+			paraCharXExact.set(key, xs)
+			// 该段已有几何记忆（估算）：失效以便下次按实测重取
+			paraGeomMemo.delete(key)
+		} catch (e) {
+			console.warn('鸿蒙逐字左缘实测失败，回退估算几何', e)
+		}
+	}
+	// #endif
+	/** 段落逐字几何唯一取值口（优先级：段落几何缓存 → APP-ANDROID 引擎初排 → 逐字实测缓存 → 估算，
+	 *  鸿蒙另有逐字左缘实测覆盖 charX——见 paraCharXExact）。
 	 *  长按定位/手柄拖动/选区高亮/划线想法线条带全部经此取值，避免不同链路用不同几何导致位置互相跳变 */
 	function paraGeomOf(cid : number, origin : number) : ParaGeom | null {
 		const key = cid + '-' + origin
@@ -2894,6 +2970,18 @@
 			const hit = paraCharGeomCache.get(key)
 			geom = hit != null ? hit : estimateParaGeom(cid, origin)
 		}
+		// #ifdef APP-HARMONY
+		// 逐字左缘实测优先：只替换 charX（行断点/行右缘仍取同一引擎的行测量结果，两者同参同批一致）
+		const exact = paraCharXExact.get(key)
+		if (exact != null && geom != null && geom.charX.length == exact.length + 1) {
+			const xs : number[] = []
+			for (let i = 0; i < exact.length; i++) {
+				xs.push(exact[i])
+			}
+			xs.push(geom.charX[geom.charX.length - 1])
+			geom = { charX: xs, lineEnds: geom.lineEnds, lineRights: geom.lineRights } as ParaGeom
+		}
+		// #endif
 		if (geom != null) {
 			paraGeomMemo.set(key, geom)
 		}
@@ -4235,6 +4323,9 @@
 		if (paraNativeEnds.get(spanCid) == null) {
 			measureNativeParaLines(spanCid)
 		}
+		// 被长按段落再取一次逐字左缘实测（按段缓存）：估算字格与真实字形推进的半字残差
+		// 会把手柄边界推进字里，长按落点必须用实测几何
+		ensureParaCharXExact(spanCid, pi)
 		// #endif
 		// 逐字几何：App 端同步取 paraGeomOf（引擎初排或按真实行数校准的估算），小程序/H5 屏外逐字实测
 		// （整页/邻域一次测完，超时先按估算几何落选区、探针在后台继续）；随后查段落矩形按真实字左缘归属触点字符

@@ -36,7 +36,7 @@
 		<view
 			v-if="bubbleVisible"
 			class="selection-popover"
-			:style="'left:' + popoverLeft + 'px;top:' + popoverTop + 'px'"
+			:style="popoverPosStyle"
 			@click="onPopoverTap"
 		>
 			<!-- 气泡在选区下方时三角贴体顶朝上 -->
@@ -264,6 +264,18 @@
 	/** 气泡定位（px，视口坐标）：体中心跟随焦点（钳制屏幕内），垂直优先上方、空间不足转下方 */
 	const popoverLeft = ref(0)
 	const popoverTop = ref(0)
+	/** 气泡定位样式：小程序/H5 端气泡是 fixed 定位，只给 left 时宽度会被「视口宽 - left」收窄
+	 *  （shrink-to-fit），长按落在行尾时气泡被挤成窄条、图标文字重叠并溢出屏外；
+	 *  故非 App 端改以 left:0 + translateX 定位——布局宽恒为整屏，平移不参与宽度计算。
+	 *  App 端 absolute 不受可用宽钳制，保持 left 定位（避免 transform 触发原生越界裁剪风险） */
+	const popoverPosStyle = computed<string>(() : string => {
+		// #ifdef APP
+		return 'left:' + popoverLeft.value + 'px;top:' + popoverTop.value + 'px'
+		// #endif
+		// #ifndef APP
+		return 'left:0px;top:' + popoverTop.value + 'px;transform:translateX(' + popoverLeft.value + 'px)'
+		// #endif
+	})
 	/** 气泡是否位于选区下方（箭头朝上指向选区） */
 	const below = ref(false)
 	/** 箭头在气泡体内的水平位置（px，相对气泡体左缘，钳制不悬空） */
@@ -278,6 +290,13 @@
 	const twoLineNeedW = uiPx(449) + uiPx(24)
 	const twoLineAvailW = props.pageW - uiPx(48)
 	twoLine.value = twoLineNeedW > twoLineAvailW
+
+	/** 气泡体尺寸估算（仅首帧定位用，显示后 80ms 内按实测尺寸校正、此后一律以实测为准）：
+	 *  单行 5 项 ≈ 5×按钮 70rpx（图标 31rpx / 两字标签 42rpx + 左右内边距 28rpx）+ 4 条竖分隔 13rpx
+	 *  + 体内边距 30rpx ≈ 432rpx，高 87rpx；双行（3 项一行）≈ 266rpx，两行加横分隔 ≈ 171rpx。
+	 *  估算偏小会把首帧气泡推到屏幕右侧之外（钳制也按估算宽算），故按设计口径取足 */
+	const popoverEstimateW = computed<number>(() : number => uiPx(twoLine.value ? 266 : 432))
+	const popoverEstimateH = computed<number>(() : number => uiPx(twoLine.value ? 171 : 87))
 
 	/** ===== 划词子系统（选区状态/手柄/逐字拖动吸附内聚；正文锚点与段落矩形由宿主查询回传） ===== */
 	/** 划词选区（跨段选区：从起点段/字符到终点段/字符的闭区间） */
@@ -646,6 +665,13 @@
 			const endBound = span.toEnd + 1
 			if (toCharX != null && endBound >= 0 && endBound < toCharX.length) {
 				endX = epLeft + toCharX[endBound]
+			}
+			// #endif
+			// #ifdef APP-HARMONY || APP-IOS
+			// 鸿蒙/iOS 没有逐字实测，charX 是按行宽反推的估算字格：行末字符的右缘必须落回原生行右界
+			// （该端唯一实测可信的 X），否则估算残差会把尾柄推进字里——必须在 charX 覆盖之后做
+			if (toLineEnds != null && toLineRights != null && absEndRow >= 0 && absEndRow < toLineEnds.length && absEndRow < toLineRights.length && span.toEnd == toLineEnds[absEndRow]) {
+				endX = epLeft + (toLineRights[absEndRow] ?? 0)
 			}
 			// #endif
 			// 行号钳制进段落实际行数（矩形高度反推），异常值不至飞出段落
@@ -1070,8 +1096,8 @@
 		}
 		const selTop = selTopPx.value
 		const selBottom = selBottomPx.value
-		const w = popoverW > 0 ? popoverW : (twoLine.value ? uiPx(290) : uiPx(230))
-		const h = popoverH > 0 ? popoverH : (twoLine.value ? uiPx(100) : uiPx(52))
+		const w = popoverW > 0 ? popoverW : popoverEstimateW.value
+		const h = popoverH > 0 ? popoverH : popoverEstimateH.value
 		// 上下间距避开手柄视觉体：起点柄悬于行顶上方、终点柄圆头三角垂于行底下方（延伸后各 50rpx 设计口径），另留 16rpx 呼吸空隙
 		const visH = uiPx(HANDLE_VISUAL_RPX)
 		const gapUp = visH + uiPx(16)

@@ -14,6 +14,8 @@
  *   paraLineCounts() : number[]   每段行数
  *   paraLineEnds()   : number[]   逐段拼接的行末字符下标（数据坐标，-1 表示该行只有缩进）
  *   paraLineRights() : number[]   逐段拼接的逐行右缘（物理像素，行宽）
+ *   measureParaCharLefts(text, fontSizePx, fontFamilyCss, letterSpacingPx, widthPx) : number[]
+ *       单段逐字左缘实测（物理像素，相对段落原点、各行从 0 起算），按需调用（页面只测被长按的段）
  *
  * 平台约束：
  *   - 需 API 12+（@ohos.graphics.text 的 Paragraph/LineMetrics 起始版本）；低版本在
@@ -118,6 +120,49 @@ export function paraLineEnds() : number[] {
 /** 逐段拼接的逐行右缘（物理像素，行宽） */
 export function paraLineRights() : number[] {
 	return rights
+}
+
+/**
+ * 单段逐字左缘实测（按需调用：只对被长按/拖动的段落测一次，页面侧按段缓存并随排版失效清空）。
+ * 用与 measureParagraphLines 完全同参的排版排「两全角空格 + 段文本」，再逐字取
+ * getRectsForRange(TIGHT) 的左缘。返回值个数 = 段文本长度（物理像素，相对段落原点；左对齐下
+ * 各行都从 0 起算——与页面 charX「行内坐标、换行重启」口径一致）。
+ * 行/列估算无论怎么用行宽锚定，窄字形（数字/引号/破折号）与字体真实推进的差异都会残留半字，
+ * 需要精确划词时以本接口为准。引擎异常或无 rect 返回空数组（调用方回退估算几何）。
+ * 注意：形参不可命名 text（会遮蔽 @kit.ArkGraphics2D 的 text 模块，ArkTS 编译期直接报类型错）
+ */
+export function measureParaCharLefts(src : string, fontSizePx : number, fontFamilyCss : string, letterSpacingPx : number, widthPx : number) : number[] {
+	const out : number[] = []
+	if (src.length == 0 || fontSizePx <= 0 || widthPx <= 0) {
+		return out
+	}
+	const families = parseFamilies(fontFamilyCss)
+	const style : text.TextStyle = {
+		fontSize: fontSizePx,
+		letterSpacing: letterSpacingPx,
+		fontFamilies: families
+	} as text.TextStyle
+	const pStyle : text.ParagraphStyle = {
+		textStyle: style,
+		align: text.TextAlign.LEFT
+	} as text.ParagraphStyle
+	const builder = new text.ParagraphBuilder(pStyle, text.FontCollection.getGlobalInstance())
+	builder.pushStyle(style)
+	builder.addText('　　' + src)
+	builder.popStyle()
+	const para = builder.build()
+	para.layoutSync(widthPx)
+	for (let k = 0; k < src.length; k++) {
+		const r : text.Range = { start: k + 2, end: k + 3 } as text.Range
+		const boxes : text.TextBox[] = para.getRectsForRange(r, text.RectWidthStyle.TIGHT, text.RectHeightStyle.TIGHT)
+		if (boxes.length > 0) {
+			out.push(boxes[0].rect.left)
+		} else {
+			// 个别字符（代理对半个码元等）取不到矩形：沿用上一字左缘，避免整段弃用
+			out.push(out.length > 0 ? out[out.length - 1] : 0)
+		}
+	}
+	return out
 }
 
 /** 单段排版结果（保留接口位）：行数自校正按「整章重排」实现（measureParagraphLines + 修正宽），
