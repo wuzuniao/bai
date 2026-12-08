@@ -15,9 +15,8 @@
 				<text :class="drawerTab == 'bookmark' ? 'drawer-tab-title' : 'drawer-tab-plain'">{{ t('readercomp.tabBookmark') }}</text>
 			</view>
 		</view>
-		<scroll-view class="drawer-list" direction="vertical" :show-scrollbar="false" :scroll-into-view="catalogAnchor" @touchstart="onCatalogTouch">
-			<!-- 切到想法/书签页签时用顶部锚点把共用滚动容器复位到顶部（目录页签按当前章定位） -->
-			<view id="drawer-top"></view>
+		<scroll-view class="drawer-list" direction="vertical" :show-scrollbar="false" :scroll-into-view="catalogAnchor" :scroll-top="catalogScrollTop" @scroll="onCatalogScroll" @touchstart="onCatalogTouch">
+			<!-- 切到想法/书签页签时经 scroll-top 把共用滚动容器复位到顶部（目录页签按当前章定位） -->
 			<!-- 目录页（当前阅读章节蓝色高亮由 activeChapterId 在模板内比较驱动；行高随标题行数自适应，
 			     上下留白固定，长标题完整换行不截断；当前章定位按行 id 走 scroll-into-view） -->
 			<view v-if="open && drawerTab == 'catalog'">
@@ -67,6 +66,8 @@
 	import { spacedChapterTitle } from '@/utils/readerTypes.uts'
 	import type { ReaderTheme } from '@/utils/themeDefs.ts'
 	import BookmarkPanel from '@/components/reader/BookmarkPanel.uvue'
+	import { contentColumnScale } from '@/utils/layout.uts'
+	import { getCurrentInstance } from 'vue'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（阅读器组件文案）
 	import '@/utils/locales/readercomp.uts'
@@ -83,7 +84,9 @@
 	 * 懒渲染：目录页/想法页内容随 open 条件挂载（长篇数百章不常驻 DOM，
 	 * computed 无订阅即不重算）；书签页保持常挂载（书签增删 ref 链常可用）。
 	 * 目录行高自适应（标题可换行，行间留白固定）：不再按固定行高做虚拟列表，
-	 * 当前章定位改回 scroll-into-view（延迟写入 + 二次重试兜住长列表布局未完成的时机）。
+	 * 当前章定位改回 scroll-into-view（延迟写入 + 二次重试兜住长列表布局未完成的时机）；
+	 * 宽屏控制栏整体 scale 后框架的 scroll-into-view 会按缩放比缩水（矩形含缩放、滚动量是
+	 * 布局口径），故跳转后再按实测矩形差校正一次（见 correctCatalogOffset）。
 	 */
 	const props = defineProps<{
 		/** 抽屉可见状态（宿主 v-show 控制显隐；转可见时重置页签/排序） */
@@ -114,16 +117,30 @@
 	const drawerTab = ref('catalog')
 	const orderDesc = ref(false)
 
+	/** 组件实例（setup 同步期捕获：getCurrentInstance 仅 setup 同步期可用，异步回调中调用返回 null） */
+	const self = getCurrentInstance()
+
 	/** 目录定位锚点（scroll-into-view 行 id；打开抽屉/切回目录页签/排序时重设） */
 	const catalogAnchor = ref('')
+	/** 目录列表 scroll-top（px，布局口径）：只写校正量，不随手势回写（避免与惯性滚动打架） */
+	const catalogScrollTop = ref(0)
+	/** 目录列表当前滚动量（px，布局口径）：滚动事件回写，校正时据此把「行相对位移」换算成绝对位置 */
+	let catalogScrollPos = 0
 	/** 定位写入延迟（ms）：目标节点需在目录内容挂载并完成布局后才存在 */
 	const CATALOG_ANCHOR_DELAY_MS = 120
 	/** 定位重试延迟（ms）：长目录首次布局未完成时 scroll-into-view 可能被吞，用户未触摸列表则重设一次 */
 	const CATALOG_ANCHOR_RETRY_MS = 400
+	/** 校正首轮延迟（ms）：等锚点跳转落定后再量目标行位置 */
+	const CATALOG_CORRECT_DELAY_MS = 220
+	/** 校正最大轮次（首轮后残余误差通常已小于 1px，未收敛再补一两轮） */
+	const CATALOG_CORRECT_MAX = 3
 	/** 定位定时器（-1 = 无待执行任务） */
 	let catalogAnchorTimer = -1
 	let catalogAnchorRetryTimer = -1
 	let catalogAnchorRetryResetTimer = -1
+	let catalogCorrectTimer = -1
+	/** 校正轮次 */
+	let catalogCorrectPass = 0
 	/** 用户已触摸目录列表（放弃自动重试，避免把手动滚动拉回当前章） */
 	let catalogTouched = false
 
@@ -153,13 +170,76 @@
 			clearTimeout(catalogAnchorRetryResetTimer)
 			catalogAnchorRetryResetTimer = -1
 		}
+		if (catalogCorrectTimer >= 0) {
+			clearTimeout(catalogCorrectTimer)
+			catalogCorrectTimer = -1
+		}
+	}
+
+	/** 目录列表滚动：记录当前滚动量（布局口径 px，与 scroll-top 同单位） */
+	function onCatalogScroll(e : UniScrollEvent) : void {
+		catalogScrollPos = e.detail.scrollTop
+	}
+
+	/** 锚点跳转后的定位校正：scroll-into-view 由框架按「目标行矩形 - 列表矩形 + 当前滚动量」换算，
+	 *  但宽屏控制栏整体 scale 后矩形是视口口径（含缩放）、滚动量是布局口径，两者混用使跳转距离按
+	 *  缩放比缩水（鸿蒙三屏实测：当前第 79 章只跳到第 33 章附近）。此处按实测矩形差 ÷ 缩放比换算成
+	 *  布局位移后用 scroll-top 补足；窄屏缩放比为 1，量出的残余为 0，行为与改造前一致。 */
+	function correctCatalogOffset() : void {
+		if (catalogTouched || !props.open || drawerTab.value != 'catalog') {
+			return
+		}
+		// 组件内查询须 .in(实例)；.in 变体的回调入参为 any（与不带 in 的重载签名不同），内部再 as NodeInfo 收窄
+		const proxy = self == null ? null : self.proxy
+		if (proxy == null) {
+			return
+		}
+		uni.createSelectorQuery().in(proxy)
+			.select('#catalog-ch-' + props.activeChapterId).boundingClientRect()
+			.select('.drawer-list').boundingClientRect()
+			.exec((res : any) : void => {
+				if (catalogTouched || !props.open || drawerTab.value != 'catalog') {
+					return
+				}
+				const rects = res == null ? null : (res as Array<NodeInfo | null>)
+				if (rects == null || rects.length < 2) {
+					return
+				}
+				const row = rects[0]
+				const list = rects[1]
+				if (row == null || list == null) {
+					return
+				}
+				const k = contentColumnScale()
+				const deltaRaw = (row.top ?? 0) - (list.top ?? 0)
+				const delta = k > 0 ? deltaRaw / k : deltaRaw
+				if (Math.abs(delta) < 1) {
+					return
+				}
+				let next = catalogScrollPos + delta
+				if (next < 0) {
+					next = 0
+				}
+				catalogScrollPos = next
+				// 绑定同值不触发滚动：与上次写入相同则偏 0.5px 再回目标（亚像素差不可见）
+				catalogScrollTop.value = Math.abs(next - catalogScrollTop.value) < 0.01 ? next + 0.5 : next
+				catalogCorrectPass++
+				if (catalogCorrectPass < CATALOG_CORRECT_MAX) {
+					catalogCorrectTimer = setTimeout(() : void => {
+						catalogCorrectTimer = -1
+						correctCatalogOffset()
+					}, 180)
+				}
+			})
 	}
 
 	/** 定位到当前阅读章：清空锚点后延迟写入行 id（目录内容随页签挂载，节点就绪前写入不生效）；
-	 *  首次写入后再延迟重设一次，兜住长目录首次布局较慢的情况（同值不触发滚动，故重设前先清空） */
+	 *  首次写入后再延迟重设一次，兜住长目录首次布局较慢的情况（同值不触发滚动，故重设前先清空），
+	 *  最后按实测矩形差校正宽屏缩放带来的定位缩水 */
 	function locateCatalogAnchor() : void {
 		clearCatalogAnchorTimers()
 		catalogTouched = false
+		catalogCorrectPass = 0
 		catalogAnchor.value = ''
 		const target = 'catalog-ch-' + props.activeChapterId
 		catalogAnchorTimer = setTimeout(() : void => {
@@ -177,6 +257,10 @@
 				catalogAnchorRetryResetTimer = setTimeout(() : void => {
 					catalogAnchorRetryResetTimer = -1
 					catalogAnchor.value = target
+					catalogCorrectTimer = setTimeout(() : void => {
+						catalogCorrectTimer = -1
+						correctCatalogOffset()
+					}, CATALOG_CORRECT_DELAY_MS)
 				}, 30)
 			}, CATALOG_ANCHOR_RETRY_MS)
 		}, CATALOG_ANCHOR_DELAY_MS)
@@ -193,6 +277,10 @@
 			clearTimeout(catalogAnchorRetryResetTimer)
 			catalogAnchorRetryResetTimer = -1
 		}
+		if (catalogCorrectTimer >= 0) {
+			clearTimeout(catalogCorrectTimer)
+			catalogCorrectTimer = -1
+		}
 	}
 
 	/** 抽屉页签切换（切回目录页签时重新定位到当前阅读章；切走时复位共用滚动容器到顶部） */
@@ -204,7 +292,10 @@
 		}
 		clearCatalogAnchorTimers()
 		catalogTouched = true
-		catalogAnchor.value = 'drawer-top'
+		catalogAnchor.value = ''
+		catalogScrollPos = 0
+		// 复位到顶部同样经 scroll-top（scroll-into-view 在宽屏缩放下的距离同样会缩水）；同值不触发滚动
+		catalogScrollTop.value = Math.abs(catalogScrollTop.value) < 0.01 ? 0.5 : 0
 	}
 
 	/** 目录页签排序箭头：阻止冒泡（防触发父级页签切换）后切换正/倒序（重排后重新定位当前章） */

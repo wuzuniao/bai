@@ -3485,6 +3485,11 @@
 						break
 					}
 				}
+				// 当前章与实测视口章对齐：滚动模式连续跨章阅读时 currentChapterId 原只由触底/触顶推进（等于「最近到达章」），
+				// 停在章中不滚动就会滞后于正文，顶栏章名/目录高亮与目录定位都会偏一章；锚点即视口所在章，落定时同步一次
+				if (cid != currentChapterId.value) {
+					currentChapterId.value = cid
+				}
 				if (cid == anchorCid && offset == anchorOffset) {
 					return
 				}
@@ -3685,7 +3690,7 @@
 			return
 		}
 		readingClock.settle(bookId.value, false)
-		// 滚动模式按锚点章回写（currentChapterId 是滚动加载推进的「到达章」，非视口顶所在章）
+		// 滚动模式按锚点章回写（进度真源是视口顶所在章；锚点停滚后与 currentChapterId 已同步，此处仍显式取锚点）
 		updateBookReading(bookId.value, scrollMode.value ? anchorCid : currentChapterId.value)
 	}
 	/** 进度落盘防抖（翻页/切章/滚动定位都是高频调用：整份书籍列表 JSON 重写 + 云端静默上行不必逐次执行） */
