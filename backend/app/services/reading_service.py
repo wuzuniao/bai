@@ -328,15 +328,33 @@ class ReadingService:
                 )
             await db.delete(n)
             migrated = True
+        # 想法「同一选区端点只保留最后一次写入」：历史重复行（改造前多次写入）读取时惰性清理，
+        # 倒序（id 大者为最后一次）保留首见者、更早的重复行删除；正序返回维持原顺序
+        thought_spans: set[tuple[int, int, int, int, int, int]] = set()
+        thoughts: list[ReadingNote] = []
+        for n in reversed(notes):
+            if n.note_type != self.NOTE_TYPE_THOUGHT:
+                continue
+            span = (
+                n.from_cid,
+                n.from_origin,
+                n.from_start,
+                n.to_cid,
+                n.to_origin,
+                n.to_end,
+            )
+            if span in thought_spans:
+                await db.delete(n)
+                migrated = True
+                continue
+            thought_spans.add(span)
+            thoughts.append(n)
+        thoughts.reverse()
         if migrated:
             await db.commit()
         return {
             "underlines": underlines,
-            "thoughts": [
-                ReadingService.thought_to_dict(n)
-                for n in notes
-                if n.note_type == self.NOTE_TYPE_THOUGHT
-            ],
+            "thoughts": [ReadingService.thought_to_dict(n) for n in thoughts],
         }
 
     async def upsert_underline(
@@ -388,9 +406,36 @@ class ReadingService:
     async def create_thought(
         self, db: AsyncSession, user_id: int, book_id: int, data: ThoughtCreate
     ) -> dict[str, Any] | None:
-        """写入想法（含划线文本快照），返回 {id}；书籍不存在返回 None（虚拟书 0 为首页诗，直接放行）"""
+        """写入想法（含划线文本快照）：同一选区端点已有想法则原地更新为最后一次内容、
+        更早的重复行一并删除（同一高亮区域只保留最后一条）；返回 {id}；
+        书籍不存在返回 None（虚拟书 0 为首页诗，直接放行）"""
         if book_id != self.VIRTUAL_BOOK_ID and await self.get_book(db, user_id, book_id) is None:
             return None
+        result = await db.execute(
+            select(ReadingNote)
+            .where(
+                ReadingNote.user_id == user_id,
+                ReadingNote.book_id == book_id,
+                ReadingNote.note_type == self.NOTE_TYPE_THOUGHT,
+                ReadingNote.from_cid == data.from_cid,
+                ReadingNote.from_origin == data.from_origin,
+                ReadingNote.from_start == data.from_start,
+                ReadingNote.to_cid == data.to_cid,
+                ReadingNote.to_origin == data.to_origin,
+                ReadingNote.to_end == data.to_end,
+            )
+            .order_by(ReadingNote.id.asc())
+        )
+        existing = list(result.scalars().all())
+        if existing:
+            note = existing[-1]
+            note.quote = data.quote
+            note.content = data.content
+            # 改造前同一区域多次写入产生的重复行：只保留最后一条
+            for old in existing[:-1]:
+                await db.delete(old)
+            await db.commit()
+            return {"id": note.id}
         note = ReadingNote(
             user_id=user_id,
             book_id=book_id,

@@ -75,7 +75,7 @@ export function upsertUnderline(bookId: number, fromCid: number, fromOrigin: num
 	return request(apiOpts('/api/v1/books/' + bookId + '/notes/underline', 'PUT', data))
 }
 
-/** 写想法（跨章选区定位 + 划线文本快照 + 正文；返回 data.id） */
+/** 写想法（跨章选区定位 + 划线文本快照 + 正文；返回 data.id；同一选区端点已有想法则更新为最后一次内容） */
 export function createThought(bookId: number, fromCid: number, fromOrigin: number, fromStart: number, toCid: number, toOrigin: number, toEnd: number, quote: string, content: string) : Promise<ApiResponse> {
 	const data = {} as UTSJSONObject
 	data['from_cid'] = fromCid

@@ -138,7 +138,7 @@ async def create_thought(
     user_id: int = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """写入想法（跨章选区 + 划线文本快照）"""
+    """写入想法（跨章选区 + 划线文本快照；同一选区端点已有想法则更新为最后一次内容）"""
     result = await svc.create_thought(db, user_id, book_id, data)
     if result is None:
         raise _404()

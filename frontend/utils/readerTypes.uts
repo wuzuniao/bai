@@ -142,6 +142,30 @@ export function spanOfThought(t : Thought) : SelSpan {
 	} as SelSpan
 }
 
+/** 两条想法是否为同一高亮区域（选区端点全等即同一条，与划线同构） */
+function sameThoughtEnds(a : Thought, b : Thought) : boolean {
+	return a.fromCid == b.fromCid && a.fromOrigin == b.fromOrigin && a.fromStart == b.fromStart
+		&& a.toCid == b.toCid && a.toOrigin == b.toOrigin && a.toEnd == b.toEnd
+}
+
+/** 想法列表按高亮区域去重：同一区域只保留最后一次写入（倒序保留首见者，正序输出维持原顺序） */
+function dedupeThoughts(list : Thought[]) : Thought[] {
+	const out : Thought[] = []
+	for (let i = list.length - 1; i >= 0; i--) {
+		let dup = false
+		for (let j = 0; j < out.length; j++) {
+			if (sameThoughtEnds(out[j], list[i])) {
+				dup = true
+				break
+			}
+		}
+		if (!dup) {
+			out.unshift(list[i])
+		}
+	}
+	return out
+}
+
 /** 命中某章某段落某字符位置的想法（长按恢复选区/点击查看想法共用；无命中返回 null） */
 export function thoughtAt(thoughts : Thought[], cid : number, origin : number, charIdx : number) : Thought | null {
 	for (const t of thoughts) {
@@ -367,7 +391,8 @@ function thoughtsFromStored(raw : string) : Thought[] {
 			list.push({ fromCid: fromCid, fromOrigin: fromOrigin, fromStart: fromStart, toCid: toCid, toOrigin: toOrigin, toEnd: toEnd, quote: quote, content: content } as Thought)
 		}
 	}
-	return list
+	// 历史缓存可能已有同一高亮区域的多条记录（旧版每次写入都追加）：读入即收敛为最后一条
+	return dedupeThoughts(list)
 }
 
 /** 书签缓存 JSON → Bookmark 列表 */
@@ -614,7 +639,8 @@ function thoughtsFromCloudData(data : UTSJSONObject) : Thought[] {
 			}
 		})
 	}
-	return list
+	// 服务端已按高亮区域收敛，这里再兜底一层（旧服务端/历史重复行不落缓存）
+	return dedupeThoughts(list)
 }
 
 /**
@@ -786,14 +812,30 @@ export function applySpanUnderlineToStorage(span : SelSpan, add : boolean) : voi
 	}
 }
 
-/** 想法记录写入（当前书籍缓存即写 + 云端静默跟随） */
+/** 想法记录写入（当前书籍缓存即写 + 云端静默跟随）：同一高亮区域（选区端点全等）只保留最后一次写入——
+ *  已有同区记录则原地替换内容并清理更早重复项，选中不同高亮区域才各存一条 */
 export function saveThought(t : Thought) : void {
 	const key = bookScopedKey(THOUGHT_STORAGE_KEY)
 	if (key == null) {
 		return
 	}
 	const list = loadThoughts()
-	list.push(t)
+	// 最后一次出现处原位替换（维持列表顺序），更早的同区历史重复项一并删除
+	let idx = -1
+	for (let i = list.length - 1; i >= 0; i--) {
+		if (sameThoughtEnds(list[i], t)) {
+			if (idx < 0) {
+				idx = i
+			} else {
+				list.splice(i, 1)
+			}
+		}
+	}
+	if (idx >= 0) {
+		list[idx] = t
+	} else {
+		list.push(t)
+	}
 	uni.setStorageSync(key, JSON.stringify(list))
 	// 云端同步条件：锁定的虚拟书 0（首页诗）与真实书同步，离线待同步书籍（负数 id）不同步
 	if (bookLocked && activeBookId >= 0) {
@@ -824,7 +866,7 @@ async function migrateUnderlinesStorage(oldId : number, newId : number) : Promis
 	uni.removeStorageSync(UNDERLINE_STORAGE_KEY + oldId)
 }
 
-/** 想法缓存迁移：逐条云端写入（云端无去重键，仅该类迁移中途失败重试才可能重复） */
+/** 想法缓存迁移：逐条云端写入（云端按选区端点幂等更新，重试不产生重复） */
 async function migrateThoughtsStorage(oldId : number, newId : number) : Promise<void> {
 	const raw = readNoteStorageRaw(THOUGHT_STORAGE_KEY + oldId)
 	if (raw.length == 0) {
@@ -835,7 +877,8 @@ async function migrateThoughtsStorage(oldId : number, newId : number) : Promise<
 		const t = list[i]
 		await createThought(newId, t.fromCid, t.fromOrigin, t.fromStart, t.toCid, t.toOrigin, t.toEnd, t.quote, t.content)
 	}
-	uni.setStorageSync(THOUGHT_STORAGE_KEY + newId, raw)
+	// 写回去重后的列表（历史同区重复项不再保留到新 key）
+	uni.setStorageSync(THOUGHT_STORAGE_KEY + newId, JSON.stringify(list))
 	uni.removeStorageSync(THOUGHT_STORAGE_KEY + oldId)
 }
 
@@ -863,11 +906,11 @@ export async function relocateBookNotes(oldId : number, newId : number) : Promis
 	}
 }
 
-/** 想法去重比对：选区端点与内容完全一致视为同一条（云端想法无去重键，回补仅推差集防重复） */
+/** 想法回补比对：选区端点与内容完全一致视为已回补（云端按端点幂等更新，内容不同才需重推） */
 function containsThought(list : Thought[], t : Thought) : boolean {
 	for (let i = 0; i < list.length; i++) {
 		const c = list[i]
-		if (c.fromCid == t.fromCid && c.fromOrigin == t.fromOrigin && c.fromStart == t.fromStart && c.toCid == t.toCid && c.toOrigin == t.toOrigin && c.toEnd == t.toEnd && c.content == t.content) {
+		if (sameThoughtEnds(c, t) && c.content == t.content) {
 			return true
 		}
 	}
@@ -876,8 +919,8 @@ function containsThought(list : Thought[], t : Thought) : boolean {
 
 /**
  * 登录回补（复用云端行的离线书）：把本地缓存笔记推回云端。
- * 划线逐段 upsert、书签整表替换均幂等可全量重推；想法云端无去重键，
- * 与传入的云端已有列表按去重键比对，仅推本地有而云端无的差集。
+ * 划线/想法均按选区端点 upsert（想法只保留最后一条）、书签整表替换，均幂等可全量重推；
+ * 想法与传入的云端已有列表按「端点 + 内容」比对，仅推本地新增/改写的差集。
  * 任一推送失败即抛错（调用方保持 dirty 待下次回补，已成功类型幂等不产生重复）
  */
 export async function repushBookNotes(bookId : number, cloudThoughts : Thought[]) : Promise<void> {

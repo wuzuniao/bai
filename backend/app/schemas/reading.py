@@ -97,7 +97,8 @@ class UnderlineUpsert(BaseModel):
 
 
 class ThoughtCreate(BaseModel):
-    """想法写入（跨章选区定位 + 划线文本快照 + 正文；文本经清洗器净化收口）"""
+    """想法写入（跨章选区定位 + 划线文本快照 + 正文；文本经清洗器净化收口；
+    同一选区端点只保留最后一次写入）"""
 
     from_cid: int = Field(ge=0, le=100000)
     from_origin: int = Field(ge=0, le=1000000)
