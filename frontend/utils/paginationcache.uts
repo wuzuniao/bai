@@ -31,9 +31,13 @@ type SavedLayout = {
 	headerH : number
 }
 
-/** 排版签名（同签名才可复用断行结果） */
+/** 排版签名（同签名才可复用断行结果）。
+ *  VERSION 参与签名：测量口径本身变化（如字距归零、文本 locale 取 ROOT 修正引号推进宽）时递增，
+ *  使旧口径落盘的断行/字缘整体失效，避免旧缓存继续驱动分页与划词几何 */
+const SIGNATURE_VERSION = 'v3'
+
 export function layoutSignature(fontSize : number, fontFamily : string, letterSpacingPx : number, widthPx : number, pixelRatio : number) : string {
-	return fontSize.toString() + '|' + fontFamily + '|' + letterSpacingPx.toString() + '|' + Math.round(widthPx).toString() + '|' + pixelRatio.toString()
+	return SIGNATURE_VERSION + '|' + fontSize.toString() + '|' + fontFamily + '|' + letterSpacingPx.toString() + '|' + Math.round(widthPx).toString() + '|' + pixelRatio.toString()
 }
 
 /** 单章缓存键 */

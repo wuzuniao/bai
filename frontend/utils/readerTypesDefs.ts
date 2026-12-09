@@ -117,7 +117,7 @@ export type TextMetrics = {
 	perLine: number
 	/** 行高（px） */
 	lineH: number
-	/** 自然字距（=字号；0.4rpx 字距在原生渲染实测未生效，按 APP 端实测每行字数校准） */
+	/** 自然字距（=字号；APP-ANDROID 正文不设 letter-spacing，测量与渲染同为纯字号口径） */
 	charW: number
 	/** 满行实际字距（正文两端对齐拉伸后按行宽均分） */
 	fullCharW: number

@@ -641,6 +641,12 @@
 			let endRow = ec[0]
 			// 段落绝对行号：toLineEnds/toLineRights 是整段逐行数组，切片口径行号须加回切片起始行
 			const absEndRow = toLineEnds != null ? ec[0] + absLineOf(toSliceFrom, toLineEnds) : -1
+			// 终点字符恰为所在行末字符：charX[末字+1] 是下一行首字左缘（续行首字 x=0），
+			// 直接采用会把尾柄甩回段落左缘（表现为「终点柄掉到下一行行首」）；行末右缘须取该行真实行右界
+			let endAtRowEnd = false
+			if (toLineEnds != null && absEndRow >= 0 && absEndRow < toLineEnds.length && span.toEnd == toLineEnds[absEndRow]) {
+				endAtRowEnd = true
+			}
 			let startX = fpLeft + (fromSliceFrom == 0 && startRow == 0 ? m.indentPx : 0) + sc[1] * spacingOfRow(sc[1], m.perLine)
 			let endX = epLeft + (toSliceFrom == 0 && endRow == 0 ? m.indentPx : 0) + (ec[1] + 1) * spacingOfRow(ec[1], m.perLine)
 			// 选区终点恰在原生行尾时直接吸附真实行右缘，消除按均分列宽估算的末端误差
@@ -663,14 +669,15 @@
 				startX = fpLeft + fromCharX[span.fromStart]
 			}
 			const endBound = span.toEnd + 1
-			if (toCharX != null && endBound >= 0 && endBound < toCharX.length) {
+			// 行末字符不取 charX：下一个边界属于下一行（x=0），会把尾柄拉回段首
+			if (!endAtRowEnd && toCharX != null && endBound >= 0 && endBound < toCharX.length) {
 				endX = epLeft + toCharX[endBound]
 			}
 			// #endif
-			// #ifdef APP-HARMONY || APP-IOS
-			// 鸿蒙/iOS 没有逐字实测，charX 是按行宽反推的估算字格：行末字符的右缘必须落回原生行右界
-			// （该端唯一实测可信的 X），否则估算残差会把尾柄推进字里——必须在 charX 覆盖之后做
-			if (toLineEnds != null && toLineRights != null && absEndRow >= 0 && absEndRow < toLineEnds.length && absEndRow < toLineRights.length && span.toEnd == toLineEnds[absEndRow]) {
+			// #ifdef APP-ANDROID || APP-HARMONY || APP-IOS
+			// 行末字符右缘一律落回真实行右界：Android 的 charX 在该处是下一行首字 x=0（估算/实测同病），
+			// 鸿蒙/iOS 的 charX 还是按行宽反推的估算字格、残差同样靠该行右界收敛——必须在 charX 覆盖之后做
+			if (endAtRowEnd && toLineRights != null && absEndRow < toLineRights.length) {
 				endX = epLeft + (toLineRights[absEndRow] ?? 0)
 			}
 			// #endif
