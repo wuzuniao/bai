@@ -735,6 +735,12 @@
 	/** 划线段点击协调标志：段落 click 先于父级 content click（微信端无有效 stopPropagation，用标志让父级跳过本次） */
 	let paragraphTapHandled = false
 
+	/** 本次触摸序号（手势起点递增）与「段落异步判定已执行正文点击行为」的触摸序号：
+	 *  Android 实测段落 selectorQuery 回调先于父级 click 到达——异步回调补执行菜单切换后，
+	 *  同一次单击的父级 click 必须跳过，否则切换两次＝控制框一闪即隐（单击唤不出） */
+	let tapSeq = 0
+	let contentTapDoneSeq = -1
+
 	/** 想法查看卡片关闭通知：复位划线段点击协调标志（卡片遮罩期间标志残留会吞掉关闭后首次点击） */
 	function onThoughtViewClosed() : void {
 		paragraphTapHandled = false
@@ -877,6 +883,8 @@
 	 *  同时写 pullSettling（§11）与 flipSettling/touchStartX/touchStartY/flipGesturePrepared（本节），
 	 *  故声明置于 §12 状态之后（vdom 引擎先定义后使用全序） */
 	function handleGestureStart(x : number, y : number) : void {
+		// 新手势序列：递增触摸序号（上一轮段落异步判定/抑制标记不得作用于本次单击）
+		tapSeq++
 		pullSettling.value = false
 		flipSettling.value = false
 		flipGesturePrepared = false
@@ -4530,19 +4538,8 @@
 			scheduleResizeReload(resizePendingW, '/pages/reading/reader?bookId=' + bookId.value)
 		}, 300)
 	})
-	/** 点击正文空白（Stitch: 划线段点击已处理→跳过；想法查看卡片由其全屏遮罩自行拦截点击关闭；抽屉打开→收起；划词激活→清除；设置展开→收起；否则切换菜单显隐） */
-	function onContentTap() : void {
-		// 正文划线段 click 已处理（含纯划线吞点击）：跳过本次父级点击（先于抑制标记判断：
-		// 划线段点击的异步回调还会再进本函数一次，由那次消费抑制标记，避免同一点击被放行两次）
-		if (paragraphTapHandled) {
-			paragraphTapHandled = false
-			return
-		}
-		// 手势位移已消费时吞掉随后合成的 click（翻页/下拉书签后不再弹出控制框，只有无位移的单击才切换菜单显隐）
-		if (gestureClickSuppressed) {
-			gestureClickSuppressed = false
-			return
-		}
+	/** 正文单击行为本体（父级 click 与段落异步放行共用）：抽屉→收起；划词→清除；设置→收起；否则切换菜单显隐 */
+	function applyContentTap() : void {
 		if (drawerOpen.value) {
 			closeDrawer()
 			menuVisible.value = true
@@ -4561,6 +4558,37 @@
 			settingsOpen.value = false
 		}
 	}
+	/** 点击正文空白（Stitch: 划线段点击已处理→跳过；想法查看卡片由其全屏遮罩自行拦截点击关闭；抽屉打开→收起；划词激活→清除；设置展开→收起；否则切换菜单显隐） */
+	function onContentTap() : void {
+		// 本次触摸的正文点击行为已由段落异步判定执行（Android 端 selectorQuery 回调先于父级 click）：跳过重复切换
+		if (contentTapDoneSeq == tapSeq) {
+			contentTapDoneSeq = -1
+			return
+		}
+		// 正文划线段 click 已处理（含纯划线吞点击）：跳过本次父级点击（先于抑制标记判断：
+		// 划线段点击的异步回调还会再进本函数一次，由那次消费抑制标记，避免同一点击被放行两次）
+		if (paragraphTapHandled) {
+			paragraphTapHandled = false
+			return
+		}
+		// 手势位移已消费时吞掉随后合成的 click（翻页/下拉书签后不再弹出控制框，只有无位移的单击才切换菜单显隐）
+		if (gestureClickSuppressed) {
+			gestureClickSuppressed = false
+			return
+		}
+		applyContentTap()
+	}
+	/** 段落点击未命中划线/想法时的放行：先清协调标志，再执行正文单击行为，并登记本次触摸
+	 *  （父级 click 随后才到达时由 onContentTap 跳过；微信端父级 click 已先到并消费标志，登记无害） */
+	function passThroughParaTap(seq : number) : void {
+		paragraphTapHandled = false
+		if (gestureClickSuppressed) {
+			gestureClickSuppressed = false
+			return
+		}
+		contentTapDoneSeq = seq
+		applyContentTap()
+	}
 	/** 点击正文段落（100% 可靠的 view 载体）：段落含划线/想法时吞掉父级点击，异步按点击坐标精判——命中想法弹查看面板，命中纯划线无展示，未命中自动补执行父级点击行为；
 	 *  想法命中不要求该字符落在划线内（撤销划线后想法仍存在并继续渲染），否则这类想法会「看得见、点不开」；
 	 *  from/to 为本页渲染的整段字符切片区间（流式分页段落可跨页），切片内行列换算后加 from 偏移对齐划线/想法的整段坐标 */
@@ -4575,14 +4603,15 @@
 			return
 		}
 		paragraphTapHandled = true
+		// 触摸序号在按下的手势起点已确定：异步回调可能晚于下一次触摸到达，登记必须用点击发生时的序号
+		const seq = tapSeq
 		const clientX = pe.clientX
 		const clientY = pe.clientY
 		uni.createSelectorQuery().select(selectionParaId(origin, cid)).boundingClientRect((res : any) : void => {
 			const rect = res == null ? null : (res as NodeInfo | null)
 			if (rect == null || selSpan.value != null) {
 				// 查询失败或已进入划词状态：放行父级点击
-				paragraphTapHandled = false
-				onContentTap()
+				passThroughParaTap(seq)
 				return
 			}
 			const charIdx = charIndexOfRect(rect, clientX, clientY, from, to)
@@ -4605,8 +4634,7 @@
 			}
 			if (!inUl) {
 				// 点击段落内既非划线也非想法：补执行父级点击行为（菜单/清选区等）
-				paragraphTapHandled = false
-				onContentTap()
+				passThroughParaTap(seq)
 			}
 		}).exec()
 	}
