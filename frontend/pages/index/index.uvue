@@ -112,7 +112,7 @@
 	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, underlineAt, underlineRangesIn, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PoemLine } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
-	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX } from '@/utils/layout.uts'
+	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX, winBottomInset, bottomInsetLayoutPx, viewportHeightPx } from '@/utils/layout.uts'
 	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
 	// #ifdef MP-WEIXIN
@@ -133,18 +133,19 @@
 	/** 导航缩放条带（px，布局口径）：多屏时整条带按 480/CONTENT_CAP 缩放并把布局高放大，
 	 *  使导航视觉尺寸与其他页一致；窄屏不缩放，仅按列宽口径给出条带高。
 	 *  条带贴页面底边、以底边为缩放原点（内容可滚到导航之下，导航始终浮在内容之上）。
-	 *  高度取 160rpx：必须容得下导航本体（胶囊 104rpx + 底距 46rpx），否则条带高度会挤压胶囊、
-	 *  导航比别的页矮一截；160rpx 下条带顶端只比胶囊顶高 10rpx，不会额外遮挡诗句正文 */
-	const NAV_STRIP_RPX = 160
+	 *  高度取 112rpx：必须容得下导航本体（胶囊 84rpx + 底距 18rpx），否则条带高度会挤压胶囊、
+	 *  导航比别的页矮一截；另加系统底部安全区（导航已抬到系统任务栏之上，条带须同步让位，
+	 *  否则越界部分在 App 端会被父层裁掉、点击失效） */
+	const NAV_STRIP_RPX = 112
 	const navStripStyle = computed(() : string => {
 		const k = canvasScale()
 		const w = canvasLayoutW()
 		// 条带高与导航自身尺寸同口径（列宽），折叠/旋转后不会停在旧窗口宽
-		const columnH = Math.round(NAV_STRIP_RPX * Math.min(w, CONTENT_CAP_PX) / 750)
+		const columnH = Math.round(NAV_STRIP_RPX * Math.min(w, CONTENT_CAP_PX) / 750) + Math.round(bottomInsetLayoutPx())
 		if (k >= 1) {
 			return 'height:' + columnH + 'px'
 		}
-		return 'width:' + w + 'px;height:' + Math.ceil(NAV_STRIP_RPX * w / 750) + 'px;margin-left:' + ((w - w * k) / 2) + 'px;transform:scale(' + k + ');transform-origin:0% 100%'
+		return 'width:' + w + 'px;height:' + Math.ceil(NAV_STRIP_RPX * w / 750 + bottomInsetLayoutPx()) + 'px;margin-left:' + ((w - w * k) / 2) + 'px;transform:scale(' + k + ');transform-origin:0% 100%'
 	})
 	initWindowMetrics()
 
@@ -165,8 +166,9 @@
 	}
 	// #endif
 	topInset.value = initialTop
-	pageW.value = initialWin.windowWidth
-	pageH.value = initialWin.windowHeight
+	// 尺寸取 layout 全局口径（已剔掉页面切换瞬间窗口高度少一条系统栏的脏值）
+	pageW.value = canvasLayoutW()
+	pageH.value = viewportHeightPx()
 
 	// 微信小程序分享：转发好友与朋友圈（朋友圈封面统一 /static/share-cover.png，复制自 yao 项目）
 	/** 气泡分享卡片预生成的封面路径（服务端 URL 优先；''=未就绪）。Android 端分享长图导出
@@ -245,8 +247,12 @@
 	const META_LH_U = 1.7
 	const HEAD_GAP_U = 0.8
 	const HEADER_U = TITLE_FONT_U * TITLE_LH_U + META_FONT_U * META_LH_U + HEAD_GAP_U
-	/** 导航占位（rpx 设计值，按列宽换算视觉尺寸）：胶囊顶（底距 46 + 胶囊高 104）+ 与正文间距 20 */
+	/** 导航占位（rpx 设计值，按列宽换算视觉尺寸）：胶囊顶（底距 18 + 胶囊高 84）+ 与正文间距；
+	 *  另加系统底部安全区（视口 px）——导航已抬到系统任务栏之上，占位须同步，末行诗句才能滚到胶囊之上。
+	 *  窄屏沿用 170（胶囊顶 102 + 20 间距 + 48 余量，卡片上下留白更从容）；
+	 *  多屏画布（窗口宽 > CONTENT_CAP_PX）收紧到 114（102 + 12 间距），把让出的竖向空间交给诗词卡片放大 */
 	const NAV_RESERVE_RPX = 170
+	const NAV_RESERVE_RPX_WIDE = 114
 
 	/** 手机档判定（窗口宽）：宽档回到设计外边距 */
 	const isPhoneCard = computed<boolean>(() : boolean => pageW.value < PHONE_WIN_W)
@@ -280,8 +286,12 @@
 	const twoSentencesPerRow = computed(() : boolean => unitsPerLine.value > LINE_CHAR_COUNT)
 	/** 渲染行数（诗 16 句两两并排 = 8 行） */
 	const rowCount = computed(() : number => twoSentencesPerRow.value ? 8 : 16)
-	/** 导航视觉占位（px）：导航在缩放条带内，视觉尺寸只由列宽决定（折叠/旋转后同样正确） */
-	const navReserve = computed<number>(() : number => Math.round(NAV_RESERVE_RPX * Math.min(pageW.value, CONTENT_CAP_PX) / 750))
+	/** 导航视觉占位（px）：导航在缩放条带内，视觉尺寸只由列宽决定（折叠/旋转后同样正确）。
+	 *  多屏画布下取收紧值，让诗词卡片吃到导航下沉与占位收窄让出的空间 */
+	const navReserve = computed<number>(() : number => {
+		const rpx = pageW.value > CONTENT_CAP_PX ? NAV_RESERVE_RPX_WIDE : NAV_RESERVE_RPX
+		return Math.round(rpx * Math.min(pageW.value, CONTENT_CAP_PX) / 750) + Math.round(winBottomInset.value)
+	})
 	/** 卡片可用区高度：页面高 - 顶部状态栏留白 - 导航占位 */
 	const availH = computed<number>(() : number => Math.max(160, pageH.value - topInset.value - navReserve.value))
 	/** 正文可用高度（高度约束换算字号用）：可用区 - 上下内边距 */
@@ -850,12 +860,16 @@
 	function syncViewport() : void {
 		const win = uni.getWindowInfo()
 		syncWindowMetrics()
-		// 卡片尺寸随窗口宽高自适应（poemMetrics 是 computed，随 unitW 自动重建），仅需更新窗口尺寸
-		if (win.windowWidth == pageW.value && win.windowHeight == pageH.value) {
+		// 卡片尺寸随窗口宽高自适应（poemMetrics 是 computed，随 unitW 自动重建），仅需更新窗口尺寸。
+		// 高度取 layout 全局口径：页面切换瞬间 getWindowInfo().windowHeight 会少一条系统栏（实测 672 vs 720），
+		// 直接用会让诗词卡片整体重排一次
+		const w = canvasLayoutW()
+		const h = viewportHeightPx()
+		if (w == pageW.value && h == pageH.value) {
 			return
 		}
-		pageW.value = win.windowWidth
-		pageH.value = win.windowHeight
+		pageW.value = w
+		pageH.value = h
 		// 顶部留白同样按新状态栏高度重算（折叠/旋转后状态栏可能变化）
 		if (win.statusBarHeight > 0) {
 			topInset.value = win.statusBarHeight + 16

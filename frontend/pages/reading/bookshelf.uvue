@@ -1431,9 +1431,10 @@
 		box-sizing: border-box;
 		padding-left: 38rpx;
 		padding-right: 38rpx;
-		/* 底部留白与首页一致（196rpx）：覆盖悬浮导航胶囊顶（约屏底上方 150rpx）+ 46rpx 间隙；
-		   固定值写在滚动内容上，内容增多出现滚动后间距不变 */
-		padding-bottom: 196rpx;
+		/* 底部留白：覆盖悬浮导航胶囊顶（底距 26 + 胶囊高 84 = 110rpx）+ 系统底部安全区
+		   （导航已抬到系统任务栏之上，App 端约 48dp = 75rpx）+ 间隙；固定值写在滚动内容上，
+		   内容增多出现滚动后间距不变 */
+		padding-bottom: 250rpx;
 		flex-direction: column;
 	}
 

@@ -24,6 +24,10 @@ export const READER_DESIGN_W = 390
  *  窄屏（窗口宽 ≤ 设计宽）时画布不介入，页面行为与改造前一致。 */
 export const winW = ref(0)
 export const winH = ref(0)
+/** 底部系统安全区高度（px，视口口径）：App = 底部系统栏/任务栏/手势条高度，其余端恒 0。
+ *  自绘底部控件（BottomNavBar）据此抬到系统图标之上——否则悬浮导航压在系统任务栏上，
+ *  点导航会顶起系统任务栏、触发窗口尺寸变化。只在 App 生效（小程序/H5 由各端自身处理）。 */
+export const winBottomInset = ref(0)
 /** 当前页设计画布列宽（px）：由 initWindowMetrics(cap) 按页设置，默认 CONTENT_CAP_PX */
 export const canvasCap = ref(CONTENT_CAP_PX)
 let winSyncInited = false
@@ -32,7 +36,29 @@ let winSyncInited = false
 export function syncWindowMetrics() : void {
 	const wi = uni.getWindowInfo()
 	winW.value = wi.windowWidth
-	winH.value = wi.windowHeight
+	let h = wi.windowHeight
+	let bottomInset = 0
+	// #ifdef APP
+	// App 端页面全部自定义导航（页面自 y=0 铺满屏幕），页面下缘即屏幕下缘。
+	// 页面切换瞬间 getWindowInfo() 会短暂返回错误组合：windowHeight = 安全区高（少一整条底部
+	// 系统栏）、safeAreaInsets.bottom = 0、safeArea.bottom = 屏幕底。vivo 折叠屏双屏展开实测：
+	// 672 / 0 / 720，而窗口实际 720——直接采用会让设计画布矮 48px、底部导航上下跳动。
+	// 故 inset 为 0 且 windowHeight 低于 safeArea.bottom 一个系统栏高度内时，以 safeArea.bottom 为准；
+	// 键盘弹出时 windowHeight 缩小数百 px，差值远超 80，不受此校正影响。
+	if (wi.windowTop <= 0 && wi.safeAreaInsets.bottom <= 0) {
+		const delta = wi.safeArea.bottom - h
+		if (delta > 0 && delta <= 80) {
+			h = wi.safeArea.bottom
+		}
+	}
+	bottomInset = wi.safeAreaInsets.bottom
+	if (bottomInset <= 0 && h != wi.windowHeight) {
+		// 上述瞬时错误态里 inset 同样是脏值，保留上一次有效值，避免导航在切换瞬间下跳
+		bottomInset = winBottomInset.value
+	}
+	// #endif
+	winBottomInset.value = bottomInset
+	winH.value = h
 }
 
 /** 启动窗口尺寸补读（幂等）：App 端页面 setup 时窗口可能尚未稳定（鸿蒙启动旋转、折叠切换），
@@ -141,6 +167,12 @@ export function contentColumnScale() : number {
  *  注意：本函数只收口「尺寸」，不限制版心宽度——阅读页正文与控制栏均铺满全屏。 */
 export function columnRpxToPx(rpx : number) : number {
 	return rpxToPx(rpx) * contentColumnScale()
+}
+
+/** 底部系统安全区 → 画布布局口径 px（画布内元素用：画布被 transform 缩放，布局 px 需按缩放比还原）。
+ *  窄屏（不缩放）时与视口口径相同。 */
+export function bottomInsetLayoutPx() : number {
+	return winBottomInset.value / contentColumnScale()
 }
 
 /**

@@ -22,7 +22,7 @@
 
 <script setup lang="uts">
 	import type { BottomNavItem } from './navItemDefs.ts'
-	import { rpxToPx } from '@/utils/layout.uts'
+	import { rpxToPx, bottomInsetLayoutPx } from '@/utils/layout.uts'
 	import { TAB_ROUTE_HOME, TAB_ROUTE_BOOKSHELF, TAB_ROUTE_SETTINGS } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（底部导航文案）
@@ -35,24 +35,24 @@
 			key: 'home',
 			icon: '/static/icons/home.svg',
 			iconActive: '/static/icons/home-active.svg',
-			iconWidth: 31,
-			iconHeight: 31,
+			iconWidth: 28,
+			iconHeight: 28,
 			path: TAB_ROUTE_HOME
 		} as BottomNavItem,
 		{
 			key: 'bookshelf',
 			icon: '/static/icons/bookshelf.svg',
 			iconActive: '/static/icons/bookshelf-active.svg',
-			iconWidth: 38,
-			iconHeight: 38,
+			iconWidth: 34,
+			iconHeight: 34,
 			path: TAB_ROUTE_BOOKSHELF
 		} as BottomNavItem,
 		{
 			key: 'mine',
 			icon: '/static/icons/mine.svg',
 			iconActive: '/static/icons/mine-active.svg',
-			iconWidth: 31,
-			iconHeight: 31,
+			iconWidth: 28,
+			iconHeight: 28,
 			path: TAB_ROUTE_SETTINGS
 		} as BottomNavItem
 	]
@@ -82,22 +82,24 @@
 	 *  原因：App 端 rpx 在页面创建时按当时窗口宽换算并固化，折叠展开/旋转后已存在页面的 rpx
 	 *  不会重算（首页是常驻根页、不会重建，切到别的尺寸后导航会明显偏大/偏小）；
 	 *  本组 computed 依赖 layout.uts 的 winW（onResize 时更新），窗口尺寸一变即按新宽重算。
-	 *  这些 px 是「布局口径」——导航在页面设计画布/首页缩放条带内，仍由外层 transform 缩放。 */
+	 *  这些 px 是「布局口径」——导航在页面设计画布/首页缩放条带内，仍由外层 transform 缩放。
+	 *  底距额外加系统底部安全区（winBottomInset）：悬浮导航压在系统任务栏/手势条上是实测缺陷
+	 *  （点导航会顶起任务栏、窗口随之变矮），抬到系统图标之上后位置也稳定。 */
 	const rpxPx = computed<number>(() : number => rpxToPx(1))
-	/** 定位层：底距 46rpx */
-	const layerStyle = computed<string>(() : string => 'bottom:' + Math.round(rpxPx.value * 46) + 'px')
-	/** 胶囊容器：padding 13rpx 20rpx */
-	const pillStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 13) + 'px ' + Math.round(rpxPx.value * 20) + 'px')
-	/** 导航项左右外边距 12rpx（英文文案较宽，收紧边距保证中英文均收进胶囊宽度） */
-	const btnMarginStyle = computed<string>(() : string => ';margin-left:' + Math.round(rpxPx.value * 12) + 'px;margin-right:' + Math.round(rpxPx.value * 12) + 'px')
-	/** 激活项：padding 20rpx 30rpx */
-	const btnActiveStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 20) + 'px ' + Math.round(rpxPx.value * 30) + 'px' + btnMarginStyle.value)
-	/** 未激活项：padding 20rpx 22rpx */
-	const btnIdleStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 20) + 'px ' + Math.round(rpxPx.value * 22) + 'px' + btnMarginStyle.value)
-	/** 文案：字号 27rpx / 行高 38rpx（激活项左侧间距 15rpx，未激活 12rpx） */
-	const textStyleBase = computed<string>(() : string => 'font-size:' + Math.round(rpxPx.value * 27) + 'px;line-height:' + Math.round(rpxPx.value * 38) + 'px')
-	const textActiveStyle = computed<string>(() : string => textStyleBase.value + ';margin-left:' + Math.round(rpxPx.value * 15) + 'px')
-	const textIdleStyle = computed<string>(() : string => textStyleBase.value + ';margin-left:' + Math.round(rpxPx.value * 12) + 'px')
+	/** 定位层：底距 18rpx + 系统底部安全区（多屏下胶囊与系统任务栏间隙约 11dp） */
+	const layerStyle = computed<string>(() : string => 'bottom:' + Math.round(rpxPx.value * 18 + bottomInsetLayoutPx()) + 'px')
+	/** 胶囊容器：padding 10rpx 18rpx */
+	const pillStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 10) + 'px ' + Math.round(rpxPx.value * 18) + 'px')
+	/** 导航项左右外边距 10rpx（英文文案较宽，收紧边距保证中英文均收进胶囊宽度） */
+	const btnMarginStyle = computed<string>(() : string => ';margin-left:' + Math.round(rpxPx.value * 10) + 'px;margin-right:' + Math.round(rpxPx.value * 10) + 'px')
+	/** 激活项：padding 15rpx 26rpx */
+	const btnActiveStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 15) + 'px ' + Math.round(rpxPx.value * 26) + 'px' + btnMarginStyle.value)
+	/** 未激活项：padding 15rpx 18rpx */
+	const btnIdleStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 15) + 'px ' + Math.round(rpxPx.value * 18) + 'px' + btnMarginStyle.value)
+	/** 文案：字号 27rpx / 行高 34rpx（行高 ≥1.25 倍字号，App 原生端不裁字顶；激活项左侧间距 14rpx，未激活 10rpx） */
+	const textStyleBase = computed<string>(() : string => 'font-size:' + Math.round(rpxPx.value * 27) + 'px;line-height:' + Math.round(rpxPx.value * 34) + 'px')
+	const textActiveStyle = computed<string>(() : string => textStyleBase.value + ';margin-left:' + Math.round(rpxPx.value * 14) + 'px')
+	const textIdleStyle = computed<string>(() : string => textStyleBase.value + ';margin-left:' + Math.round(rpxPx.value * 10) + 'px')
 	/** 图标尺寸（逐项 rpx 宽度/高度换算，与 items 顺序对应） */
 	const iconStyles = computed<string[]>(() : string[] => {
 		const r = rpxPx.value
