@@ -52,11 +52,30 @@
 				</view>
 			</view>
 
-			<!-- 阅读时长分布（周=逐日条形 / 月=实际月历灰度 / 年=逐月条形） -->
+			<!-- 阅读时长分布（周=逐日阅读区间横线 / 月=实际月历灰度 / 年=逐月条形） -->
 			<view class="card">
 				<text class="card-title">{{ tr('stats.distTitle') }}</text>
-				<!-- 条形图（周/年）：右侧纵坐标刻度 -->
-				<view v-if="period != 'month'" class="chart-wrap">
+				<!-- 周：横轴 0-24 小时、纵轴实际日期（左侧），当日每段阅读起止时间画为一条横线 -->
+				<view v-if="period == 'week'" class="day-chart">
+					<view v-for="(row, ri) in dayRows" :key="ri" class="day-row">
+						<text class="day-row-date">{{ row.date }}</text>
+						<view class="day-row-track">
+							<view v-for="(seg, si) in row.segs" :key="si" class="day-seg" :style="seg.style"></view>
+						</view>
+					</view>
+					<view class="day-axis">
+						<view class="day-axis-date"></view>
+						<view class="day-axis-track">
+							<view class="day-axis-cell"><text class="day-tick">{{ tf('stats.hourTick', ['0']) }}</text></view>
+							<view class="day-axis-cell"><text class="day-tick">{{ tf('stats.hourTick', ['6']) }}</text></view>
+							<view class="day-axis-cell"><text class="day-tick">{{ tf('stats.hourTick', ['12']) }}</text></view>
+							<view class="day-axis-cell"><text class="day-tick">{{ tf('stats.hourTick', ['18']) }}</text></view>
+							<text class="day-tick day-tick-end">{{ tf('stats.hourTick', ['24']) }}</text>
+						</view>
+					</view>
+				</view>
+				<!-- 条形图（年）：右侧纵坐标刻度 -->
+				<view v-else-if="period == 'year'" class="chart-wrap">
 					<view class="chart">
 						<view v-for="(p, i) in trendBars" :key="i" class="chart-col">
 							<view class="chart-area">
@@ -167,7 +186,8 @@
 	 * 数据来自业务后端 GET /api/v1/reading/report（周期周/月/年综合报表）；
 	 * 未登录时以本地数据兜底（暂存会话流水/书架缓存/笔记缓存构造同构报表）。
 	 * 时长趋势与指标来自 reading_daily_stats（聚合真源），书籍榜与时段分布来自
-	 * reading_sessions 明细账；柱状图为纯 view 实现（底部对齐填充块，无渐变）。
+	 * reading_sessions 明细账；周粒度为逐日阅读区间横线图（0-24 小时横轴 + 日期纵轴，
+	 * 区间来自 report.trend[].ranges），其余柱状图/月历为纯 view 实现（无渐变）。
 	 * 排行视图经 GET /api/v1/reading/ranking 按当前所选周期分页懒加载（触底翻页），
 	 * 未登录不展示排行（本地无他人数据，无兜底）。
 	 */
@@ -202,6 +222,17 @@
 		dark: boolean
 	}
 
+	/** 周分布图单日行（date=实际日期；segs=当日各段阅读区间横线） */
+	type DayRow = {
+		date: string
+		segs: SegCell[]
+	}
+
+	/** 周分布图横线段（style 内联 left/width 百分比） */
+	type SegCell = {
+		style: string
+	}
+
 
 
 	const PERIOD_TABS: PeriodTab[] = [
@@ -234,6 +265,8 @@
 	const trendBars = ref<BarCell[]>([])
 	const yTicks = ref<string[]>(['', '', '', '', ''])
 	const calendarCells = ref<CalCell[]>([])
+	/** 周粒度分布图逐日行（日期纵轴 × 0-24 小时横轴） */
+	const dayRows = ref<DayRow[]>([])
 	const peakText = ref('')
 	const bookList = ref<BookRow[]>([])
 	const hourBars = ref<BarCell[]>([])
@@ -451,6 +484,18 @@
 		total: number
 	}
 
+	/** 单段阅读区间（当日 0-24 小时分钟刻度） */
+	type MinuteRange = {
+		start: number
+		end: number
+	}
+
+	/** 单日阅读区间归桶 */
+	type DayRangeBucket = {
+		key: string
+		items: MinuteRange[]
+	}
+
 	function addToBuckets(buckets : MinuteBucket[], key : string, mins : number) : void {
 		for (let i = 0; i < buckets.length; i++) {
 			if (buckets[i].key == key) {
@@ -468,6 +513,73 @@
 			}
 		}
 		return 0
+	}
+
+	/** 'YYYY-MM-DD HH:mm:ss' → 当日 0-24 小时分钟刻度 */
+	function minuteOfDay(ts : string) : number {
+		if (ts.length < 16) {
+			return 0
+		}
+		return parseInt(ts.substring(11, 13)) * 60 + parseInt(ts.substring(14, 16))
+	}
+
+	/** 同日阅读区间归桶（本地兜底报表用，渲染时再合并） */
+	function addRange(buckets : DayRangeBucket[], key : string, start : number, end : number) : void {
+		for (let i = 0; i < buckets.length; i++) {
+			if (buckets[i].key == key) {
+				buckets[i].items.push({ start: start, end: end } as MinuteRange)
+				return
+			}
+		}
+		const items : MinuteRange[] = []
+		items.push({ start: start, end: end } as MinuteRange)
+		const bucket = {} as DayRangeBucket
+		bucket.key = key
+		bucket.items = items
+		buckets.push(bucket)
+	}
+
+	function rangesOf(buckets : DayRangeBucket[], key : string) : MinuteRange[] {
+		for (let i = 0; i < buckets.length; i++) {
+			if (buckets[i].key == key) {
+				return buckets[i].items
+			}
+		}
+		const empty : MinuteRange[] = []
+		return empty
+	}
+
+	/** 区间按起点排序并合并重叠/首尾相接段（输出与后端 report 的 ranges 同构） */
+	function mergeRanges(items : MinuteRange[]) : UTSJSONObject[] {
+		const sorted = items.slice().sort((a : MinuteRange, b : MinuteRange) : number => a.start - b.start)
+		const out : UTSJSONObject[] = []
+		let curStart = -1
+		let curEnd = -1
+		for (let i = 0; i < sorted.length; i++) {
+			const r = sorted[i]
+			if (curStart < 0) {
+				curStart = r.start
+				curEnd = r.end
+			} else if (r.start <= curEnd) {
+				if (r.end > curEnd) {
+					curEnd = r.end
+				}
+			} else {
+				const o = {} as UTSJSONObject
+				o['start'] = curStart
+				o['end'] = curEnd
+				out.push(o)
+				curStart = r.start
+				curEnd = r.end
+			}
+		}
+		if (curStart >= 0) {
+			const o = {} as UTSJSONObject
+			o['start'] = curStart
+			o['end'] = curEnd
+			out.push(o)
+		}
+		return out
 	}
 
 	function daysInMonth(y : number, m : number) : number {
@@ -531,6 +643,8 @@
 		const bookAggs: BookAgg[] = []
 		const books = loadBooks()
 		const sessions = exportPendingSessionRows()
+		// 周分布图的逐日阅读区间（started_at / ended_at 折算为当日分钟刻度）
+		const rangeBuckets: DayRangeBucket[] = []
 		for (let i = 0; i < sessions.length; i++) {
 			const s = sessions[i]
 			const dayKey = s.getString('started_at') ?? ''
@@ -547,6 +661,19 @@
 			const hour = parseInt(dayKey.substring(11, 13))
 			if (hour >= 0 && hour < 24) {
 				hourMins[hour] = hourMins[hour] + mins
+			}
+			// 区间收口：ended_at 跨零点或缺失时按 started_at + minutes 折算（不越出当日 24:00）
+			const sMin = minuteOfDay(dayKey)
+			const endedTs = s.getString('ended_at') ?? ''
+			let eMin = Math.min(sMin + mins, DAY_MINUTES)
+			if (endedTs.length >= 16 && endedTs.substring(0, 10) == day) {
+				const byEnd = minuteOfDay(endedTs)
+				if (byEnd > sMin) {
+					eMin = byEnd
+				}
+			}
+			if (eMin > sMin) {
+				addRange(rangeBuckets, day, sMin, eMin)
 			}
 			// 书籍归属（本地缓存已无该书的流水不计入书籍榜）
 			const bookId = s.getNumber('book_id') ?? 0
@@ -583,10 +710,12 @@
 			const sd = new Date(parseInt(p[0]), parseInt(p[1]) - 1, parseInt(p[2]))
 			for (let i = 0; i < 7; i++) {
 				const d = new Date(sd.getFullYear(), sd.getMonth(), sd.getDate() + i)
-				const mins = bucketOf(dayBuckets, fmtDate(d.getFullYear(), d.getMonth() + 1, d.getDate()))
+				const dayKey = fmtDate(d.getFullYear(), d.getMonth() + 1, d.getDate())
+				const mins = bucketOf(dayBuckets, dayKey)
 				const item = {} as UTSJSONObject
 				item['label'] = weekChar(i)
 				item['minutes'] = mins
+				item['ranges'] = mergeRanges(rangesOf(rangeBuckets, dayKey))
 				trendArr.push(item)
 				if (mins > peakMinutes) {
 					peakMinutes = mins
@@ -696,6 +825,10 @@
 	const CAL_CAP_MINUTES = 720
 	/** 月历数字反白阈值（当日 ≥6 小时） */
 	const CAL_DARK_MINUTES = 360
+	/** 周分布图时间轴：整日分钟数（横轴 0-24 小时刻度） */
+	const DAY_MINUTES = 1440
+	/** 周分布图横线最小宽度百分比（极短会话在整日时间轴上仍可见） */
+	const DAY_SEG_MIN_PCT = 0.7
 
 	/** 12 小时封顶灰度色块：画布灰→墨黑线性插值（时长照实统计，仅颜色封顶） */
 	function shadeStyle(minutes : number) : string {
@@ -791,6 +924,48 @@
 		yTicks.value = buildYTicks(max)
 	}
 
+	/** 百分比文案（两位小数，控制内联样式长度） */
+	function pctText(v : number) : string {
+		return (Math.round(v * 100) / 100).toString()
+	}
+
+	/** 周粒度时长分布：逐日一行，0-24 小时时间轴上按会话起止画横线（同日多段不连续则为多条） */
+	function buildDayRows(arr : UTSJSONObject[] | null) : void {
+		const rows : DayRow[] = []
+		const p = startDate.value.split('-')
+		if (arr == null || arr.length == 0 || p.length < 3) {
+			dayRows.value = rows
+			return
+		}
+		// trend 的 label 为周几，实际日期由周期起始日逐日递推
+		const sd = new Date(parseInt(p[0]), parseInt(p[1]) - 1, parseInt(p[2]))
+		const todayKey = todayStr()
+		for (let i = 0; i < arr.length; i++) {
+			const d = new Date(sd.getFullYear(), sd.getMonth(), sd.getDate() + i)
+			const dayKey = fmtDate(d.getFullYear(), d.getMonth() + 1, d.getDate())
+			// 未到来的日期不占行（本周只展示已到日期，历史周仍为完整 7 行）
+			if (dayKey > todayKey) {
+				break
+			}
+			const segs : SegCell[] = []
+			const ranges = arr[i].getArray('ranges')
+			if (ranges != null) {
+				for (let j = 0; j < ranges.length; j++) {
+					const r = ranges[j] as UTSJSONObject
+					const start = r.getNumber('start') ?? 0
+					const end = r.getNumber('end') ?? start
+					const left = Math.min(Math.max(start, 0), DAY_MINUTES) * 100 / DAY_MINUTES
+					const width = Math.max(end - start, 0) * 100 / DAY_MINUTES
+					// 极短会话保底可见宽度；右端不越过 24:00
+					const w = Math.min(Math.max(width, DAY_SEG_MIN_PCT), 100 - left)
+					segs.push({ style: 'left: ' + pctText(left) + '%; width: ' + pctText(w) + '%;' } as SegCell)
+				}
+			}
+			rows.push({ date: '' + d.getDate(), segs: segs } as DayRow)
+		}
+		dayRows.value = rows
+	}
+
 	/** 时段柱状（0-23 时逐时标签全量显示；右侧刻度与时长分布同方案；峰值柱全实，其余降透明度） */
 	function buildHourBars(arr : UTSJSONObject[] | null) : void {
 		const cells: BarCell[] = []
@@ -858,14 +1033,20 @@
 		avgMinutes.value = d.getNumber('avg_minutes') ?? 0
 		activeDays.value = d.getNumber('active_days') ?? 0
 		notesCount.value = d.getNumber('notes_count') ?? 0
-		// 趋势：月粒度渲染实际月历，其余粒度渲染条形图
+		// 趋势：周粒度渲染逐日阅读区间，月粒度渲染实际月历，年粒度渲染逐月条形
 		const tarr = d.getArray('trend') as UTSJSONObject[] | null
-		if (period.value == 'month') {
+		if (period.value == 'week') {
+			buildDayRows(tarr)
+			trendBars.value = []
+			calendarCells.value = []
+		} else if (period.value == 'month') {
 			buildCalendar(tarr)
 			trendBars.value = []
+			dayRows.value = []
 		} else {
 			buildTrendBars(tarr)
 			calendarCells.value = []
+			dayRows.value = []
 		}
 		buildHourBars(d.getArray('hours') as UTSJSONObject[] | null)
 		// 时段偏好标题（按实际高峰分段生成：凌晨/清晨/上午/中午/下午/傍晚/晚上）
@@ -1277,6 +1458,75 @@
 		margin-top: 8rpx;
 		width: 100%;
 		text-align: center;
+	}
+
+	/* ── 周时长分布（日期纵轴 × 0-24 小时横轴，阅读区间为横线） ── */
+	.day-chart {
+		flex-direction: column;
+		margin-top: 8rpx;
+	}
+
+	.day-row {
+		flex-direction: row;
+		align-items: center;
+		height: 48rpx;
+	}
+
+	.day-row-date {
+		width: 56rpx;
+		color: $bai-mute;
+		font-size: 22rpx;
+		line-height: 30rpx;
+		text-align: right;
+	}
+
+	.day-row-track {
+		flex: 1;
+		height: 12rpx;
+		margin-left: 16rpx;
+		position: relative;
+	}
+
+	.day-seg {
+		position: absolute;
+		top: 0;
+		height: 12rpx;
+		background-color: $bai-ink;
+		border-radius: $bai-rounded-pill;
+	}
+
+	.day-axis {
+		flex-direction: row;
+		margin-top: 4rpx;
+	}
+
+	.day-axis-date {
+		width: 56rpx;
+	}
+
+	.day-axis-track {
+		flex: 1;
+		height: 30rpx;
+		margin-left: 16rpx;
+		flex-direction: row;
+		position: relative;
+	}
+
+	/* 四等分格：标签左缘对齐 0/6/12/18 刻度；24 贴右缘不占格宽 */
+	.day-axis-cell {
+		flex: 1;
+	}
+
+	.day-tick {
+		color: $bai-mute;
+		font-size: 18rpx;
+		line-height: 30rpx;
+	}
+
+	.day-tick-end {
+		position: absolute;
+		right: 0;
+		top: 0;
 	}
 
 	/* ── 峰值提示条 ── */

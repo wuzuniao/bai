@@ -729,6 +729,17 @@ class ReadingService:
         nm = 1 if start.month == 12 else start.month + 1
         return start, date(ny, nm, 1) - timedelta(days=1)
 
+    @staticmethod
+    def _merge_minute_ranges(items: list[tuple[int, int]]) -> list[dict[str, int]]:
+        """同日阅读区间合并（重叠/首尾相接并入一段），输出 0-24 小时分钟刻度 [{start, end}]"""
+        merged: list[list[int]] = []
+        for s, e in sorted(items):
+            if merged and s <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], e)
+            else:
+                merged.append([s, e])
+        return [{"start": s, "end": e} for s, e in merged]
+
     async def get_report(
         self, db: AsyncSession, user_id: int, period: str, anchor: date
     ) -> dict[str, Any]:
@@ -736,6 +747,7 @@ class ReadingService:
         阅读统计报告（周期 = week 本周 / month 本月 / year 本年，anchor 为周期内锚点日期）
         - 趋势与时长来自 reading_daily_stats（聚合真源）；书籍榜与时段分布来自 reading_sessions
           明细账，按「日」等比校准到真源后聚合（两账可能漂移，详见下方书籍榜注释），保证与总时长互洽
+        - week 粒度的 trend 点位附带 ranges（当日会话起止合并后的 0-24 小时分钟刻度），供分布图绘制
         - 在读/完本为 user_books 累计状态（项目无按周期快照数据）；笔记数按 created_at 落区间统计
         """
         if period not in self.REPORT_PERIODS:
@@ -768,6 +780,24 @@ class ReadingService:
         day_start = datetime.combine(start, dtime.min)
         day_end = datetime.combine(end + timedelta(days=1), dtime.min)
 
+        # 周粒度分布图：逐日阅读区间（会话起止折算为当日 0-24 小时分钟刻度；
+        # 跨零点会话截到 24:00，次日部分不重复下发给当日行）
+        day_ranges: dict[date, list[tuple[int, int]]] = {}
+        if period == "week":
+            range_rows = await db.execute(
+                select(ReadingSession.started_at, ReadingSession.ended_at)
+                .where(
+                    ReadingSession.user_id == user_id,
+                    ReadingSession.started_at >= day_start,
+                    ReadingSession.started_at < day_end,
+                )
+                .order_by(ReadingSession.started_at)
+            )
+            for s_at, e_at in range_rows.fetchall():
+                s_min = s_at.hour * 60 + s_at.minute
+                e_min = 1440 if e_at.date() > s_at.date() else e_at.hour * 60 + e_at.minute
+                day_ranges.setdefault(s_at.date(), []).append((s_min, max(e_min, s_min)))
+
         # 趋势：区间内每日分钟数按趋势点位聚合（week/month 逐日，year/total 按年）
         rows = await db.execute(
             select(ReadingDailyStat.stat_date, ReadingDailyStat.minutes).where(
@@ -786,7 +816,10 @@ class ReadingService:
             else:
                 # 年粒度按自然月分桶（点位为各月 1 日）
                 mins = sum(v for k, v in day_map.items() if k.year == d.year and k.month == d.month)
-            trend.append({"label": axis, "minutes": mins})
+            item: dict[str, Any] = {"label": axis, "minutes": mins}
+            if period == "week":
+                item["ranges"] = self._merge_minute_ranges(day_ranges.get(d, []))
+            trend.append(item)
             if mins > peak_minutes:
                 peak_minutes = mins
                 peak_label = full

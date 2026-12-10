@@ -957,7 +957,7 @@ let sessionsFlushing = false
 
 /**
  * 暂存会话流水只读快照（未登录统计页本地兜底用，plain 对象避免暴露内部类型）
- * 返回元素字段：book_id / started_at（'YYYY-MM-DD HH:mm:ss'）/ minutes
+ * 返回元素字段：book_id / started_at、ended_at（'YYYY-MM-DD HH:mm:ss'）/ minutes
  */
 export function exportPendingSessionRows() : UTSJSONObject[] {
 	const list = loadPendingSessions()
@@ -967,6 +967,7 @@ export function exportPendingSessionRows() : UTSJSONObject[] {
 		const o = {} as UTSJSONObject
 		o['book_id'] = s.book_id
 		o['started_at'] = s.started_at
+		o['ended_at'] = s.ended_at
 		o['minutes'] = s.minutes
 		rows.push(o)
 	}
