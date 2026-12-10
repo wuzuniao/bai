@@ -22,7 +22,7 @@
 
 <script setup lang="uts">
 	import type { BottomNavItem } from './navItemDefs.ts'
-	import { rpxToPx, bottomInsetLayoutPx } from '@/utils/layout.uts'
+	import { rpxToPx, bottomInsetLayoutPx, navSinkEnabled } from '@/utils/layout.uts'
 	import { TAB_ROUTE_HOME, TAB_ROUTE_BOOKSHELF, TAB_ROUTE_SETTINGS } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（底部导航文案）
@@ -83,11 +83,21 @@
 	 *  不会重算（首页是常驻根页、不会重建，切到别的尺寸后导航会明显偏大/偏小）；
 	 *  本组 computed 依赖 layout.uts 的 winW（onResize 时更新），窗口尺寸一变即按新宽重算。
 	 *  这些 px 是「布局口径」——导航在页面设计画布/首页缩放条带内，仍由外层 transform 缩放。
-	 *  底距额外加系统底部安全区（winBottomInset）：悬浮导航压在系统任务栏/手势条上是实测缺陷
-	 *  （点导航会顶起任务栏、窗口随之变矮），抬到系统图标之上后位置也稳定。 */
+	 *  底距在「多屏下沉」时额外加系统底部安全区（winBottomInset）：悬浮导航压在系统任务栏/手势条上
+	 *  是实测缺陷（点导航会顶起任务栏、窗口随之变矮），抬到系统图标之上后位置也稳定；
+	 *  单屏 / H5 / 小程序不加安全区，保持改造前版式。 */
 	const rpxPx = computed<number>(() : number => rpxToPx(1))
-	/** 定位层：底距 18rpx + 系统底部安全区（多屏下胶囊与系统任务栏间隙约 11dp） */
-	const layerStyle = computed<string>(() : string => 'bottom:' + Math.round(rpxPx.value * 18 + bottomInsetLayoutPx()) + 'px')
+	/** 定位层：多屏（App 且画布缩放生效）底距 18rpx 并抬到系统底部安全区之上；
+	 *  单屏 / H5 / 小程序保持改造前的 46rpx（不加安全区） */
+	const layerStyle = computed<string>(() : string => {
+		let bottomRpx = 46
+		let inset = 0
+		if (navSinkEnabled()) {
+			bottomRpx = 18
+			inset = bottomInsetLayoutPx()
+		}
+		return 'bottom:' + Math.round(rpxPx.value * bottomRpx + inset) + 'px'
+	})
 	/** 胶囊容器：padding 10rpx 18rpx */
 	const pillStyle = computed<string>(() : string => 'padding:' + Math.round(rpxPx.value * 10) + 'px ' + Math.round(rpxPx.value * 18) + 'px')
 	/** 导航项左右外边距 10rpx（英文文案较宽，收紧边距保证中英文均收进胶囊宽度） */
