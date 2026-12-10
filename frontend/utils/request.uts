@@ -273,7 +273,8 @@ export function request(options: RequestOptions) : Promise<ApiResponse> {
 			timeout: options.timeout,
 			success: (res) => {
 				// 401 未授权：token 失效或缺失
-				if (res.statusCode === 401) {
+				// 数字比较用 ==：=== 在 App 端生成 Kotlin 引用比较，Number/Int 装箱后 401/429 判断恒不成立（编译告警已提示）
+				if (res.statusCode == 401) {
 					// 已是重试请求仍 401：本地与 Cookie 恢复链均已失效，直接终态
 					if (options.skipAuthRefresh == true) {
 						if (options.silent != true) {
@@ -287,7 +288,7 @@ export function request(options: RequestOptions) : Promise<ApiResponse> {
 					return
 				}
 				// 429 限流：仅提示，不跳转登录页
-				if (res.statusCode === 429) {
+				if (res.statusCode == 429) {
 					reject(new Error(parseErrMsg(res.data, t('request.tooFrequent'))))
 					return
 				}

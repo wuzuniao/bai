@@ -101,7 +101,7 @@
 				<!-- 当前页层（id 供 App 原生翻页引擎取原生视图，改名须同步 utils/flipengine.uts） -->
 				<view id="flip-layer-current" class="page-layer" :class="flipSettling ? 'page-layer-settle' : ''" :style="'background-color:' + readerBg + ';' + currentLayerStyle">
 					<view class="content-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
-						<view v-if="pageIndex === 0" class="chapter-header" :style="chapterHeaderStyle">
+						<view v-if="pageIndex == 0" class="chapter-header" :style="chapterHeaderStyle">
 							<view class="chapter-label-row" :style="chapterLabelRowStyle">
 								<view class="chapter-label-dot" :style="chapterDotStyle"></view>
 								<text class="chapter-label" :style="chapterLabelStyle + ';color:' + labelColor">{{ chapterLabel }}</text>
@@ -5058,7 +5058,7 @@
 	function flipPage(delta: number) : void {
 		const next = pageIndex.value + delta
 		if (next < 0) {
-			if (currentChapterId.value === 0) {
+			if (currentChapterId.value == 0) {
 				showToast(t('reader.firstChapter'))
 				return
 			}

@@ -106,13 +106,17 @@
 	}
 
 	/* 会员兑换地址链接：深墨色提示可点；URL 无空格无断行点，flex-wrap 只能整体换行不能拆词，
-	   须占满剩余宽度（flex: 1）并允许任意字符处断行（word-break: break-all），否则行宽不足时溢出被裁切 */
+	   须占满剩余宽度（flex: 1）并允许任意字符处断行，否则行宽不足时溢出被裁切。
+	   word-break 仅 Web/小程序需要：App 端 VDOM 不支持（编译告警且不生效），
+	   但 App 端 normal 已对超长非中日韩串自动换行，效果等价 */
 	.help-page__card-link {
 		color: $bai-ink-deep;
 		font-size: 32rpx;
 		line-height: 52rpx;
 		font-weight: 400;
 		flex: 1;
+		/* #ifndef APP */
 		word-break: break-all;
+		/* #endif */
 	}
 </style>
