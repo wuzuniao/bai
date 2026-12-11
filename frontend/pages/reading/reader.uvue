@@ -1400,6 +1400,18 @@
 		let cls = ''
 		if (seg.selected) {
 			cls = cls + 'para-highlight '
+			// 非 App 端选区高亮按起止字符锚点切段（锚点段各 1 字）；H5 上每段自带 4rpx 圆角时相邻
+			// 边界各留一个缺口，首尾字符看起来像独立小块。锚点段只保留选区外侧圆角（中间段圆角由
+			// WEB 样式取消），高亮条才连续；单字符选区只有起点锚点段，需同时带终点圆角
+			if (seg.anchor == 1) {
+				cls = cls + 'para-highlight-start '
+				const s = selSpan.value
+				if (s != null && s.fromCid == s.toCid && s.fromOrigin == s.toOrigin && s.fromStart == s.toEnd) {
+					cls = cls + 'para-highlight-end '
+				}
+			} else if (seg.anchor == 2) {
+				cls = cls + 'para-highlight-end '
+			}
 		}
 		if (seg.thought) {
 			cls = cls + 'para-thought'
@@ -5606,6 +5618,18 @@
 		/* #endif */
 	}
 
+	/* #ifdef WEB */
+	/* 划词逐字探针（H5）：uni-text 平台默认样式 font-size:16px 直接命中探针字符，覆盖父级 .novel-text 的
+	   字号继承——探针按 16px 断行、正文按设置字号（如 18px）断行，长按用探针几何取字横向偏 2~3 字
+	   （实测 1020 宽/18px：探针首行 55 字、正文 50 字，按第 60 字选中第 57 字）。此处强制探针字符与正文
+	   段内 text 同口径：字号随父级继承、字距 normal（H5 正文段内 text 的计算值）；一条类规则，不给每个
+	   探针节点写内联样式（节点数可达数千） */
+	.char-probe {
+		font-size: inherit;
+		letter-spacing: normal;
+	}
+	/* #endif */
+
 	/* 每行字数标定节点：屏幕外占位，折行条件（宽度/字号/字距/行高/字体）与正文 novel-text 完全同款 */
 	.calib-box {
 		position: absolute;
@@ -5631,6 +5655,17 @@
 		/* #endif */
 		color: rgba(0, 0, 0, 0);
 	}
+
+	/* #ifdef WEB */
+	/* H5 正文的字符实际落在段内嵌套 text 上，平台默认 letter-spacing 为 normal（.novel-text 的 0.4rpx
+	   只作用于外层、不落到字形）——测量/标定节点若按 0.4rpx 排版会比正文更宽：段落实测 4 行而正文 3 行，
+	   逐字探针因行数校验不符被弃用，分页模式长按回退估算几何（标点禁则使首行 47 字）偏 3 字。
+	   此处让离屏测量与正文同口径（normal），行数与探针几何才与真实渲染一致（规则须在定义之后） */
+	.calib-text,
+	.measure-text {
+		letter-spacing: normal;
+	}
+	/* #endif */
 
 	/* 划线/想法的线条（非 App 端：text-decoration 着色——划线弱灰、想法正蓝；
 	 * App 端 text-decoration-color 不支持，线条由 .para-note-band 按行渲染，此处不着色） */
@@ -5670,6 +5705,25 @@
 		background-color: rgba($bai-mute, 0.16);
 		border-radius: 4rpx;
 	}
+
+	/* #ifdef WEB */
+	/* H5 选区高亮按起止字符锚点切段（锚点段各 1 字），每段自带 4rpx 圆角时相邻边界各留一个缺口，
+	   首尾字符看起来像独立小块。此处中间段取消圆角、锚点段只保留选区外侧圆角，高亮条连续；
+	   单字符选区只有起点锚点段，segClass 会同时挂 start/end 两个类（规则须在 .para-highlight 之后） */
+	.para-highlight {
+		border-radius: 0;
+	}
+
+	.para-highlight-start {
+		border-top-left-radius: 4rpx;
+		border-bottom-left-radius: 4rpx;
+	}
+
+	.para-highlight-end {
+		border-top-right-radius: 4rpx;
+		border-bottom-right-radius: 4rpx;
+	}
+	/* #endif */
 
 	/* 书签下拉/移除遮罩（顶部半透明提示条：高度内联绑定，随下拉从 0 长出，书签图标在遮罩内右上角随动作变化） */
 	.bookmark-mask {
