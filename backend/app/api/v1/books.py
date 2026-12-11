@@ -145,6 +145,27 @@ async def create_thought(
     return response_service.ok(result)
 
 
+@router.delete("/{book_id}/notes/thought")
+async def delete_thought(
+    book_id: int,
+    from_cid: int,
+    from_origin: int,
+    from_start: int,
+    to_cid: int,
+    to_origin: int,
+    to_end: int,
+    user_id: int = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """删除想法（按跨段选区端点定位，同一区域只保留一条，命中即删）"""
+    result = await svc.delete_thought(
+        db, user_id, book_id, from_cid, from_origin, from_start, to_cid, to_origin, to_end
+    )
+    if result is None:
+        raise _404()
+    return response_service.ok(result)
+
+
 @router.get("/{book_id}/bookmarks")
 async def list_bookmarks(
     book_id: int,

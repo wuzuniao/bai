@@ -7,7 +7,9 @@ import { registerDict } from '../i18n'
 const zh = new Map<string, string>([
 	['sel.copy', '复制'],
 	['sel.thought', '写想法'],
+	['sel.thoughtDelete', '删除想法'],
 	['sel.underline', '划线'],
+	['sel.underlineDelete', '删除划线'],
 	['sel.query', '查询'],
 	['sel.share', '分享'],
 	['sel.thoughtTitle', '写想法'],
@@ -30,7 +32,9 @@ const zh = new Map<string, string>([
 const en = new Map<string, string>([
 	['sel.copy', 'Copy'],
 	['sel.thought', 'Note'],
+	['sel.thoughtDelete', 'Delete Note'],
 	['sel.underline', 'Underline'],
+	['sel.underlineDelete', 'Remove Underline'],
 	['sel.query', 'Lookup'],
 	['sel.share', 'Share'],
 	['sel.thoughtTitle', 'Write a Note'],

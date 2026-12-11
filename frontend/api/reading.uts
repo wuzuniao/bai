@@ -89,6 +89,12 @@ export function createThought(bookId: number, fromCid: number, fromOrigin: numbe
 	return request(apiOpts('/api/v1/books/' + bookId + '/notes/thought', 'POST', data))
 }
 
+/** 删除想法（按「跨段选区端点」定位；同一区域只保留一条，命中即删） */
+export function deleteThought(bookId: number, fromCid: number, fromOrigin: number, fromStart: number, toCid: number, toOrigin: number, toEnd: number) : Promise<ApiResponse> {
+	const url = '/api/v1/books/' + bookId + '/notes/thought?from_cid=' + fromCid + '&from_origin=' + fromOrigin + '&from_start=' + fromStart + '&to_cid=' + toCid + '&to_origin=' + toOrigin + '&to_end=' + toEnd
+	return request(apiOpts(url, 'DELETE', emptyBody()))
+}
+
 // ==================== 书签 ====================
 
 /** 书签列表（data.list: [{chapter_id, page_index}]） */

@@ -58,9 +58,14 @@
 							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.thought') }}</text>
 						</view>
 						<view class="popover-divider" :style="popoverDividerStyle"></view>
+						<view v-if="selKind == 'thought'" class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'thoughtDelete')">
+							<image :style="popoverIconStyle" src="/static/icons/popover-delete.svg" />
+							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.thoughtDelete') }}</text>
+						</view>
+						<view v-if="selKind == 'thought'" class="popover-divider" :style="popoverDividerStyle"></view>
 						<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'underline')">
 							<image :style="popoverIconStyle" src="/static/icons/popover-underline.svg" />
-							<text class="popover-text" :style="popoverTextStyle">{{ t('sel.underline') }}</text>
+							<text class="popover-text" :style="popoverTextStyle">{{ selKind == 'underline' ? t('sel.underlineDelete') : t('sel.underline') }}</text>
 						</view>
 					</view>
 					<view class="popover-divider-h" :style="popoverDividerHStyle"></view>
@@ -87,9 +92,14 @@
 						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.thought') }}</text>
 					</view>
 					<view class="popover-divider" :style="popoverDividerStyle"></view>
+					<view v-if="selKind == 'thought'" class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'thoughtDelete')">
+						<image :style="popoverIconStyle" src="/static/icons/popover-delete.svg" />
+						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.thoughtDelete') }}</text>
+					</view>
+					<view v-if="selKind == 'thought'" class="popover-divider" :style="popoverDividerStyle"></view>
 					<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'underline')">
 						<image :style="popoverIconStyle" src="/static/icons/popover-underline.svg" />
-						<text class="popover-text" :style="popoverTextStyle">{{ t('sel.underline') }}</text>
+						<text class="popover-text" :style="popoverTextStyle">{{ selKind == 'underline' ? t('sel.underlineDelete') : t('sel.underline') }}</text>
 					</view>
 					<view class="popover-divider" :style="popoverDividerStyle"></view>
 					<view class="popover-btn" :style="popoverBtnStyle" @click="onAction($event, 'query')">
@@ -148,7 +158,7 @@
 <script setup lang="uts">
 	import { getCurrentInstance } from 'vue'
 	import type { SelSpan, SpanSeg, TextMetrics, ParaRect, ShareQuoteCtx } from '@/utils/readerTypesDefs.ts'
-	import { comparePos, normalizeSpan, applySpanUnderlineToStorage } from '@/utils/readerTypes.uts'
+	import { comparePos, normalizeSpan, applySpanUnderlineToStorage, removeThoughtBySpan } from '@/utils/readerTypes.uts'
 	import ThoughtPanel from '@/components/selection/ThoughtPanel.uvue'
 	import ShareCard from '@/components/selection/ShareCard.uvue'
 	import { t } from '@/utils/i18n.uts'
@@ -280,22 +290,40 @@
 	const below = ref(false)
 	/** 箭头在气泡体内的水平位置（px，相对气泡体左缘，钳制不悬空） */
 	const arrowLeft = ref(0)
-	/** 气泡体尺寸缓存（内容固定，显示后查询一次校正；未就绪用估算值兜底） */
+	/** 气泡体尺寸缓存（内容随命中模式变化，每次建立选区/切换模式时清空，显示后查询一次校正；未就绪用估算值兜底） */
 	let popoverW = 0
 	let popoverH = 0
 	let popoverMeasured = false
-	/** 气泡双行布局：五项单行所需宽超过屏宽可用宽时切换，按屏宽判定一次 */
-	const twoLine = ref(false)
-	// 气泡单/双行判定（UTS script setup 顶层不支持裸块语句，块内变量提升并改名）；需求/可用宽均按设计口径折算
-	const twoLineNeedW = uiPx(449) + uiPx(24)
-	const twoLineAvailW = props.pageW - uiPx(48)
-	twoLine.value = twoLineNeedW > twoLineAvailW
+	/** 气泡内容模式（宿主长按命中判定后经 setSelectionKind 下发）：
+	 *  none=普通文本（默认五项）/ thought=命中想法（写想法后多一项「删除想法」）/
+	 *  underline=命中划线（「划线」改为「删除划线」，划线只有增删无需另加按钮） */
+	const selKind = ref<string>('none')
+	/** 命中想法时的想法选区端点：删除目标是它而非用户随后拖动出的选区（拖动只扩展/收缩高亮） */
+	let thoughtSpan : SelSpan | null = null
+	/** 气泡单行所需宽（设计 rpx，按模式取）：删除项文案 4 字、想法模式多一项 */
+	const bubbleNeedWRpx = computed<number>(() : number => {
+		if (selKind.value == 'thought') {
+			return 552
+		}
+		if (selKind.value == 'underline') {
+			return 474
+		}
+		return 432
+	})
+	/** 气泡双行布局：单行所需宽超过屏宽可用宽时切换（随内容模式重算） */
+	const twoLine = computed<boolean>(() : boolean => uiPx(bubbleNeedWRpx.value) + uiPx(24) > props.pageW - uiPx(48))
 
 	/** 气泡体尺寸估算（仅首帧定位用，显示后 80ms 内按实测尺寸校正、此后一律以实测为准）：
-	 *  单行 5 项 ≈ 5×按钮 70rpx（图标 31rpx / 两字标签 42rpx + 左右内边距 28rpx）+ 4 条竖分隔 13rpx
-	 *  + 体内边距 30rpx ≈ 432rpx，高 87rpx；双行（3 项一行）≈ 266rpx，两行加横分隔 ≈ 171rpx。
+	 *  单行按模式所需宽（普通 ≈432rpx、划线 ≈474rpx、想法 ≈552rpx）；
+	 *  双行取首行最宽（普通 3 项 266rpx / 划线 306rpx / 想法 4 项 388rpx），高 171rpx。
 	 *  估算偏小会把首帧气泡推到屏幕右侧之外（钳制也按估算宽算），故按设计口径取足 */
-	const popoverEstimateW = computed<number>(() : number => uiPx(twoLine.value ? 266 : 432))
+	const popoverEstimateW = computed<number>(() : number => {
+		if (!twoLine.value) {
+			return uiPx(bubbleNeedWRpx.value)
+		}
+		const w = selKind.value == 'thought' ? 388 : (selKind.value == 'underline' ? 306 : 266)
+		return uiPx(w)
+	})
 	const popoverEstimateH = computed<number>(() : number => uiPx(twoLine.value ? 171 : 87))
 
 	/** ===== 划词子系统（选区状态/手柄/逐字拖动吸附内聚；正文锚点与段落矩形由宿主查询回传） ===== */
@@ -1070,6 +1098,10 @@
 		// 箭头初始指向长按触点位置
 		selFocusX.value = focusX
 		lastDragEnd = 0
+		// 气泡内容可能随本次命中的想法/划线变化：清实测尺寸，按新模式重新估算与实测
+		popoverW = 0
+		popoverH = 0
+		popoverMeasured = false
 		// 复位定位标记：手柄与气泡等锚点实测完成后才出现（估算位置仅作兜底，避免先显示估算位置再跳到实测位置）
 		selectionLaidOut.value = false
 		updateHandles()
@@ -1082,6 +1114,16 @@
 		}, 250)
 	}
 
+	/** 宿主下发本次长按的内容模式（命中判定在宿主完成）：kind=none/thought/underline，
+	 *  span=命中想法的选区端点（thought 模式「删除想法」的删除目标） */
+	function setSelectionKind(kind : string, span : SelSpan | null) : void {
+		selKind.value = kind
+		thoughtSpan = span
+		popoverW = 0
+		popoverH = 0
+		popoverMeasured = false
+	}
+
 	/** 宿主回传拖动段落视口矩形（拖动开始时宿主查询正文段落并回传） */
 	function setDragRects(rects : ParaRect[]) : void {
 		dragRects = rects
@@ -1092,6 +1134,8 @@
 		selSpan.value = null
 		selectionLaidOut.value = false
 		dragRects = []
+		selKind.value = 'none'
+		thoughtSpan = null
 		thoughtPanelRef.value?.$callMethod('hideThoughtView')
 		emit('spanChanged', null)
 	}
@@ -1219,6 +1263,18 @@
 		emit('dismiss')
 	}
 
+	/** 删除想法：删除长按命中的那条想法（thoughtSpan 为宿主判定时下发的端点，拖动选区不改变目标）；
+	 *  同区划线一并清理（旧版写想法会顺带生成划线记录），本地即删 + 云端静默跟随，随后通知宿主重读刷新 */
+	function doDeleteThought() : void {
+		const target = thoughtSpan
+		if (target == null) {
+			return
+		}
+		removeThoughtBySpan(target)
+		emit('sync')
+		emit('dismiss')
+	}
+
 	/** 气泡操作分发（阻止冒泡避免触发容器点击清选区）。vdom 模式模板 $event 为 Any
 	 *  （引擎差异见 项目规范 3.4），入参收 any、内部断言为指针事件 */
 	function onAction(e : any, action : string) : void {
@@ -1229,6 +1285,8 @@
 		} else if (action == 'idea') {
 			// 打开想法编辑器（子组件内聚：输入/保存/同步划线），编辑期间保留选区
 			thoughtPanelRef.value?.$callMethod('openEditor', props.text)
+		} else if (action == 'thoughtDelete') {
+			doDeleteThought()
 		} else if (action == 'underline') {
 			doUnderline()
 		} else if (action == 'query') {
@@ -1255,6 +1313,7 @@
 
 	defineExpose({
 		beginSelection,
+		setSelectionKind,
 		hideSelection,
 		setAnchors,
 		setDragRects,

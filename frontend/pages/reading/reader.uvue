@@ -4442,12 +4442,20 @@
 				// 否则选中触点所在字符（单字起选，左右手柄可逐字拖动扩展/收缩）
 				const hit = thoughtAt(thoughts.value, spanCid, pi, charIdx)
 				let span : SelSpan | null = null
+				// 气泡内容模式：命中想法多「删除想法」项、命中划线把「划线」换成「删除划线」
+				let kind = 'none'
+				let thoughtSpan : SelSpan | null = null
 				if (hit != null) {
 					span = spanOfThought(hit)
+					kind = 'thought'
+					thoughtSpan = span
 				}
 				if (span == null) {
 					// 划线为跨段单条记录：命中的是整条划线（可能跨段跨章），直接恢复其完整选区
 					span = underlineAt(underlineStore.value, spanCid, pi, charIdx)
+					if (span != null) {
+						kind = 'underline'
+					}
 				}
 				if (span == null) {
 					span = {
@@ -4461,6 +4469,7 @@
 				}
 				// 选区状态与手柄/气泡在气泡组件内建立（锚点实测由组件发起请求、宿主查询回传）；起点段长按本页切片长度与偏移传（手柄估算的切片口径）
 				popoverRef.value?.$callMethod('beginSelection', span, rect.left ?? 0, rect.top ?? 0, clientX, Math.min(sliceLen, p.text.length - from), from)
+				popoverRef.value?.$callMethod('setSelectionKind', kind, thoughtSpan)
 				// 几何同步下发（App 端 paraGeomOf 确定可得）：首帧即精确位置，不再「先按均分估算显示、测量返回后跳变」。
 				// 跨段选区只传起点段矩形（终点段矩形由随后 measureAnchors 的批量查询补齐）
 				const finalSpan = span!

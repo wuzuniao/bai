@@ -453,6 +453,43 @@ class ReadingService:
         await db.commit()
         return {"id": note.id}
 
+    async def delete_thought(
+        self,
+        db: AsyncSession,
+        user_id: int,
+        book_id: int,
+        from_cid: int,
+        from_origin: int,
+        from_start: int,
+        to_cid: int,
+        to_origin: int,
+        to_end: int,
+    ) -> dict[str, Any] | None:
+        """删除想法（按跨段选区端点定位；同一区域只保留一条，命中的行全部删除）。
+        返回 {deleted}；书籍不存在返回 None（虚拟书 0 为首页诗，直接放行）"""
+        if book_id != self.VIRTUAL_BOOK_ID and await self.get_book(db, user_id, book_id) is None:
+            return None
+        result = await db.execute(
+            select(ReadingNote).where(
+                ReadingNote.user_id == user_id,
+                ReadingNote.book_id == book_id,
+                ReadingNote.note_type == self.NOTE_TYPE_THOUGHT,
+                ReadingNote.from_cid == from_cid,
+                ReadingNote.from_origin == from_origin,
+                ReadingNote.from_start == from_start,
+                ReadingNote.to_cid == to_cid,
+                ReadingNote.to_origin == to_origin,
+                ReadingNote.to_end == to_end,
+            )
+        )
+        rows = list(result.scalars().all())
+        if not rows:
+            return {"deleted": False}
+        for row in rows:
+            await db.delete(row)
+        await db.commit()
+        return {"deleted": True}
+
     # ==================== 书签 ====================
 
     async def list_bookmarks(

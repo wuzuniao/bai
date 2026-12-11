@@ -65,7 +65,7 @@
 <script setup lang="uts">
 	import { getCurrentInstance } from 'vue'
 	import type { SpanSeg, SelSpan, Thought } from '@/utils/readerTypesDefs.ts'
-	import { applySpanUnderlineToStorage, saveThought } from '@/utils/readerTypes.uts'
+	import { saveThought } from '@/utils/readerTypes.uts'
 	import { t } from '@/utils/i18n.uts'
 	import { rpxToPx, columnRpxToPx, canvasScale, canvasLeftPx } from '@/utils/layout.uts'
 	// 词典注册（划词子系统文案 + 公共段）
@@ -79,9 +79,9 @@
 	 * 定位（划线上/下方择优）、实测高度校正（.in 自身实例查询）、关闭内聚，
 	 * 关闭经 emit('thoughtViewClosed') 通知宿主复位点击协调标志。
 	 * 写想法编辑器：气泡「写想法」按钮经 ref 调 openEditor(quote) 打开
-	 * （quote 为宿主选区文本快照），确认后想法写入 reader_thoughts、选区区间
-	 * 确保划线（add=true 并入）一并持久化，emit('sync') 通知宿主重读、
-	 * emit('dismiss') 清选区；取消仅 emit('dismiss')。
+	 * （quote 为宿主选区文本快照），确认后想法写入 reader_thoughts 并通知宿主重读、
+	 * emit('dismiss') 清选区；想法自带蓝色线条，不再另行生成灰色划线记录。
+	 * 取消仅 emit('dismiss')。
 	 */
 	/** 组件实例（setup 同步期捕获：getCurrentInstance 仅 setup 同步期可用，异步回调中调用返回 null） */
 	const self = getCurrentInstance()
@@ -324,8 +324,6 @@
 			quote: editorQuote.value,
 			content: content
 		} as Thought)
-		// 同步将选中区域划线（跨段单条；已存在同端点则保持）并持久化
-		applySpanUnderlineToStorage(span, true)
 		closeEditor()
 		emit('sync')
 		emit('dismiss')

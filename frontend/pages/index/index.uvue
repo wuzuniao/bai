@@ -732,15 +732,21 @@
 			const ci = Math.max(0, Math.min(Math.floor((clientX - rowLeft) / poemMetrics.value.charW), units.length - 1))
 			const unit = units[ci]
 			let span : SelSpan
+			// 气泡内容模式（与阅读页同口径）：命中想法多「删除想法」项、命中划线把「划线」换成「删除划线」
+			let kind = 'none'
+			let thoughtSpan : SelSpan | null = null
 			const hit = thoughtAt(thoughts.value, 0, unit.origin, unit.col)
 			// 划线命中（想法优先：想法线覆盖区不参与划线判定，与渲染层剔除口径一致）
 			const ul = hit == null ? underlineAt(underlines.value, 0, unit.origin, unit.col) : null
 			if (hit != null) {
 				// 长按列命中想法区间：恢复该想法的完整选区（含划线区域）
 				span = spanOfThought(hit)
+				kind = 'thought'
+				thoughtSpan = span
 			} else if (ul != null) {
 				// 长按列命中划线：划线为跨段单条记录，直接恢复其完整选区（含跨句/跨行端点）
 				span = ul
+				kind = 'underline'
 			} else {
 				span = {
 					fromCid: 0,
@@ -755,6 +761,7 @@
 			const sn = normalizeSpan(span)
 			const fromRi = lineIndexOfOrigin(sn.fromOrigin)
 			popoverRef.value?.$callMethod('beginSelection', span, rects[fromRi].left ?? 0, rects[fromRi].top ?? 0, clientX, LINE_CHAR_COUNT, 0)
+			popoverRef.value?.$callMethod('setSelectionKind', kind, thoughtSpan)
 		}).exec()
 	}
 

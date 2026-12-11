@@ -5,7 +5,7 @@
  * 锁定当前书籍并拉取云端覆盖缓存，写入类工具本地即写 + 云端静默跟随。
  */
 
-import { upsertUnderline, createThought, replaceBookmarks, savePreferences, fetchBookNotes, fetchBookBookmarks, syncQuiet } from '../api/reading.uts'
+import { upsertUnderline, createThought, deleteThought, replaceBookmarks, savePreferences, fetchBookNotes, fetchBookBookmarks, syncQuiet } from '../api/reading.uts'
 import { hasAccessToken } from './request.uts'
 // 共享类型抽离到 readerTypes.ts：UTS 编译器对 type-only 导入会改写为 *.ts 路径（HBuilderX 5.33），
 // 类型留在 .uts 会报“未导出”。本文件导入供内部使用并再导出给调用方。
@@ -850,6 +850,50 @@ export function saveThought(t : Thought) : void {
 	if (bookLocked && activeBookId >= 0) {
 		syncQuiet(createThought(activeBookId, t.fromCid, t.fromOrigin, t.fromStart, t.toCid, t.toOrigin, t.toEnd, t.quote, t.content))
 	}
+}
+
+/** 删除想法（当前书籍缓存即删 + 云端静默跟随）：按选区端点定位，命中即删（同区历史重复项一并清理）；
+ *  同区划线一并删除（旧版写想法会顺带生成同样的划线记录；新版想法只靠自身线条显示，此处同时清掉历史遗留），
+ *  云端对划线下发 enabled=false（幂等，本地无记录也清云端遗留）。返回是否命中想法 */
+export function removeThoughtBySpan(span : SelSpan) : boolean {
+	const key = bookScopedKey(THOUGHT_STORAGE_KEY)
+	if (key == null) {
+		return false
+	}
+	const s = normalizeSpan(span)
+	const list = loadThoughts()
+	let removed = false
+	for (let i = list.length - 1; i >= 0; i--) {
+		const t = list[i]
+		if (t.fromCid == s.fromCid && t.fromOrigin == s.fromOrigin && t.fromStart == s.fromStart
+			&& t.toCid == s.toCid && t.toOrigin == s.toOrigin && t.toEnd == s.toEnd) {
+			list.splice(i, 1)
+			removed = true
+		}
+	}
+	if (!removed) {
+		return false
+	}
+	uni.setStorageSync(key, JSON.stringify(list))
+	// 同区划线本地清理（端点全等即同一条，与想法同构）
+	const ukey = bookScopedKey(UNDERLINE_STORAGE_KEY)
+	if (ukey != null) {
+		const ulist = loadUnderlines()
+		for (let j = ulist.length - 1; j >= 0; j--) {
+			const u = ulist[j]
+			if (u.fromCid == s.fromCid && u.fromOrigin == s.fromOrigin && u.fromStart == s.fromStart
+				&& u.toCid == s.toCid && u.toOrigin == s.toOrigin && u.toEnd == s.toEnd) {
+				ulist.splice(j, 1)
+			}
+		}
+		uni.setStorageSync(ukey, JSON.stringify(ulist))
+	}
+	// 云端同步条件：锁定的虚拟书 0（首页诗）与真实书同步，离线待同步书籍（负数 id）不同步
+	if (bookLocked && activeBookId >= 0) {
+		syncQuiet(deleteThought(activeBookId, s.fromCid, s.fromOrigin, s.fromStart, s.toCid, s.toOrigin, s.toEnd))
+		syncQuiet(upsertUnderline(activeBookId, s.fromCid, s.fromOrigin, s.fromStart, s.toCid, s.toOrigin, s.toEnd, false))
+	}
+	return true
 }
 
 // ==================== 离线导入书籍登录同步（本地负数 id → 云端 id 迁移） ====================
