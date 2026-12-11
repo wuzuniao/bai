@@ -1058,7 +1058,14 @@
 		if (initCapsule != null) {
 			contentTopPx.value = initCapsule.top + initCapsule.height + 8
 		} else {
+			// #ifdef WEB
+			// H5 顶栏是「状态栏留白 + 内容行 + 27rpx 底内边距」的整块不透明面板：正文须让出整块高度，
+			// 否则呼出控制栏时首行被压在顶栏底边之下（宽屏行高按 rpx 放大后重叠约 9px）
+			contentTopPx.value = navTop.value + Math.max(40, readerRpx(80)) + readerRpx(27) + 8
+			// #endif
+			// #ifndef WEB
 			contentTopPx.value = navTop.value + Math.max(40, readerRpx(80)) + 8
+			// #endif
 		}
 		// #endif
 	}
