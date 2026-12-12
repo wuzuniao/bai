@@ -249,8 +249,8 @@
 				<!-- #endif -->
 				<!-- #ifdef APP-IOS || APP-HARMONY -->
 				<!-- 仿真卷曲画布（iOS/鸿蒙管线）：flipcanvas 在同一套卷曲几何下逐帧重绘页层位图；
-				     与 Android 浮层同样无事件绑定，不拦截触摸；尺寸由引擎按页面实测宽高设定 -->
-				<canvas id="flip-curl-canvas" type="2d" class="flip-curl-canvas"></canvas>
+				     尺寸与显隐位移由 curlCanvasStyle 下发（空闲移出屏外，避免画布节点拦下正文长按） -->
+				<canvas id="flip-curl-canvas" type="2d" class="flip-curl-canvas" :style="curlCanvasStyle"></canvas>
 				<!-- #endif -->
 			</view>
 			<!-- 底部信息栏（组件化：章节标题/百分比/贴底计算与滚动淡入淡出出现时机内聚 ReaderFooterBar，滚动信号经 ref 驱动） -->
@@ -490,7 +490,7 @@
 	import { buildParaLayout } from '@/utils/textlayout.uts'
 	// #endif
 	import { flipCurrentLayerStyle, flipPrevLayerStyle, flipNextLayerStyle, flipCoverNextOpacity, flipCoverCurrentOpacity } from '@/utils/flipstyle.uts'
-	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, navRowHeightPx, canvasLayoutW, CONTENT_CAP_PX, contentColumnScale } from '@/utils/layout.uts'
+	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, navRowHeightPx, canvasLayoutW, canvasLayoutH, CONTENT_CAP_PX, contentColumnScale } from '@/utils/layout.uts'
 	// #ifdef APP-HARMONY
 	// 鸿蒙原生排版测量（系统文本引擎直读行断点，替代 ±1 字的估算）
 	import { measureParagraphLines, paraLineCounts, paraLineEnds, paraLineRights, measureParaCharLefts } from '@/uni_modules/wz-text-layout'
@@ -2260,28 +2260,102 @@
 			console.warn('鸿蒙原生排版测量失败，回退估算', e)
 		}
 	}
+	/** 单段落原生行断点落库：长按不再整章实测——长章节整章排版在鸿蒙会同步阻塞主线程数秒
+	 *  （设备 6 秒无响应即被系统判冻结），而长按只需要被触段落自身的行断点。
+	 *  未测段落保持空数组，estimateParaGeom 自会回退估算；后续分页测量整章实测落库时覆盖。 */
+	function storeNativeParaLines(cid : number, origin : number, ends : number[], rights : number[]) : void {
+		const total = paragraphsOf(cid).length
+		if (total == 0 || origin < 0 || origin >= total || ends.length == 0) {
+			return
+		}
+		let allEnds = paraNativeEnds.get(cid)
+		let allRights = paraNativeRights.get(cid)
+		if (allEnds == null || allEnds.length != total || allRights == null || allRights.length != total) {
+			const ne : number[][] = []
+			const nr : number[][] = []
+			for (let i = 0; i < total; i++) {
+				ne.push([] as number[])
+				nr.push([] as number[])
+			}
+			allEnds = ne
+			allRights = nr
+		}
+		const endsArr = allEnds as number[][]
+		const rightsArr = allRights as number[][]
+		endsArr[origin] = ends
+		rightsArr[origin] = rights
+		paraNativeEnds.set(cid, endsArr)
+		paraNativeRights.set(cid, rightsArr)
+		clearParaGeomMemo()
+	}
+	/** 单段落原生行断点测量（长按前置，同步一次）：按正文同参只排版被触段落，
+	 *  末行末字符自洽校验不过则弃用（回退估算）；整章测量仍由分页测量链负责 */
+	function measureNativeParaLinesFor(cid : number, origin : number) : void {
+		const paras = paragraphsOf(cid)
+		if (paras.length == 0 || origin < 0 || origin >= paras.length) {
+			return
+		}
+		const text = paras[origin].text
+		if (text.length == 0) {
+			return
+		}
+		const dpr = initWin.pixelRatio > 0 ? initWin.pixelRatio : 1
+		try {
+			const n = measureParagraphLines([text], fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, calibWidth.value * dpr)
+			if (n != 1) {
+				return
+			}
+			const counts = paraLineCounts()
+			const cnt = counts.length > 0 ? counts[0] : 0
+			const flatEnds = paraLineEnds()
+			const flatRights = paraLineRights()
+			const lineEnds : number[] = []
+			const lineRights : number[] = []
+			for (let k = 0; k < cnt && k < flatEnds.length; k++) {
+				lineEnds.push(flatEnds[k])
+				lineRights.push(flatRights[k] / dpr)
+			}
+			if (lineEnds.length == 0 || lineEnds[lineEnds.length - 1] != text.length - 1) {
+				return
+			}
+			storeNativeParaLines(cid, origin, lineEnds, lineRights)
+		} catch (err) {
+			console.warn('鸿蒙单段排版测量失败，回退估算', err)
+		}
+	}
 	/** 行数自校正：引擎排版宽与真实渲染存在细微差异（字体回退/标点压缩）时，首测行数会差 ±1 行——
 	 *  选区因此够不到段落末行（高亮短一行、终点手柄悬在下一行文字里）。按「行数 ∝ 1/排版宽」
-	 *  修正排版宽整章重排（≤3 轮），直至被触段落行数与真实渲染（rect 高 ÷ 行高）一致 */
+	 *  只重排被触段落（≤3 轮），不再整章重排（长章节整章排版会同步阻塞主线程数秒） */
 	function remeasureNativeRows(cid : number, origin : number, pressedRows : number) : void {
 		const paras = paragraphsOf(cid)
 		if (paras.length == 0 || origin < 0 || origin >= paras.length || pressedRows <= 0) {
 			return
 		}
-		const texts : string[] = []
-		for (let i = 0; i < paras.length; i++) {
-			texts.push(paras[i].text)
+		const text = paras[origin].text
+		if (text.length == 0) {
+			return
 		}
 		const dpr = initWin.pixelRatio > 0 ? initWin.pixelRatio : 1
+		let ends : number[] = []
+		let rights : number[] = []
 		try {
 			let w = calibWidth.value * dpr
 			for (let it = 0; it < 3; it++) {
-				const n = measureParagraphLines(texts, fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, w)
-				if (n != texts.length) {
+				const n = measureParagraphLines([text], fontSize.value * dpr, fontFamily.value, bodyLetterSpacingPx() * dpr, w)
+				if (n != 1) {
 					return
 				}
 				const c = paraLineCounts()
-				const got = origin < c.length ? c[origin] : -1
+				const got = c.length > 0 ? c[0] : -1
+				const fe = paraLineEnds()
+				const fr = paraLineRights()
+				const cnt = got > 0 ? got : 0
+				ends = []
+				rights = []
+				for (let k = 0; k < cnt && k < fe.length; k++) {
+					ends.push(fe[k])
+					rights.push(fr[k] / dpr)
+				}
 				if (got == pressedRows) {
 					break
 				}
@@ -2294,7 +2368,10 @@
 				}
 				w = nw
 			}
-			storeNativeLines(cid, texts, paraLineCounts(), paraLineEnds(), paraLineRights(), dpr)
+			if (ends.length == 0 || ends[ends.length - 1] != text.length - 1) {
+				return
+			}
+			storeNativeParaLines(cid, origin, ends, rights)
 		} catch (e) {
 			console.warn('鸿蒙行数自校正失败', e)
 		}
@@ -3445,6 +3522,20 @@
 	const pageTurn = ref(defaultPageTurn())
 	/** 当前页层样式（几何规则见 utils/flipstyle.uts，随翻页模式/方向/位移变化） */
 	const currentLayerStyle = computed(() : string => flipCurrentLayerStyle(pageTurn.value, flipDir.value, flipOffset.value, flipActive.value, flipSettling.value, curlCanvasOn.value))
+	/**
+	 * 仿真卷曲画布的显隐位移：画布原生 Canvas 节点即使外层 pointer-events:none 仍参与命中测试
+	 * （鸿蒙 2026-12-12 实测：铺满页面时正文长按/段落点击全部被画布拦下，只剩冒泡到 .content 的单击），
+	 * 故空闲时把画布整体移到版心左侧屏外（仍在节点树内，快照预热与画布上下文复用不受影响），
+	 * 仅跟手/补间/画布接管期间归位。宽高显式下发，不依赖左右铺满的过约束布局。
+	 * （仅 APP-IOS/APP-HARMONY 模板引用，定义保持全端存在以满足 vdom 模板绑定解析）
+	 */
+	const curlCanvasStyle = computed(() : string => {
+		const w = pageW.value > 0 ? pageW.value : canvasLayoutW()
+		const h = pageH.value > 0 ? pageH.value : canvasLayoutH()
+		const on = flipActive.value || flipSettling.value || curlCanvasOn.value
+		const x = on ? 0 : 0 - (w + 2)
+		return 'left:' + x + 'px;width:' + w + 'px;height:' + h + 'px'
+	})
 	if (restoredModes.indexOf(restoredSettings.pageTurn) >= 0) {
 		pageTurn.value = restoredSettings.pageTurn
 	} else {
@@ -4383,10 +4474,12 @@
 		}
 		// #endif
 		// #ifdef APP-HARMONY
-		// 滚动模式不走分页测量，章内真实行断点在此按需补齐（原生文本引擎一次排版，命中后走缓存）：
-		// 没有它，划词几何只能用 ±1 字的估算，长按落点/手柄与文字底色会错位
-		if (paraNativeEnds.get(spanCid) == null) {
-			measureNativeParaLines(spanCid)
+		// 章内真实行断点按需补齐（原生文本引擎排版，命中后走缓存），否则划词几何只能用 ±1 字的估算。
+		// 只测被长按段落：整章排版在长章节上会同步阻塞主线程数秒（系统判冻结杀进程），
+		// 其余段落由分页测量链整章实测落库时覆盖
+		const neAll = paraNativeEnds.get(spanCid)
+		if (neAll == null || pi >= neAll.length || neAll[pi].length == 0) {
+			measureNativeParaLinesFor(spanCid, pi)
 		}
 		// 被长按段落再取一次逐字左缘实测（按段缓存）：估算字格与真实字形推进的半字残差
 		// 会把手柄边界推进字里，长按落点必须用实测几何
@@ -5527,13 +5620,13 @@
 	/* #endif */
 
 	/* #ifdef APP-IOS || APP-HARMONY */
-	/* 仿真卷曲画布：与 Android 浮层同层同 z 序，引擎逐帧重绘（无事件绑定故不拦截触摸） */
+	/* 仿真卷曲画布：与 Android 浮层同层同 z 序，引擎逐帧重绘。
+	   宽高由脚本按页实测值内联下发（见 curlCanvasStyle）；空闲时整体移到屏外，
+	   否则画布原生节点会拦下正文长按（pointer-events:none 只作用于包裹层、对画布节点无效） */
 	.flip-curl-canvas {
 		position: absolute;
 		left: 0;
 		top: 0;
-		right: 0;
-		bottom: 0;
 		z-index: 5;
 	}
 	/* #endif */
