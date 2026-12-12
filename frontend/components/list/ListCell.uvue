@@ -2,7 +2,7 @@
 	<view class="list-cell" :class="cellClass" @click="onTap">
 		<text class="list-cell__text" :class="textClass">{{ label }}</text>
 		<slot />
-		<view v-if="arrow" class="list-cell__arrow"></view>
+		<image v-if="arrow" class="list-cell__arrow" src="/static/icons/chevron-right-m.svg" mode="aspectFit" />
 	</view>
 </template>
 
@@ -90,11 +90,10 @@
 		color: $bai-mute;
 	}
 
+	/* 行尾箭头：与 jin 项目同一枚描边 chevron（chevron-right-m.svg，描边色 #868685 = $bai-mute）；
+	   视觉尺寸随 jin 的 16.64px 折算为 32rpx（390 设计宽 1:1） */
 	.list-cell__arrow {
-		width: 0;
-		height: 0;
-		border-top: 12rpx solid transparent;
-		border-bottom: 12rpx solid transparent;
-		border-left: 15rpx solid $bai-mute;
+		width: 32rpx;
+		height: 32rpx;
 	}
 </style>
