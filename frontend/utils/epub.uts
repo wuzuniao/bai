@@ -587,6 +587,25 @@ async function ensureWebZip(filePath : string) : Promise<any> {
 // #endif
 
 // #ifndef WEB
+/**
+ * readZipEntry 结果按 entry 路径取值。
+ * 平台边界：小程序返回普通对象（键为 entry 路径，无 Map.get；微信 devtools 2.02 实测），
+ * App 端为 Map（uni 类型声明）。差异收口在此，调用方不感知。
+ */
+function zipEntryOf(entries : Map<string, ZipFileItem>, path : string) : ZipFileItem | null {
+	// #ifdef MP-WEIXIN
+	const plain = entries as any
+	const raw = plain[path]
+	if (raw == null) {
+		return null
+	}
+	return raw as ZipFileItem
+	// #endif
+	// #ifndef MP-WEIXIN
+	return entries.get(path)
+	// #endif
+}
+
 /** App/小程序：readZipEntry 批量读取（encoding=utf-8 直接拿字符串） */
 function readZipEntries(filePath : string, entries : string[]) : Promise<Map<string, string>> {
 	return new Promise<Map<string, string>>((resolve, reject) => {
@@ -603,29 +622,34 @@ function readZipEntries(filePath : string, entries : string[]) : Promise<Map<str
 			filePath: filePath,
 			entries: items,
 			success: (res) => {
-				const out = new Map<string, string>()
-				for (let i = 0; i < entries.length; i++) {
-					const p = entries[i]
-					const item = res.entries.get(p)
-					if (item == null) {
-						continue
-					}
-					const data = item.data
-					if (typeof data == 'string') {
-						out.set(p, data as string)
-					} else if (data != null) {
-						// 个别端可能忽略 encoding 返回 ArrayBuffer：按 UTF-8 自行解码，避免丢章
-						const bytes = new Uint8Array(data as ArrayBuffer)
-						const nums : number[] = []
-						for (let k = 0; k < bytes.length; k++) {
-							nums.push(bytes[k])
+				// 回调内异常若不接住，Promise 永不落定（开书会一直卡在「正在打开」）
+				try {
+					const out = new Map<string, string>()
+					for (let i = 0; i < entries.length; i++) {
+						const p = entries[i]
+						const item = zipEntryOf(res.entries, p)
+						if (item == null) {
+							continue
 						}
-						out.set(p, utf8Decode(nums))
-					} else {
-						out.set(p, '')
+						const data = item.data
+						if (typeof data == 'string') {
+							out.set(p, data as string)
+						} else if (data != null) {
+							// 个别端可能忽略 encoding 返回 ArrayBuffer：按 UTF-8 自行解码，避免丢章
+							const bytes = new Uint8Array(data as ArrayBuffer)
+							const nums : number[] = []
+							for (let k = 0; k < bytes.length; k++) {
+								nums.push(bytes[k])
+							}
+							out.set(p, utf8Decode(nums))
+						} else {
+							out.set(p, '')
+						}
 					}
+					resolve(out)
+				} catch (e) {
+					reject(e instanceof Error ? e : new Error(t('epub.readFail')))
 				}
-				resolve(out)
 			},
 			fail: (err) => {
 				reject(new Error(err.errMsg))
