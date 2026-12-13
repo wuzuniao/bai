@@ -474,7 +474,7 @@
 	import { useUserStore, avatarSrcOf } from '@/stores/user.uts'
 	import type { LocalBook, BookProgress } from '@/utils/booksDefs.ts'
 	import { findBook, isBookDirty, loadBookProgress, saveBookProgress, updateBookReading, createReadingClock } from '@/utils/books.uts'
-	import { readTextFile, ensureMdText } from '@/utils/bookparse.uts'
+	import { readTextFile, ensureMdText, ensureDocxText } from '@/utils/bookparse.uts'
 	import { ensureEpubText, isEpubFixedLayout } from '@/utils/epub.uts'
 	import type { CatalogChapter } from '@/utils/bookcatalogDefs.ts'
 	import { loadBookCatalog, loadCachedCatalog, chapterTexts } from '@/utils/bookcatalog.uts'
@@ -5120,6 +5120,16 @@
 					} catch (e) {
 						uni.hideLoading()
 						const msg = e instanceof Error ? e.message : t('bookparse.mdTextFail')
+						uni.showToast({ title: msg, icon: 'none', duration: 2500 })
+						uni.navigateBack()
+						return
+					}
+				} else if (book.format == 'DOCX') {
+					try {
+						derivedTextPath = await ensureDocxText(book)
+					} catch (e) {
+						uni.hideLoading()
+						const msg = e instanceof Error ? e.message : t('bookparse.docxTextFail')
 						uni.showToast({ title: msg, icon: 'none', duration: 2500 })
 						uni.navigateBack()
 						return

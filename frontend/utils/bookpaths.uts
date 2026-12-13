@@ -30,3 +30,8 @@ export function epubTextFilePath(bookId : number) : string {
 export function mdTextFilePath(bookId : number) : string {
 	return booksDir() + '/' + bookId.toString() + '.md.txt'
 }
+
+/** DOCX 派生纯文本路径（微信文本模式 / 富文本页失败兜底；原件 <id>.docx 保留用于云同步与富文本阅读） */
+export function docxTextFilePath(bookId : number) : string {
+	return booksDir() + '/' + bookId.toString() + '.docx.txt'
+}

@@ -210,6 +210,19 @@
 
 		<BottomNavBar active="bookshelf" @change="closeMenus" />
 	</view>
+	<!-- 旧版 .doc 转换宿主（App 端）：按需全屏 WebView 执行 lit-doc 转换，不新增页面 -->
+	<!-- #ifdef APP -->
+	<web-view
+		v-if="docConvertVisible"
+		id="doc-convert-webview"
+		ref="docConvertWebview"
+		src="/static/docx/convert.html"
+		:disable-user-select-menu="true"
+		@message="onDocConvertMessage"
+		@load="onDocConvertLoad"
+		@error="onDocConvertError"
+	></web-view>
+	<!-- #endif -->
 	</view>
 </template>
 
@@ -221,6 +234,10 @@
 	import { loadBooks, saveBooks, syncBookOrder, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks, updateBookReading, createReadingClock } from '@/utils/books.uts'
 	import { saveBookshelfStyle, loadBookshelfStyle } from '@/utils/readerTypes.uts'
 	import { importBook, runBookSync, restoreEmptyShelfFromCloud } from '@/utils/bookparse.uts'
+	import { convertDocToDocx, cleanupDocConvertTemp, setDocConvertHost, setDocConvertHostReady, handleDocConvertMessage, handleDocConvertError } from '@/utils/docconvert.uts'
+	// #ifdef APP-HARMONY
+	import { bindWebMessagePort, closeWebMessagePort } from '@/uni_modules/wz-webview-bridge'
+	// #endif
 	import { ensureBookLocal } from '@/utils/cloudsync.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	import { hasAccessToken } from '@/utils/request.uts'
@@ -928,6 +945,21 @@
 			return
 			// #endif
 		}
+		if (book.format == 'DOCX') {
+			// #ifdef MP-WEIXIN
+			// 小程序无本地 HTML 承载：DOCX 走派生文本模式
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/docxreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
 		if (book.format == 'MD') {
 			// #ifdef MP-WEIXIN
 			// 小程序无本地 HTML 承载：MD 走派生文本模式（章节口径与富文本页一致）
@@ -964,6 +996,9 @@
 
 
 	const importing = ref(false)
+	// 旧版 .doc 转换宿主（App 端按需全屏 WebView；模板内 #ifdef APP）
+	const docConvertWebview = ref<UniWebViewElement | null>(null)
+	const docConvertVisible = ref(false)
 
 	async function handlePickedFiles(files : PickedFileItem[]) : Promise<void> {
 		if (files.length == 0) {
@@ -977,14 +1012,40 @@
 		for (let i = 0; i < files.length; i++) {
 			const f = files[i]
 			try {
-				await importBook(f.name, f.path, f.size)
-				okCount++
+				const dot = f.name.lastIndexOf('.')
+				const ext = dot >= 0 ? f.name.substring(dot + 1).toLowerCase() : ''
+				if (ext == 'doc') {
+					// 旧版 Word：先客户端转 .docx（App 端按需挂全屏 WebView 作转换宿主），再按 DOCX 导入；原 .doc 不保留
+					if (!docConvertVisible.value) {
+						docConvertVisible.value = true
+					}
+					uni.showLoading({ title: t('docx.converting'), mask: true })
+					const converted = await convertDocToDocx(f.path)
+					try {
+						uni.showLoading({ title: t('bookshelf.importing'), mask: true })
+						const docxName = (dot > 0 ? f.name.substring(0, dot) : f.name) + '.docx'
+						await importBook(docxName, converted.path, converted.size)
+					} finally {
+						cleanupDocConvertTemp(converted.path)
+					}
+					okCount++
+				} else {
+					await importBook(f.name, f.path, f.size)
+					okCount++
+				}
 			} catch (e) {
 				if (firstErr.length == 0) {
 					firstErr = e instanceof Error ? e.message : t('bookshelf.importFail')
 				}
 				failedNames.push(f.name)
 			}
+		}
+		if (docConvertVisible.value) {
+			docConvertVisible.value = false
+			// #ifdef APP
+			// 卸载转换 WebView 后清除宿主引用：下次 .doc 导入必须等新页面 load 再注入
+			setDocConvertHost(null)
+			// #endif
 		}
 		uni.hideLoading()
 		importing.value = false
@@ -1008,6 +1069,59 @@
 		}
 		console.log('导入失败书籍：' + failedNames.join('、'))
 	}
+
+	// #ifdef APP
+	// #ifdef APP-HARMONY
+	/** 鸿蒙：转换宿主 WebView 的 ArkWeb WebMessagePort 通道 */
+	function setupHarmonyDocConvertBridge() : void {
+		const wv = docConvertWebview.value
+		if (wv == null) {
+			return
+		}
+		bindWebMessagePort(wv as UniElement, (payload : string) : void => {
+			try {
+				const msg = JSON.parse<UTSJSONObject>(payload)
+				if (msg != null) {
+					handleDocConvertMessage(msg!)
+				}
+			} catch (e) {
+			}
+		})
+	}
+	// #endif
+
+	/** 转换 WebView 加载完成：先登记宿主，再标记 ready（网页 ready 消息可能更早到达） */
+	function onDocConvertLoad(_e : any) : void {
+		setDocConvertHost(docConvertWebview.value)
+		// #ifdef APP-HARMONY
+		setupHarmonyDocConvertBridge()
+		// #endif
+		setDocConvertHostReady(true)
+	}
+
+	/** 转换 WebView 加载/执行错误 */
+	function onDocConvertError(e : any) : void {
+		const detail : UniWebViewErrorEventDetail | null = (e as UniWebViewErrorEvent).detail
+		let msg = t('docx.convertFail')
+		if (detail != null && detail.errMsg.length > 0) {
+			msg = detail.errMsg
+		}
+		handleDocConvertError(msg)
+	}
+
+	/** 转换网页 → 原生消息（chunk / done / error / ready） */
+	function onDocConvertMessage(e : any) : void {
+		const detail : UniWebViewMessageEventDetail | null = (e as UniWebViewMessageEvent).detail
+		if (detail == null) {
+			return
+		}
+		const arr : UTSJSONObject[] | null = detail.data
+		if (arr == null || arr.length == 0) {
+			return
+		}
+		handleDocConvertMessage(arr[arr.length - 1])
+	}
+	// #endif
 
 	// #ifdef APP-HARMONY
 	/**
@@ -1144,6 +1258,15 @@
 		capLeftPx.value = 0
 	})
 
+	onUnload(() : void => {
+		// #ifdef APP
+		setDocConvertHost(null)
+		// #ifdef APP-HARMONY
+		closeWebMessagePort()
+		// #endif
+		// #endif
+	})
+
 	// 微信小程序分享：转发好友与朋友圈（封面统一 /static/share-cover.png，复制自 yao 项目）
 
 	// #ifdef MP-WEIXIN
@@ -1172,6 +1295,15 @@
 
 	/** 一级页返回：直接退出应用（首页/书架/我的之间无回退层级；被当作二级页压栈时保持默认返回） */
 	onBackPress((options : OnBackPressOptions) : boolean => {
+		// #ifdef APP
+		// .doc 转换宿主为全屏 WebView：转换期间返回键先取消转换，避免直接退出应用
+		if (docConvertVisible.value) {
+			docConvertVisible.value = false
+			setDocConvertHost(null)
+			handleDocConvertError(t('docx.convertFail'))
+			return true
+		}
+		// #endif
 		const stack = getCurrentPages()
 		const belowRoute = stack.length > 1 ? stack[stack.length - 2].route : ''
 		return handleRootPageBackPress(options.from, belowRoute)

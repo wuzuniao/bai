@@ -627,8 +627,9 @@ function readZipEntries(filePath : string, entries : string[]) : Promise<Map<str
 }
 // #endif
 
-/** 批量读取 entry 文本（缺失 entry 不视为整体失败：批量失败后退化为逐个读取并吞掉单条错误） */
-async function readEntriesText(filePath : string, entries : string[]) : Promise<Map<string, string>> {
+/** 批量读取 entry 文本（缺失 entry 不视为整体失败：批量失败后退化为逐个读取并吞掉单条错误）。
+ *  DOCX 解析（docxparse.uts）复用同一 ZIP 读取能力，避免各写一份 readZipEntry/JSZip 分支。 */
+export async function readEntriesText(filePath : string, entries : string[]) : Promise<Map<string, string>> {
 	const out = new Map<string, string>()
 	if (entries.length == 0) {
 		return out

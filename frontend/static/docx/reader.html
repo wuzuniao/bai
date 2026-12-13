@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob: data:; font-src 'self' blob: data:; script-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:;">
+<title>Word</title>
+<style>
+	:root {
+		--bg: #f4f4f2;
+		--fg: #0e0f0c;
+		--body: #454745;
+		--mute: #868685;
+		--bar: rgba(244, 244, 242, 0.96);
+		--line: rgba(0, 0, 0, 0.08);
+		--accent: #2b2b28;
+		--code-bg: #e9e9e6;
+		--quote-line: #d7d7d3;
+	}
+	body.dark {
+		--bg: #111;
+		--fg: #d8d8d8;
+		--body: #c8c8c8;
+		--mute: #9a9a9a;
+		--bar: rgba(17, 17, 17, 0.96);
+		--line: rgba(255, 255, 255, 0.12);
+		--accent: #9fb39e;
+		--code-bg: #1e1e1e;
+		--quote-line: #3a3a3a;
+	}
+	* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+	html, body { height: 100%; margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+	body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif; overflow: hidden; }
+	#app { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+	#topbar {
+		position: absolute; top: 0; left: 0; right: 0;
+		display: flex; align-items: center; gap: 8px;
+		padding: calc(max(env(safe-area-inset-top), var(--inset-top, 0px)) + 8px) 12px 8px 12px;
+		background: var(--bar); border-bottom: 1px solid var(--line); z-index: 20;
+		transition: transform 0.2s ease, opacity 0.2s ease;
+	}
+	#bottombar {
+		position: absolute; bottom: 0; left: 0; right: 0;
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		padding: 8px 12px calc(max(env(safe-area-inset-bottom), var(--inset-bottom, 0px)) + 8px) 12px;
+		background: var(--bar); border-top: 1px solid var(--line); z-index: 20;
+		transition: transform 0.2s ease, opacity 0.2s ease;
+	}
+	body.bars-hidden #topbar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+	body.bars-hidden #bottombar { transform: translateY(100%); opacity: 0; pointer-events: none; }
+	button {
+		background: transparent; border: 0; color: var(--fg); font-size: 15px;
+		padding: 8px 10px; border-radius: 8px; min-width: 40px;
+	}
+	button:active { background: rgba(128, 128, 128, 0.18); }
+	#backBtn {
+		width: 32px; height: 32px; min-width: 32px; padding: 0;
+		display: flex; align-items: center; justify-content: center;
+	}
+	#backBtn svg { width: 25px; height: 25px; display: block; }
+	#title {
+		flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+		font-size: 15px; font-weight: 600; text-align: center;
+	}
+	#content {
+		flex: 1; position: relative; overflow-y: auto; -webkit-overflow-scrolling: touch;
+		padding: calc(max(env(safe-area-inset-top), var(--inset-top, 0px)) + 20px) 20px calc(max(env(safe-area-inset-bottom), var(--inset-bottom, 0px)) + 56px) 20px;
+		font-size: 18px; line-height: 1.75; color: var(--body);
+		overflow-wrap: break-word; word-break: break-word;
+	}
+	.chapter { padding-bottom: 28px; }
+	.chapter-title {
+		font-size: 1.35em; line-height: 1.45; font-weight: 700;
+		color: var(--fg); margin: 8px 0 18px 0;
+	}
+	#content h1, #content h2, #content h3, #content h4, #content h5, #content h6 {
+		color: var(--fg); line-height: 1.5; margin: 1.2em 0 0.6em 0;
+	}
+	#content p { margin: 0 0 0.85em 0; }
+	#content a { color: var(--accent); text-decoration: underline; }
+	#content blockquote {
+		margin: 0 0 0.85em 0; padding: 2px 0 2px 12px;
+		border-left: 3px solid var(--quote-line); color: var(--mute);
+	}
+	#content pre {
+		margin: 0 0 0.85em 0; padding: 12px; border-radius: 8px;
+		background: var(--code-bg); overflow-x: auto;
+	}
+	#content code {
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+		font-size: 0.88em;
+	}
+	#content p code, #content li code { background: var(--code-bg); border-radius: 4px; padding: 1px 4px; }
+	#content pre code { background: transparent; padding: 0; }
+	#content ul, #content ol { margin: 0 0 0.85em 0; padding-left: 1.5em; }
+	#content li { margin: 0 0 0.3em 0; }
+	#content hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+	#content table { border-collapse: collapse; width: 100%; margin: 0 0 0.85em 0; font-size: 0.92em; }
+	#content th, #content td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+	#content th { background: var(--code-bg); font-weight: 600; }
+	#content img { max-width: 100%; height: auto; display: block; margin: 0.6em auto; }
+	#progress { font-size: 13px; color: var(--fg); opacity: 0.72; min-width: 52px; text-align: center; }
+	#tocDrawer {
+		position: fixed; top: 0; bottom: 0; left: 0; width: 82%; max-width: 360px;
+		background: var(--bg); z-index: 40; transform: translateX(-102%);
+		transition: transform 0.22s ease; display: flex; flex-direction: column;
+		box-shadow: 8px 0 24px rgba(0, 0, 0, 0.18);
+	}
+	#tocDrawer.open { transform: translateX(0); }
+	#tocHead { flex: none; padding: calc(max(env(safe-area-inset-top), var(--inset-top, 0px)) + 14px) 16px 10px 16px; font-weight: 600; border-bottom: 1px solid var(--line); }
+	#tocList { flex: 1; overflow-y: auto; padding: 8px 0 24px 0; -webkit-overflow-scrolling: touch; }
+	.toc-item { display: block; width: 100%; text-align: left; padding: 11px 16px; font-size: 14px; line-height: 1.45; color: var(--fg); }
+	.toc-item.active { color: var(--accent); font-weight: 600; }
+	#mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.32); z-index: 30; display: none; }
+	#mask.open { display: block; }
+	#settings {
+		position: absolute; right: 12px; top: calc(max(env(safe-area-inset-top), var(--inset-top, 0px)) + 60px); z-index: 25; display: none;
+		background: var(--bar); border: 1px solid var(--line); border-radius: 12px;
+		padding: 10px; gap: 8px; align-items: center; box-shadow: 0 8px 24px rgba(0,0,0,0.16);
+	}
+	#settings.open { display: flex; }
+	#settings button { border: 1px solid var(--line); }
+	#fontSize { min-width: 22px; text-align: center; font-size: 13px; color: var(--fg); opacity: 0.72; font-variant-numeric: tabular-nums; }
+	#overlay {
+		position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center;
+		background: var(--bg); padding: 28px; text-align: center;
+	}
+	#overlay.open { display: flex; }
+	#overlayText { font-size: 15px; line-height: 1.7; max-width: 320px; word-break: break-word; }
+	#loading {
+		position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+		background: var(--bg); font-size: 15px; color: var(--fg); opacity: 0.9;
+	}
+	#loading.hide { display: none; }
+</style>
+</head>
+<body class="bars-hidden">
+<div id="app">
+	<div id="topbar">
+		<button id="backBtn" aria-label="back">
+			<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+				<path d="M15.9 12H8.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+				<path d="M12.3 15.9l-4.2-3.9 4.2-3.9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+			</svg>
+		</button>
+		<div id="title">Word</div>
+		<button id="tocBtn">目录</button>
+		<button id="settingsBtn">Aa</button>
+	</div>
+	<div id="content"></div>
+	<div id="settings">
+		<button id="fontMinus">A-</button>
+		<span id="fontSize">18</span>
+		<button id="fontPlus">A+</button>
+		<button id="themeBtn">浅色</button>
+	</div>
+	<div id="bottombar">
+		<button id="prevBtn">上一章</button>
+		<div id="progress">0%</div>
+		<button id="nextBtn">下一章</button>
+	</div>
+	<div id="mask"></div>
+	<div id="tocDrawer">
+		<div id="tocHead">目录</div>
+		<div id="tocList"></div>
+	</div>
+	<div id="loading">正在打开 Word 文档...</div>
+	<div id="overlay"><div id="overlayText"></div></div>
+</div>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script>
+(function () {
+	'use strict';
+
+	var query = new URLSearchParams(window.location.search);
+	var bookId = query.get('bookId') || '';
+	var mode = query.get('mode') || 'h5';
+	var initChapter = parseInt(query.get('chapter') || '-1', 10);
+	var initPercent = parseInt(query.get('percent') || '0', 10);
+	var initTitle = query.get('title') || '';
+	var initInsetTop = parseInt(query.get('insetTop') || '0', 10);
+	var initInsetBottom = parseInt(query.get('insetBottom') || '0', 10);
+	if (isNaN(initChapter)) { initChapter = -1; }
+	if (isNaN(initPercent)) { initPercent = 0; }
+	if (isNaN(initInsetTop) || initInsetTop < 0) { initInsetTop = 0; }
+	if (isNaN(initInsetBottom) || initInsetBottom < 0) { initInsetBottom = 0; }
+	var TOP_GAP = initInsetTop + 20;
+
+	var chapters = [];
+	var barsVisible = false;
+	var bridgePort = null;
+	var docxChunks = [];
+	var docxStarted = false;
+	var lastRelocateAt = 0;
+	var relocateTimer = 0;
+	var pendingRelocate = null;
+	var currentIndex = -1;
+	var scrollTick = false;
+
+	var loadingEl = document.getElementById('loading');
+	var overlayEl = document.getElementById('overlay');
+	var overlayTextEl = document.getElementById('overlayText');
+	var titleEl = document.getElementById('title');
+	var progressEl = document.getElementById('progress');
+	var contentEl = document.getElementById('content');
+	var tocDrawerEl = document.getElementById('tocDrawer');
+	var tocListEl = document.getElementById('tocList');
+	var maskEl = document.getElementById('mask');
+	var settingsEl = document.getElementById('settings');
+	var themeBtn = document.getElementById('themeBtn');
+	var fontSizeEl = document.getElementById('fontSize');
+
+	var fontSize = parseInt(window.localStorage.getItem('docx_font_size') || '18', 10);
+	if (isNaN(fontSize) || fontSize < 12 || fontSize > 36) { fontSize = 18; }
+	var dark = window.localStorage.getItem('docx_theme') === 'dark';
+
+	document.documentElement.style.setProperty('--inset-top', initInsetTop + 'px');
+	document.documentElement.style.setProperty('--inset-bottom', initInsetBottom + 'px');
+
+	// 鸿蒙：原生经 ArkWeb WebMessagePort 下发端口；其余端走 __uniapp_x_ / parent.postMessage
+	window.addEventListener('message', function (evt) {
+		try {
+			var ports = evt.ports;
+			if (!ports || ports.length == 0) { return; }
+			var port = ports[0];
+			if (port == null) { return; }
+			bridgePort = port;
+			if (typeof port.start === 'function') { port.start(); }
+			post({ type: 'ready' });
+		} catch (e) {}
+	});
+
+	function post(msg) {
+		try {
+			if (bridgePort != null && typeof bridgePort.postMessage === 'function') {
+				bridgePort.postMessage(JSON.stringify(msg));
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.__uniapp_x_ && typeof window.__uniapp_x_.postMessage === 'function') {
+				window.__uniapp_x_.postMessage(JSON.stringify({ data: msg }));
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.parent && window.parent !== window) {
+				window.parent.postMessage(msg, '*');
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.uni && window.uni.webView && typeof window.uni.webView.postMessage === 'function') {
+				window.uni.webView.postMessage({ data: msg });
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.uni && typeof window.uni.postMessage === 'function') {
+				window.uni.postMessage({ data: msg });
+			}
+		} catch (e) {}
+	}
+
+	function setBarsVisible(visible) {
+		barsVisible = visible;
+		document.body.classList.toggle('bars-hidden', !visible);
+		if (!visible) { settingsEl.classList.remove('open'); }
+	}
+	function toggleBars() { setBarsVisible(!barsVisible); }
+
+	function showLoading(text) {
+		loadingEl.textContent = text || '正在打开 Word 文档...';
+		loadingEl.classList.remove('hide');
+	}
+	function hideLoading() { loadingEl.classList.add('hide'); }
+	function showError(message) {
+		hideLoading();
+		var text = message || 'Word 文档打开失败';
+		overlayTextEl.textContent = text;
+		overlayEl.classList.add('open');
+		post({ type: 'error', message: text });
+	}
+
+	function applyTheme() {
+		document.body.classList.toggle('dark', dark);
+		themeBtn.textContent = dark ? '深色' : '浅色';
+	}
+	function applyFont() {
+		contentEl.style.fontSize = fontSize + 'px';
+		fontSizeEl.textContent = String(fontSize);
+	}
+	function updateTitle(name) {
+		titleEl.textContent = name && name.length > 0 ? name : 'Word';
+		document.title = titleEl.textContent;
+	}
+	function escapeHtml(s) {
+		return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+	}
+
+	// 中文 Word 样式名（标题 1..6）mammoth 默认不映射，需显式 styleMap；
+	// 与 docxparse.uts 的标题识别口径对齐（Title/副标题不算章节）
+	var DOCX_STYLE_MAP = [
+		"p[style-name='标题 1'] => h1:fresh",
+		"p[style-name='标题 2'] => h2:fresh",
+		"p[style-name='标题 3'] => h3:fresh",
+		"p[style-name='标题 4'] => h4:fresh",
+		"p[style-name='标题 5'] => h5:fresh",
+		"p[style-name='标题 6'] => h6:fresh",
+		"p[style-name='标题'] => p:fresh",
+		"p[style-name='副标题'] => p:fresh"
+	];
+
+	var ALLOWED_TAGS = {		H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1,
+		P: 1, DIV: 1, SPAN: 1, STRONG: 1, B: 1, EM: 1, I: 1, U: 1, S: 1, DEL: 1, INS: 1,
+		SUB: 1, SUP: 1, BR: 1, HR: 1, UL: 1, OL: 1, LI: 1, DL: 1, DT: 1, DD: 1,
+		TABLE: 1, THEAD: 1, TBODY: 1, TFOOT: 1, TR: 1, TH: 1, TD: 1, CAPTION: 1,
+		BLOCKQUOTE: 1, PRE: 1, CODE: 1, A: 1, IMG: 1, MARK: 1, SMALL: 1, FIGURE: 1, FIGCAPTION: 1
+	};
+	var ALLOWED_ATTRS = {
+		A: { href: 1 },
+		IMG: { src: 1, alt: 1, width: 1, height: 1 },
+		TD: { colspan: 1, rowspan: 1 },
+		TH: { colspan: 1, rowspan: 1 },
+		OL: { start: 1, type: 1 }
+	};
+
+	function safeUrl(value, isImage) {
+		var v = String(value || '').replace(/^\s+|\s+$/g, '');
+		if (isImage) {
+			// 只允许网络图片与常见位图 data URI；拒绝 SVG data URI 等可携带脚本的形态
+			return /^(https?:|data:image\/(png|jpe?g|gif|webp|bmp);)/i.test(v) ? v : '';
+		}
+		return /^(https?:|mailto:|#)/i.test(v) ? v : '';
+	}
+
+	/** mammoth 输出 HTML 消毒：只保留阅读所需标签/属性，去掉脚本、事件与危险 URL */
+	function sanitizeHtml(html) {
+		var wrapper = document.createElement('div');
+		wrapper.innerHTML = html;
+		var nodes = wrapper.querySelectorAll('*');
+		var list = [];
+		for (var i = 0; i < nodes.length; i++) { list.push(nodes[i]); }
+		for (var k = 0; k < list.length; k++) {
+			var el = list[k];
+			var tag = el.tagName;
+			if (!ALLOWED_TAGS[tag]) {
+				if (el.parentNode) { el.parentNode.removeChild(el); }
+				continue;
+			}
+			var allow = ALLOWED_ATTRS[tag] || {};
+			var attrs = [];
+			for (var a = 0; a < el.attributes.length; a++) { attrs.push(el.attributes[a].name); }
+			for (var b = 0; b < attrs.length; b++) {
+				var name = attrs[b];
+				if (!allow[name]) {
+					el.removeAttribute(name);
+				}
+			}
+			if (tag === 'A') {
+				var href = safeUrl(el.getAttribute('href'), false);
+				if (href) { el.setAttribute('href', href); } else { el.removeAttribute('href'); }
+			} else if (tag === 'IMG') {
+				var src = safeUrl(el.getAttribute('src'), true);
+				if (!src) {
+					if (el.parentNode) { el.parentNode.removeChild(el); }
+				} else {
+					el.setAttribute('src', src);
+				}
+			}
+		}
+		return wrapper.innerHTML;
+	}
+
+	/** 无标题样式的兜底章节行判定（与 bookcatalog.uts 的 RE_NUMBERED/RE_CHAPTER_EN/RE_SPECIAL 同口径） */
+	function chapterLineOf(text) {
+		var t = String(text || '').replace(/^\s+|\s+$/g, '');
+		if (t.length === 0 || t.length > 50) { return false; }
+		if (/^第[0-9一二三四五六七八九十百千万零〇两]+\s*[章回节卷部篇集幕]/.test(t)) { return true; }
+		if (/^(Chapter|CHAPTER)\s*\d+/.test(t)) { return true; }
+		if (t.length <= 30 && /^(序章|楔子|引子|前言|序言|尾声|终章|后记|番外|外传|附录)/.test(t)) { return true; }
+		return false;
+	}
+
+	/** 无 Word 标题样式时（如 .doc 转换后丢失样式）按「第X章」行兜底切章，与文本模式章节口径对齐 */
+	function buildFallbackChapters(container) {
+		var blocks = [];
+		var child = container.firstChild;
+		while (child != null) {
+			if (child.nodeType === 1) { blocks.push(child); }
+			child = child.nextSibling;
+		}
+		var chapters = [];
+		var current = null;
+		var pre = document.createElement('div');
+		for (var i = 0; i < blocks.length; i++) {
+			var el = blocks[i];
+			var text = (el.textContent || '').replace(/^\s+|\s+$/g, '');
+			var isChapter = chapterLineOf(text)
+				&& (el.tagName === 'P' || el.tagName === 'DIV' || el.tagName.charAt(0) === 'H');
+			if (isChapter) {
+				current = { title: text, nodes: [] };
+				chapters.push(current);
+			} else if (current == null) {
+				pre.appendChild(el.cloneNode(true));
+			} else {
+				current.nodes.push(el.cloneNode(true));
+			}
+		}
+		// 连续章节标题之间无正文的目录块剔除（与 bookcatalog.scanChapterList 同口径）
+		var kept = [];
+		for (var k = 0; k < chapters.length; k++) {
+			if (chapters[k].nodes.length > 0) { kept.push(chapters[k]); }
+		}
+		if (kept.length === 0) {
+			return [{ title: initTitle || '正文', html: container.innerHTML }];
+		}
+		if (pre.firstChild != null) {
+			var preface = { title: '序', nodes: [] };
+			while (pre.firstChild != null) {
+				preface.nodes.push(pre.firstChild.cloneNode(true));
+				pre.removeChild(pre.firstChild);
+			}
+			kept.unshift(preface);
+		}
+		for (var j = 0; j < kept.length; j++) {
+			var body = document.createElement('div');
+			for (var n = 0; n < kept[j].nodes.length; n++) {
+				body.appendChild(kept[j].nodes[n]);
+			}
+			kept[j].html = body.innerHTML;
+			delete kept[j].nodes;
+		}
+		return kept;
+	}
+
+	/** 按最高层级标题切章；标题节点转为章节标题，其余节点保留原始富文本结构 */
+	function buildChapters(html) {
+		var container = document.createElement('div');
+		container.innerHTML = html;
+		var heads = container.querySelectorAll('h1,h2,h3,h4,h5,h6');
+		var top = 0;
+		for (var i = 0; i < heads.length; i++) {
+			var lv = parseInt(heads[i].tagName.charAt(1), 10);
+			if (lv > 0 && (top === 0 || lv < top)) { top = lv; }
+		}
+		if (top === 0) {
+			return buildFallbackChapters(container);
+		}
+		var out = [];
+		var current = null;
+		var pre = document.createElement('div');
+		var child = container.firstChild;
+		while (child != null) {
+			var next = child.nextSibling;
+			var isTop = child.nodeType === 1 && child.tagName && child.tagName.length === 2
+				&& child.tagName.charAt(0) === 'H' && parseInt(child.tagName.charAt(1), 10) === top;
+			if (isTop) {
+				var title = (child.textContent || '').replace(/^\s+|\s+$/g, '') || (initTitle || '正文');
+				current = { title: title, nodes: [] };
+				out.push(current);
+			} else if (current == null) {
+				pre.appendChild(child.cloneNode(true));
+			} else {
+				current.nodes.push(child.cloneNode(true));
+			}
+			child = next;
+		}
+		if (out.length === 0) {
+			return [{ title: initTitle || '正文', html: container.innerHTML }];
+		}
+		for (var k = 0; k < out.length; k++) {
+			var body = document.createElement('div');
+			if (k === 0) {
+				while (pre.firstChild != null) {
+					body.appendChild(pre.firstChild.cloneNode(true));
+					pre.removeChild(pre.firstChild);
+				}
+			}
+			for (var n = 0; n < out[k].nodes.length; n++) {
+				body.appendChild(out[k].nodes[n]);
+			}
+			out[k].html = body.innerHTML;
+			delete out[k].nodes;
+		}
+		return out;
+	}
+
+	function render() {
+		var html = '';
+		for (var i = 0; i < chapters.length; i++) {
+			html += '<section class="chapter" id="ch-' + i + '">';
+			html += '<h1 class="chapter-title">' + escapeHtml(chapters[i].title) + '</h1>';
+			html += chapters[i].html;
+			html += '</section>';
+		}
+		contentEl.innerHTML = html;
+		renderToc();
+	}
+
+	function renderToc() {
+		tocListEl.innerHTML = '';
+		currentIndex = -1;
+		for (var i = 0; i < chapters.length; i++) {
+			(function (idx) {
+				var btn = document.createElement('button');
+				btn.className = 'toc-item';
+				btn.textContent = chapters[idx].title;
+				btn.addEventListener('click', function () {
+					closeToc();
+					scrollToSection(idx);
+				});
+				tocListEl.appendChild(btn);
+			})(i);
+		}
+	}
+
+	function setActiveToc(idx) {
+		if (currentIndex === idx) { return; }
+		currentIndex = idx;
+		var items = tocListEl.querySelectorAll('.toc-item');
+		for (var i = 0; i < items.length; i++) {
+			items[i].classList.toggle('active', i === idx);
+		}
+	}
+
+	function openToc() {
+		tocDrawerEl.classList.add('open');
+		maskEl.classList.add('open');
+	}
+	function closeToc() {
+		tocDrawerEl.classList.remove('open');
+		maskEl.classList.remove('open');
+	}
+
+	function scrollToSection(idx) {
+		var sections = contentEl.querySelectorAll('section.chapter');
+		if (idx < 0 || idx >= sections.length) { return; }
+		contentEl.scrollTop = Math.max(0, sections[idx].offsetTop - TOP_GAP);
+	}
+
+	function computeProgress() {
+		var sections = contentEl.querySelectorAll('section.chapter');
+		if (sections.length === 0) { return { index: 0, percent: 0 }; }
+		if (contentEl.scrollTop + contentEl.clientHeight >= contentEl.scrollHeight - 2) {
+			return { index: sections.length - 1, percent: 100 };
+		}
+		var idx = 0;
+		for (var i = 0; i < sections.length; i++) {
+			if (sections[i].offsetTop - TOP_GAP <= contentEl.scrollTop + 2) { idx = i; } else { break; }
+		}
+		var sec = sections[idx];
+		var base = Math.max(0, sec.offsetTop - TOP_GAP);
+		var span = Math.max(1, sec.offsetTop + sec.offsetHeight - base - contentEl.clientHeight);
+		var within = (contentEl.scrollTop - base) / span;
+		if (within < 0) { within = 0; }
+		if (within > 1) { within = 1; }
+		var pct = Math.round(((idx + within) / sections.length) * 100);
+		if (pct < 0) { pct = 0; }
+		if (pct > 100) { pct = 100; }
+		return { index: idx, percent: pct };
+	}
+
+	function queueRelocate(payload) {
+		pendingRelocate = payload;
+		if (relocateTimer) { clearTimeout(relocateTimer); }
+		var wait = Date.now() - lastRelocateAt > 3000 ? 0 : 800;
+		relocateTimer = setTimeout(function () {
+			relocateTimer = 0;
+			lastRelocateAt = Date.now();
+			var payloadToSend = pendingRelocate;
+			pendingRelocate = null;
+			if (payloadToSend) { post(payloadToSend); }
+		}, wait);
+	}
+
+	function onScrolled() {
+		var p = computeProgress();
+		progressEl.textContent = p.percent + '%';
+		setActiveToc(p.index);
+		queueRelocate({ type: 'relocated', index: p.index, percent: p.percent });
+	}
+
+	function restorePosition() {
+		var sections = contentEl.querySelectorAll('section.chapter');
+		if (sections.length === 0) { return; }
+		var idx = initChapter;
+		if (idx < 0 || idx >= sections.length) { idx = 0; }
+		var sec = sections[idx];
+		var target = Math.max(0, sec.offsetTop - TOP_GAP);
+		if (initPercent > 0) {
+			var globalPos = (initPercent / 100) * sections.length;
+			var within = globalPos - idx;
+			if (within > 0) {
+				var scrollable = sec.offsetHeight - contentEl.clientHeight;
+				if (scrollable > 0) {
+					target += Math.min(1, within) * scrollable;
+				}
+			}
+		}
+		contentEl.scrollTop = target;
+	}
+
+	function openDocx(bytes) {
+		if (window.mammoth == null || typeof window.mammoth.convertToHtml !== 'function') {
+			showError('Word 渲染库未加载');
+			return;
+		}
+		showLoading('正在解析 Word 文档...');
+		var ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+		window.mammoth.convertToHtml({ arrayBuffer: ab }, { styleMap: DOCX_STYLE_MAP }).then(function (result) {
+			try {
+				var html = sanitizeHtml(result.value || '');
+				chapters = buildChapters(html);
+				if (chapters.length === 0) {
+					showError('Word 文档内容为空');
+					return;
+				}
+				render();
+				restorePosition();
+				hideLoading();
+				updateTitle(initTitle);
+				onScrolled();
+				post({ type: 'ready' });
+			} catch (e) {
+				showError('Word 文档渲染失败：' + (e && e.message ? e.message : ''));
+			}
+		}, function (e) {
+			showError('Word 文档解析失败：' + (e && e.message ? e.message : ''));
+		});
+	}
+
+	function loadFromIndexedDb() {
+		return new Promise(function (resolve, reject) {
+			var req = window.indexedDB.open('bai_webfs', 1);
+			req.onupgradeneeded = function () {
+				var db = req.result;
+				if (!db.objectStoreNames.contains('files')) {
+					db.createObjectStore('files');
+				}
+			};
+			req.onerror = function () { reject(req.error || new Error('indexedDB open failed')); };
+			req.onsuccess = function () {
+				var db = req.result;
+				try {
+					var tx = db.transaction('files', 'readonly');
+					var getReq = tx.objectStore('files').get('webbooks/' + bookId + '.docx');
+					getReq.onsuccess = function () {
+						if (getReq.result == null) {
+							reject(new Error('Word file missing'));
+						} else {
+							resolve(getReq.result);
+						}
+					};
+					getReq.onerror = function () { reject(getReq.error || new Error('read failed')); };
+				} catch (e) {
+					reject(e);
+				}
+			};
+		});
+	}
+
+	function decodeBase64(b64) {
+		var bin = window.atob(b64);
+		var bytes = new Uint8Array(bin.length);
+		for (var i = 0; i < bin.length; i++) {
+			bytes[i] = bin.charCodeAt(i);
+		}
+		return bytes;
+	}
+
+	// App 端注入协议（原生 docxweb.injectDocxBytes 分块调用）
+	window.__docxChunk = function (b64) {
+		if (docxStarted) { return; }
+		docxChunks.push(b64 || '');
+	};
+	window.__docxDone = function () {
+		if (docxStarted) { return; }
+		docxStarted = true;
+		var b64 = docxChunks.join('');
+		docxChunks = [];
+		try {
+			openDocx(decodeBase64(b64));
+		} catch (e) {
+			showError('Word 文档读取失败：' + (e && e.message ? e.message : ''));
+		}
+	};
+
+	document.getElementById('backBtn').addEventListener('click', function () {
+		post({ type: 'back' });
+	});
+	document.getElementById('tocBtn').addEventListener('click', function () {
+		settingsEl.classList.remove('open');
+		openToc();
+	});
+	document.getElementById('settingsBtn').addEventListener('click', function () {
+		settingsEl.classList.toggle('open');
+	});
+	document.getElementById('fontMinus').addEventListener('click', function () {
+		fontSize = Math.max(12, fontSize - 2);
+		window.localStorage.setItem('docx_font_size', String(fontSize));
+		applyFont();
+	});
+	document.getElementById('fontPlus').addEventListener('click', function () {
+		fontSize = Math.min(36, fontSize + 2);
+		window.localStorage.setItem('docx_font_size', String(fontSize));
+		applyFont();
+	});
+	themeBtn.addEventListener('click', function () {
+		dark = !dark;
+		window.localStorage.setItem('docx_theme', dark ? 'dark' : 'light');
+		applyTheme();
+	});
+	document.getElementById('prevBtn').addEventListener('click', function () {
+		var p = computeProgress();
+		scrollToSection(Math.max(0, p.index - 1));
+	});
+	document.getElementById('nextBtn').addEventListener('click', function () {
+		var p = computeProgress();
+		scrollToSection(p.index + 1);
+	});
+	maskEl.addEventListener('click', function () {
+		closeToc();
+		settingsEl.classList.remove('open');
+	});
+	document.addEventListener('click', function (e) {
+		if (!settingsEl.contains(e.target) && e.target.id !== 'settingsBtn') {
+			settingsEl.classList.remove('open');
+		}
+	}, true);
+
+	contentEl.addEventListener('click', function (e) {
+		var target = e.target;
+		var anchor = target && target.closest ? target.closest('a') : null;
+		if (anchor) {
+			var href = anchor.getAttribute('href') || '';
+			if (/^https?:|^\/\//i.test(href)) {
+				e.preventDefault();
+				post({ type: 'link', href: href });
+			} else if (href.charAt(0) === '#') {
+				e.preventDefault();
+				var el = document.getElementById(href.substring(1));
+				if (el) { contentEl.scrollTop = el.offsetTop; }
+			}
+			return;
+		}
+		toggleBars();
+	});
+	contentEl.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+	contentEl.addEventListener('scroll', function () {
+		if (scrollTick) { return; }
+		scrollTick = true;
+		window.requestAnimationFrame(function () {
+			scrollTick = false;
+			onScrolled();
+		});
+	}, { passive: true });
+
+	updateTitle(initTitle);
+	progressEl.textContent = (initPercent > 0 ? initPercent : 0) + '%';
+	applyTheme();
+	applyFont();
+
+	if (mode === 'h5') {
+		if (!bookId) {
+			showError('缺少书籍参数');
+		} else {
+			loadFromIndexedDb().then(function (buf) {
+				openDocx(new Uint8Array(buf));
+			}).catch(function (e) {
+				showError('Word 文件读取失败：' + (e && e.message ? e.message : ''));
+			});
+		}
+	} else {
+		showLoading('等待书籍数据...');
+		post({ type: 'ready' });
+	}
+})();
+</script>
+</body>
+</html>

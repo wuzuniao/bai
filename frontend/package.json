@@ -25,6 +25,8 @@
     "@dcloudio/uni-uts-v1": "3.0.0-alpha-5030320261021002",
     "@dcloudio/uts-linux-x64-gnu": "3.0.0-alpha-5030320261021002",
     "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5030320261021002",
+    "@quirekit/lit-doc": "0.3.3",
+    "mammoth": "^1.13.0",
     "sass": "^1.101.0",
     "vite": "^5.2.0"
   }

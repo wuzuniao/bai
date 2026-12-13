@@ -33,7 +33,7 @@ class UserBook(Base):
     author: Mapped[str] = mapped_column(
         VARCHAR(100), nullable=False, default="", server_default="", comment="作者"
     )
-    format: Mapped[str] = mapped_column(VARCHAR(10), nullable=False, comment="TXT / PDF / EPUB / MD")
+    format: Mapped[str] = mapped_column(VARCHAR(10), nullable=False, comment="TXT / PDF / EPUB / MD / DOCX")
     size: Mapped[int] = mapped_column(
         BIGINT, nullable=False, default=0, server_default="0", comment="文件字节数"
     )

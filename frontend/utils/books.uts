@@ -25,6 +25,7 @@ import { removeChapterFiles } from './bookchapters.uts'
 import { clearSavedLayouts } from './paginationcache.uts'
 import { clearEpubLocal } from './epubstore'
 import { clearMdLocal } from './mdstore'
+import { clearDocxLocal } from './docxstore'
 import { t, tf } from './i18n'
 // 词典注册（书籍数据层文案）
 import './locales/books.uts'
@@ -456,7 +457,7 @@ export function updateBookReading(bookId : number, chapterId : number, percent :
 
 /** 删除书籍：本地正文与页图缓存清理；deleteCloud 且为云端书籍（id>0）时一并删云端（笔记/书签后端级联 + COS 对象文件，均幂等 best-effort）；缓存列表由调用方过滤后 saveBooks */
 export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
-	if (deleteCloud && book.id > 0 && (book.format == 'TXT' || book.format == 'PDF' || book.format == 'EPUB' || book.format == 'MD')) {
+	if (deleteCloud && book.id > 0 && (book.format == 'TXT' || book.format == 'PDF' || book.format == 'EPUB' || book.format == 'MD' || book.format == 'DOCX')) {
 		// COS 对象文件同步清理（幂等；失败不影响业务库删除，后端仅告警）
 		syncQuiet(deleteCloudObject(book.title, book.format.toLowerCase()))
 	}
@@ -466,6 +467,8 @@ export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
 	clearEpubLocal(book.id)
 	// MD 派生文本随书清理（原件由下方正文删除处理）
 	clearMdLocal(book.id)
+	// DOCX 派生文本随书清理（原件由下方正文删除处理）
+	clearDocxLocal(book.id)
 	// 分章正文目录与分页排版缓存随书清理（可再生的加速产物，正文换代/删书后不得残留）
 	removeChapterFiles(book.id)
 	clearSavedLayouts(book.id)
@@ -724,6 +727,9 @@ async function migratePendingBook(book : LocalBook, data : UTSJSONObject) : Prom
 		// MD 派生文本按 id 命名：迁 id 后清掉，首次开书由 ensureMdText 重新生成
 		clearMdLocal(book.id)
 		clearMdLocal(newId)
+		// DOCX 派生文本按 id 命名：迁 id 后清掉，首次开书由 ensureDocxText 重新生成
+		clearDocxLocal(book.id)
+		clearDocxLocal(newId)
 		clearBookCatalog(book.id)
 		clearBookCatalog(newId)
 		// #ifndef WEB

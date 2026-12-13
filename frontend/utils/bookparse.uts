@@ -6,7 +6,7 @@ import type { LocalBook } from './booksDefs.ts'
 import { registerBook } from '../api/reading.uts'
 import { fetchDownloadUrl, fetchUploadUrl, fetchCloudObjects } from '../api/cos.uts'
 import { sanitizeTitle, readBookBytes, writeBookBytes, cosPut, cosGetBytesOrNull, isCloudMissingError, CLOUD_MISSING_ERR, downloadBook } from './cloudsync.uts'
-import { booksDir, mdTextFilePath } from './bookpaths.uts'
+import { booksDir, mdTextFilePath, docxTextFilePath } from './bookpaths.uts'
 import { hasAccessToken } from './request.uts'
 import { t } from './i18n'
 // 词典注册（导入管线文案）
@@ -20,6 +20,9 @@ import { parseEpubFile, saveEpubDerived } from './epub'
 // MD 解析（纯文本化 + 标题切章；富文本页与文本模式共用章节口径）
 import type { MdParseResult } from './mdparseDefs.ts'
 import { parseMarkdownText, saveMdDerived } from './mdparse.uts'
+// DOCX 解析（标题切章 + 纯文本化；富文本页与文本模式共用章节口径）
+import type { DocxParseResult } from './docxDefs.ts'
+import { parseDocxFile, saveDocxDerived } from './docxparse.uts'
 // 派生文本存在性检查（EPUB/MD 共用）
 import { derivedTextExists } from './derivedtext.uts'
 // 分章正文（仅 APP 端；目录缓存与正文换代时同步作废旧排版缓存）
@@ -377,6 +380,26 @@ export async function ensureMdText(book : LocalBook) : Promise<string> {
 	return path
 }
 
+/**
+ * 保障 DOCX 派生文本就绪（文本模式/兜底阅读调用）：
+ * 已存在直接返回路径；缺失则解析原件生成（云恢复后首次打开、离线迁移后首次打开）。
+ * 目录缓存缺失时对小目录书重解析补齐，避免文本模式退回 TXT 标题正则（与 ensureMdText / ensureEpubText 同口径）。
+ */
+export async function ensureDocxText(book : LocalBook) : Promise<string> {
+	const path = docxTextFilePath(book.id)
+	if (await derivedTextExists(path)) {
+		if (book.chapterCount > 8000 || loadCachedCatalog(book.id, book.size, book.chapterCount) != null) {
+			return path
+		}
+	}
+	if (book.path.length == 0) {
+		throw new Error(t('bookparse.docxTextFail'))
+	}
+	const parsed = await parseDocxFile(book.path, book.title)
+	await saveDocxDerived(book.id, book.size, parsed)
+	return path
+}
+
 /** 确保沙盒书籍目录存在（mkdir 的「已存在」错误码各端不一致不可靠，失败后以 access 复验目录实际可达为准） */
 function ensureBooksDir(dir : string) : Promise<void> {
 	// #ifdef WEB
@@ -482,6 +505,23 @@ async function persistMdDerivedSafe(bookId : number, fileSize : number, parsed :
 	}
 }
 
+/** DOCX 派生数据落盘（派生文本 + 目录缓存 + 分章正文；失败不阻断导入，文本模式开书时经 ensureDocxText 重建） */
+async function persistDocxDerivedSafe(bookId : number, fileSize : number, parsed : DocxParseResult) : Promise<void> {
+	try {
+		await saveDocxDerived(bookId, fileSize, parsed)
+	} catch (e) {
+		console.warn('DOCX 派生数据写入失败（开书时重建）', bookId, e)
+		return
+	}
+	// 正文换代（重导入同书同格式复用同一 id）：旧排版缓存作废；分章正文按派生文本重建
+	clearSavedLayouts(bookId)
+	try {
+		await splitBookToChapters(bookId, parsed.text, parsed.chapters)
+	} catch (e) {
+		console.warn('分章正文写入失败（下次开书按整文重建）', e)
+	}
+}
+
 /**
  * 导入一本书：复制落盘解析 → 登录态云端登记（后端按「书名+格式」分配/复用 id）/
  * 登记失败或未登录时本地负数 id 落地（离线可读，登录进入书架再重试登记）→ 以 id 命名入库
@@ -489,7 +529,7 @@ async function persistMdDerivedSafe(bookId : number, fileSize : number, parsed :
 export async function importBook(fileName : string, tempPath : string, size : number) : Promise<void> {
 	const dot = fileName.lastIndexOf('.')
 	const ext = dot >= 0 ? fileName.substring(dot + 1).toLowerCase() : ''
-	if (ext != 'txt' && ext != 'pdf' && ext != 'epub' && ext != 'md') {
+	if (ext != 'txt' && ext != 'pdf' && ext != 'epub' && ext != 'md' && ext != 'docx') {
 		throw new Error(t('bookparse.formatUnsupported'))
 	}
 	const bookTitle = titleFromFileName(fileName)
@@ -511,6 +551,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 	let epubParsed : EpubParseResult | null = null
 	// MD 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
 	let mdParsed : MdParseResult | null = null
+	// DOCX 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let docxParsed : DocxParseResult | null = null
 	let epubAuthor = ''
 	if (ext == 'txt') {
 		// txt：读文本（含编码识别）扫描目录
@@ -552,6 +594,19 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 		bookText = mdParsed!.text
 		chapterCount = catalog.length
 		hasPreface = catalog.length > 0 && catalog[0].preface
+	} else if (ext == 'docx') {
+		// DOCX：解析 ZIP 内的 document.xml/styles.xml/core.xml；原件保留，派生文本与目录在登记拿到 id 后落盘
+		try {
+			docxParsed = await parseDocxFile(workPath, bookTitle)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			throw e
+		}
+		catalog = docxParsed!.chapters
+		bookText = docxParsed!.text
+		chapterCount = catalog.length
+		hasPreface = catalog.length > 0 && catalog[0].preface
+		epubAuthor = docxParsed!.meta.author
 	} else {
 		// PDF：原文件保留；各端尽力取页数（加密未解锁 / 端不支持时为 0，打开后回填）；损坏拒绝导入
 		const info = await getPdfInfo(workPath, '')
@@ -597,6 +652,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 				await persistEpubDerivedSafe(pendingId, size, epubParsed!)
 			} else if (mdParsed != null) {
 				await persistMdDerivedSafe(pendingId, size, mdParsed!)
+			} else if (docxParsed != null) {
+				await persistDocxDerivedSafe(pendingId, size, docxParsed!)
 			} else {
 				await persistCatalogAndChapters(pendingId, size, catalog, bookText)
 			}
@@ -614,6 +671,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 			await persistEpubDerivedSafe(bookId, size, epubParsed!)
 		} else if (mdParsed != null) {
 			await persistMdDerivedSafe(bookId, size, mdParsed!)
+		} else if (docxParsed != null) {
+			await persistDocxDerivedSafe(bookId, size, docxParsed!)
 		} else {
 			await persistCatalogAndChapters(bookId, size, catalog, bookText)
 		}
@@ -627,6 +686,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 		applyPendingImport(bookTitle, ext.toUpperCase(), size, chapterCount, hasPreface, bodyPath, epubAuthor)
 		if (epubParsed != null) {
 			await persistEpubDerivedSafe(pendingId, size, epubParsed!)
+		} else if (docxParsed != null) {
+			await persistDocxDerivedSafe(pendingId, size, docxParsed!)
 		} else {
 			await persistCatalogAndChapters(pendingId, size, catalog, bookText)
 		}
@@ -716,6 +777,8 @@ async function restoreBookFromCloudInner(title : string, format : string, size :
 	let epubParsed : EpubParseResult | null = null
 	// MD 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
 	let mdParsed : MdParseResult | null = null
+	// DOCX 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let docxParsed : DocxParseResult | null = null
 	let restoreAuthor = ''
 	if (ext == 'txt') {
 		try {
@@ -750,6 +813,17 @@ async function restoreBookFromCloudInner(title : string, format : string, size :
 		}
 		chapterCount = mdParsed!.chapters.length
 		hasPreface = chapterCount > 0 && mdParsed!.chapters[0].preface
+	} else if (ext == 'docx') {
+		// DOCX：解析原件目录/正文与元数据（派生文本随登记一起落盘）
+		try {
+			docxParsed = await parseDocxFile(workPath, title)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			return false
+		}
+		chapterCount = docxParsed!.chapters.length
+		hasPreface = chapterCount > 0 && docxParsed!.chapters[0].preface
+		restoreAuthor = docxParsed!.meta.author
 	} else {
 		// PDF：各端尽力取页数（加密未解锁 / 端不支持为 0，打开后回填）；损坏不恢复
 		const info = await getPdfInfo(workPath, '')
@@ -795,6 +869,8 @@ async function restoreBookFromCloudInner(title : string, format : string, size :
 		await persistEpubDerivedSafe(bookId, size, epubParsed!)
 	} else if (mdParsed != null) {
 		await persistMdDerivedSafe(bookId, size, mdParsed!)
+	} else if (docxParsed != null) {
+		await persistDocxDerivedSafe(bookId, size, docxParsed!)
 	} else {
 		await persistCatalogAndChapters(bookId, size, catalog, bookText)
 	}
@@ -815,7 +891,7 @@ export async function runBookSync() : Promise<SyncResult> {
 			const obj = arr[i] as UTSJSONObject
 			const title = obj.getString('title') ?? ''
 			const format = (obj.getString('format') ?? '').toUpperCase()
-			if (title.length == 0 || (format != 'TXT' && format != 'PDF' && format != 'EPUB' && format != 'MD')) {
+			if (title.length == 0 || (format != 'TXT' && format != 'PDF' && format != 'EPUB' && format != 'MD' && format != 'DOCX')) {
 				continue
 			}
 			cloud.push({ title: title, format: format, size: obj.getNumber('size') ?? 0 } as CloudItem)
@@ -863,7 +939,7 @@ export async function runBookSync() : Promise<SyncResult> {
 	}
 	for (let i = 0; i < books.length; i++) {
 		const book = books[i]
-		if (book.path.length == 0 || (book.format != 'TXT' && book.format != 'PDF' && book.format != 'EPUB' && book.format != 'MD')) {
+		if (book.path.length == 0 || (book.format != 'TXT' && book.format != 'PDF' && book.format != 'EPUB' && book.format != 'MD' && book.format != 'DOCX')) {
 			continue
 		}
 		if (cloudSet.has(sanitizeTitle(book.title) + '.' + book.format.toLowerCase())) {
@@ -900,7 +976,7 @@ export async function restoreEmptyShelfFromCloud() : Promise<number> {
 		const obj = arr[i] as UTSJSONObject
 		const title = obj.getString('title') ?? ''
 		const format = (obj.getString('format') ?? '').toUpperCase()
-		if (title.length == 0 || (format != 'TXT' && format != 'PDF' && format != 'EPUB' && format != 'MD')) {
+		if (title.length == 0 || (format != 'TXT' && format != 'PDF' && format != 'EPUB' && format != 'MD' && format != 'DOCX')) {
 			continue
 		}
 		if (localKeys.has(sanitizeTitle(title) + '.' + format.toLowerCase())) {

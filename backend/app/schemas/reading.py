@@ -22,7 +22,7 @@ class BookCreate(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     author: str = Field(default="", max_length=100)
-    format: str = Field(description="TXT / PDF / EPUB / MD")
+    format: str = Field(description="TXT / PDF / EPUB / MD / DOCX")
     size: int = Field(default=0, ge=0, le=2**31)
     chapter_count: int = Field(default=0, ge=0, le=100000)
     has_preface: bool = False
@@ -31,8 +31,8 @@ class BookCreate(BaseModel):
     @classmethod
     def validate_format(cls, v: str) -> str:
         v = SecuritySanitizer.clean_text(v, max_length=10).upper()
-        if v not in ("TXT", "PDF", "EPUB", "MD"):
-            raise ValueError("format 仅支持 TXT / PDF / EPUB / MD")
+        if v not in ("TXT", "PDF", "EPUB", "MD", "DOCX"):
+            raise ValueError("format 仅支持 TXT / PDF / EPUB / MD / DOCX")
         return v
 
     @field_validator("title", mode="before")

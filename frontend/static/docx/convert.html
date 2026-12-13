@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'">
+<title>DOC Convert</title>
+<style>
+	html, body { height: 100%; margin: 0; padding: 0; background: #f4f4f2; color: #454745; font: 14px/1.6 sans-serif; }
+	body { display: flex; align-items: center; justify-content: center; }
+	#status { padding: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="status">正在准备旧版文档转换...</div>
+<script src="vendor/lit-doc.min.js"></script>
+<script>
+(function () {
+	'use strict';
+
+	var bridgePort = null;
+	var inputChunks = [];
+	var started = false;
+	var statusEl = document.getElementById('status');
+
+	// 鸿蒙：原生经 ArkWeb WebMessagePort 下发端口；其余端走 __uniapp_x_ / parent.postMessage
+	window.addEventListener('message', function (evt) {
+		try {
+			var ports = evt.ports;
+			if (!ports || ports.length == 0) { return; }
+			var port = ports[0];
+			if (port == null) { return; }
+			bridgePort = port;
+			if (typeof port.start === 'function') { port.start(); }
+			post({ type: 'ready' });
+		} catch (e) {}
+	});
+
+	function post(msg) {
+		try {
+			if (bridgePort != null && typeof bridgePort.postMessage === 'function') {
+				bridgePort.postMessage(JSON.stringify(msg));
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.__uniapp_x_ && typeof window.__uniapp_x_.postMessage === 'function') {
+				window.__uniapp_x_.postMessage(JSON.stringify({ data: msg }));
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.parent && window.parent !== window) {
+				window.parent.postMessage(msg, '*');
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.uni && window.uni.webView && typeof window.uni.webView.postMessage === 'function') {
+				window.uni.webView.postMessage({ data: msg });
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.uni && typeof window.uni.postMessage === 'function') {
+				window.uni.postMessage({ data: msg });
+			}
+		} catch (e) {}
+	}
+
+	function fail(message) {
+		var text = message || '旧版 Word 文档转换失败';
+		statusEl.textContent = text;
+		started = false;
+		inputChunks = [];
+		post({ type: 'error', message: text });
+	}
+
+	function decodeBase64(b64) {
+		var bin = window.atob(b64);
+		var bytes = new Uint8Array(bin.length);
+		for (var i = 0; i < bin.length; i++) {
+			bytes[i] = bin.charCodeAt(i);
+		}
+		return bytes;
+	}
+
+	function encodeChunk(bytes, from, to) {
+		var bin = '';
+		for (var i = from; i < to; i++) {
+			bin += String.fromCharCode(bytes[i]);
+		}
+		return window.btoa(bin);
+	}
+
+	function sendDocx(bytes) {
+		var CHUNK = 96 * 1024;
+		var pos = 0;
+		// 分块发送并让出事件循环：大文件一次性灌满桥会阻塞页面与原生消息队列
+		function step() {
+			try {
+				for (var n = 0; n < 4 && pos < bytes.length; n++) {
+					var end = Math.min(pos + CHUNK, bytes.length);
+					post({ type: 'chunk', data: encodeChunk(bytes, pos, end) });
+					pos = end;
+				}
+				if (pos < bytes.length) {
+					window.setTimeout(step, 0);
+					return;
+				}
+				// 批量导入复用同一转换页：done 前重置状态，下一条 .doc 可立即注入
+				started = false;
+				inputChunks = [];
+				statusEl.textContent = '转换完成';
+				post({ type: 'done' });
+			} catch (e) {
+				fail(e && e.message ? e.message : '转换结果写出失败');
+			}
+		}
+		step();
+	}
+
+	// 原生 docconvert.uts 分块注入 base64（window.__docChunk / __docDone）
+	window.__docChunk = function (b64) {
+		if (started) { return; }
+		inputChunks.push(b64 || '');
+	};
+	window.__docDone = function () {
+		if (started) { return; }
+		started = true;
+		try {
+			var lib = window.LitDoc;
+			if (lib == null || typeof lib.convertDocToDocx !== 'function') {
+				fail('转换库未加载');
+				return;
+			}
+			statusEl.textContent = '正在转换旧版文档...';
+			var bytes = decodeBase64(inputChunks.join(''));
+			inputChunks = [];
+			lib.convertDocToDocx(bytes).then(function (res) {
+				try {
+					if (res == null || res.docx == null) {
+						fail('转换结果为空');
+						return;
+					}
+					sendDocx(res.docx);
+				} catch (e) {
+					fail(e && e.message ? e.message : '转换结果写出失败');
+				}
+			}, function (e) {
+				fail(e && e.message ? e.message : '转换失败');
+			});
+		} catch (e) {
+			fail(e && e.message ? e.message : '转换失败');
+		}
+	};
+
+	if (window.LitDoc == null) {
+		fail('转换库未加载');
+	} else {
+		post({ type: 'ready' });
+	}
+})();
+</script>
+</body>
+</html>

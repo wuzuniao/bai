@@ -9,7 +9,7 @@ export type LocalBook = {
 	title: string
 	/** 作者署名（本地导入无作者信息，恒为空串；封面深灰卡布局位） */
 	author: string
-	/** 导入文件格式大写水印（TXT/PDF/EPUB），封面角落展示 */
+	/** 导入文件格式大写水印（TXT/PDF/EPUB/MD/DOCX），封面角落展示 */
 	format: string
 	/** 正文文件在沙盒中的路径（'' 表示本设备无正文，需重新导入同名文件） */
 	path: string
