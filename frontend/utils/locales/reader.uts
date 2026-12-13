@@ -30,7 +30,7 @@ const zh = new Map<string, string>([
 	['pdfreader.passwordWrong', '密码错误，请重试'],
 	['pdfreader.cancel', '取消'],
 	['pdfreader.confirm', '确定'],
-	['pdfreader.zoomHint', '双指缩放，单击返回']
+	['pdfreader.zoomHint', '双指或滚轮缩放，拖动查看']
 ])
 
 const en = new Map<string, string>([
@@ -58,7 +58,7 @@ const en = new Map<string, string>([
 	['pdfreader.passwordWrong', 'Wrong password, try again'],
 	['pdfreader.cancel', 'Cancel'],
 	['pdfreader.confirm', 'OK'],
-	['pdfreader.zoomHint', 'Pinch to zoom, tap to go back']
+	['pdfreader.zoomHint', 'Pinch or wheel to zoom, drag to pan']
 ])
 
 registerDict(zh, en)

@@ -1,23 +1,13 @@
 <template>
-	<view class="page" @touchstart="onPageTouchStart">
-		<!-- 固定顶栏：返回 + 书名（不随内容滚动/缩放） -->
-		<view class="pdf-topbar" :style="'padding-top:' + navTop + 'px'">
-			<view class="pdf-topbar-row" :style="'height:' + navHeight + 'px'">
-				<view class="pdf-back" @click="goBack">
-					<image class="pdf-back-icon" src="/static/icons/arrow-back.svg" />
-				</view>
-				<text class="pdf-title">{{ bookTitle }}</text>
-			</view>
-		</view>
-
-		<!-- 内容区：铺满剩余空间（原生阅读视图 / Web 页图滚动） -->
+	<view class="page" @touchstart="onPageTouchStart" @click="onSurfaceTap">
+		<!-- 内容区：铺满全屏（上下控制栏为浮层覆盖，不占排版空间） -->
 		<view class="pdf-body">
 			<!-- #ifdef APP-ANDROID || APP-IOS -->
 			<view id="pdf-native-host" class="pdf-native-host" />
 			<!-- #endif -->
 			<!-- #ifdef WEB || APP-HARMONY -->
 			<scroll-view class="pdf-web-scroll" direction="vertical" :scroll-top="webScrollTop" :show-scrollbar="false" @scroll="onWebScroll">
-				<view v-for="p in webPages" :key="p.num" class="pdf-web-page" :style="'width:' + webDisplayW + 'px;height:' + webPageH + 'px;margin-left:auto;margin-right:auto;'" @click="openZoom(p.src, p.num)">
+				<view v-for="p in webPages" :key="p.num" class="pdf-web-page" :style="'width:' + webDisplayW + 'px;height:' + webPageH + 'px;margin-left:auto;margin-right:auto;'" @click.stop="onWebPageTap(p)">
 					<image v-if="p.src.length > 0" class="pdf-web-image" :src="p.src" mode="aspectFit" :style="'height:' + webPageH + 'px'" />
 					<view v-else class="pdf-web-placeholder" />
 				</view>
@@ -35,13 +25,23 @@
 			</view>
 		</view>
 
-		<!-- 固定底栏：页码 / 总页数 / 百分比（微信端无进度，整条隐藏） -->
-		<view v-if="footerVisible" class="pdf-footer" :style="'padding-bottom:' + bottomInset + 'px'">
-			<text class="pdf-footer-text">{{ footerText }}</text>
+		<!-- 悬浮顶栏：返回 + 书名（默认隐藏，单击内容区显示） -->
+		<view v-if="chromeVisible" class="pdf-topbar" :style="'padding-top:' + navTop + 'px'" @click.stop>
+			<view class="pdf-topbar-row" :style="topRowStyle">
+				<view class="pdf-back" :style="backBtnStyle" @click="goBack">
+					<image src="/static/icons/arrow-back.svg" :style="backIconStyle" />
+				</view>
+				<text class="pdf-title" :style="titleStyle">{{ bookTitle }}</text>
+			</view>
+		</view>
+
+		<!-- 悬浮底栏：页码 / 总页数 / 百分比（微信端无进度，整条隐藏） -->
+		<view v-if="chromeVisible && footerVisible" class="pdf-footer" :style="footerStyle" @click.stop>
+			<text class="pdf-footer-text" :style="footerTextStyle">{{ footerText }}</text>
 		</view>
 
 		<!-- 密码弹窗（App / Web；微信端由 wx.openDocument 自行处理） -->
-		<view v-if="pwdVisible" class="pdf-mask">
+		<view v-if="pwdVisible" class="pdf-mask" @click.stop>
 			<view class="pdf-dialog">
 				<text class="pdf-dialog-title">{{ t('pdfreader.encryptedTitle') }}</text>
 				<text class="pdf-dialog-desc">{{ t('pdfreader.encryptedDesc') }}</text>
@@ -64,22 +64,22 @@
 
 		<!-- 单页缩放层（双指缩放 + 拖动；退出返回滚动列表） -->
 		<!-- #ifdef WEB || APP-HARMONY -->
-		<view v-if="zoomVisible" class="pdf-zoom-mask" @touchstart="onZoomTouchStart" @touchmove="onZoomTouchMove" @touchend="onZoomTouchEnd">
+		<view v-if="zoomVisible" class="pdf-zoom-mask" @click.stop @touchstart="onZoomTouchStart" @touchmove="onZoomTouchMove" @touchend="onZoomTouchEnd">
 			<image
 				class="pdf-zoom-image"
 				:src="zoomSrc"
 				mode="aspectFit"
 				:style="'transform: translate(' + zoomTx + 'px,' + zoomTy + 'px) scale(' + zoomScale + ');'"
 			/>
-			<text class="pdf-zoom-close" @click="closeZoom">×</text>
-			<text class="pdf-zoom-hint">{{ t('pdfreader.zoomHint') }}</text>
+			<text class="pdf-zoom-close" :style="zoomCloseStyle" @click="closeZoom">×</text>
+			<text v-if="zoomHintVisible" class="pdf-zoom-hint" :style="zoomHintStyle">{{ t('pdfreader.zoomHint') }}</text>
 		</view>
 		<!-- #endif -->
 	</view>
 </template>
 
 <script setup lang="uts">
-	import { mpCapsuleRect, initWindowMetrics, syncWindowMetrics, navRowHeightPx, bottomInsetLayoutPx } from '@/utils/layout.uts'
+	import { mpCapsuleRect, initWindowMetrics, syncWindowMetrics, columnRpxToPx, winBottomInset } from '@/utils/layout.uts'
 	import { findBook, loadPdfProgress, savePdfProgress, updateBookReading, createReadingClock, applyPdfPageCount } from '@/utils/books.uts'
 	import type { PdfProgress } from '@/utils/booksDefs.ts'
 	import { getPdfInfo } from '@/utils/pdfrender.uts'
@@ -90,7 +90,7 @@
 	import '@/utils/locales/pdfrender.uts'
 	// #ifdef APP-ANDROID
 	import ViewGroup from 'android.view.ViewGroup'
-	import { attachPdfView as attachAndroidPdf, setPdfPageListener as setAndroidPageListener, detachPdfView as detachAndroidPdf } from '@/uni_modules/wz-pdf-view'
+	import { attachPdfView as attachAndroidPdf, setPdfPageListener as setAndroidPageListener, setPdfTapListener as setAndroidTapListener, detachPdfView as detachAndroidPdf } from '@/uni_modules/wz-pdf-view'
 	// #endif
 	// #ifdef APP-IOS
 	import { UIView } from 'UIKit'
@@ -134,16 +134,25 @@
 	const webDisplayW = ref(0)
 	/** Web 单页缩放层 */
 	const zoomVisible = ref(false)
+	/** 缩放层操作提示（打开后短暂显示，避免白字压在页面上挡住正文） */
+	const zoomHintVisible = ref(false)
 	const zoomSrc = ref('')
 	const zoomScale = ref(1.0)
 	const zoomTx = ref(0.0)
 	const zoomTy = ref(0.0)
 	const winW = ref(0)
-	const navTop = ref(44)
+	/** 顶栏状态栏避让（px）：无状态栏的端（Web）为 0 */
+	const navTop = ref(0)
+	/** 上下控制栏可见：默认隐藏（沉浸阅读），单击内容区切换 */
+	const chromeVisible = ref(false)
 	/** 页面已卸载（渲染调度与回调中断标志） */
 	let disposed = false
 	/** 恢复用的进度百分比（页码口径） */
 	let savedPercent = 0
+	/** 上次页图点击时刻（Web/鸿蒙无原生视图，单击与双击在页面层判定） */
+	let lastPageTapMs = 0
+	/** 缩放层操作提示自动隐藏定时器 */
+	let zoomHintTimer = 0
 	/** 阅读时钟（onShow 起算，onHide/onUnload 结算） */
 	const readingClock = createReadingClock('pdf')
 	// #ifdef WEB
@@ -155,19 +164,30 @@
 
 	initWindowMetrics()
 
-	/** 顶栏行高（px）：小程序端取胶囊高度，其余端随标题行盒（40px 下限） */
+	/** 顶栏行高（px）：小程序端取胶囊高度，其余端按列宽口径的 64rpx 收口 */
 	const navHeight = computed(() : number => {
 		// #ifdef MP-WEIXIN
 		return mpCapsuleRect()?.height ?? 32
 		// #endif
-		return navRowHeightPx()
+		return columnRpxToPx(64)
 	})
-
-	/** 底部系统安全区（px）：底栏抬到任务栏/手势条之上 */
-	const bottomInset = computed(() : number => bottomInsetLayoutPx())
 
 	/** 底栏可见：仅可追踪进度的端（微信端整条隐藏） */
 	const footerVisible = computed(() : boolean => pageCount.value > 0)
+
+	/** 控制栏内联尺寸（px）：本页不套设计画布，CSS rpx 在宽屏下按窗口宽无钳制放大
+	 *  （1080px 窗口 80rpx≈115px，控制栏会占去大半个屏幕），故尺寸与间距一律按内容列口径收口；
+	 *  底栏下边距另加系统安全区（视口 px，本页无画布缩放），窄屏等价 rpxToPx，行为不变 */
+	const topRowStyle = computed(() : string => 'height:' + navHeight.value + 'px;padding-left:' + columnRpxToPx(20) + 'px')
+	const backBtnStyle = computed(() : string => 'width:' + columnRpxToPx(64) + 'px;height:' + columnRpxToPx(64) + 'px')
+	const backIconStyle = computed(() : string => 'width:' + columnRpxToPx(50) + 'px;height:' + columnRpxToPx(50) + 'px')
+	const titleStyle = computed(() : string => 'font-size:' + columnRpxToPx(28) + 'px;margin-right:' + columnRpxToPx(20) + 'px')
+	const footerStyle = computed(() : string => 'padding-top:' + columnRpxToPx(10) + 'px;padding-bottom:' + (winBottomInset.value + columnRpxToPx(10)) + 'px;padding-left:' + columnRpxToPx(30) + 'px;padding-right:' + columnRpxToPx(30) + 'px')
+	const footerTextStyle = computed(() : string => 'font-size:' + columnRpxToPx(21) + 'px')
+
+	/** 缩放层控件尺寸（px，列宽口径）：× 与操作提示同样收口，宽屏下不再放大到压住页面正文 */
+	const zoomCloseStyle = computed(() : string => 'right:' + columnRpxToPx(16) + 'px;top:' + columnRpxToPx(28) + 'px;font-size:' + columnRpxToPx(40) + 'px;padding-left:' + columnRpxToPx(16) + 'px;padding-right:' + columnRpxToPx(16) + 'px')
+	const zoomHintStyle = computed(() : string => 'bottom:' + columnRpxToPx(20) + 'px;font-size:' + columnRpxToPx(22) + 'px;padding:' + columnRpxToPx(8) + 'px ' + columnRpxToPx(18) + 'px')
 
 	/** 首页高/宽比（页图等比布局；未知返回 0） */
 	const pageRatio = computed(() : number => {
@@ -197,6 +217,21 @@
 
 	function goBack() : void {
 		backOrHome()
+	}
+
+	/** 切换上下控制栏（页面点击与 Android 原生视图回调共用） */
+	function toggleChrome() : void {
+		chromeVisible.value = !chromeVisible.value
+	}
+
+	/** 内容区单击：显示/隐藏上下控制栏（Android 原生 PDF 视图消费触摸并回调，避免与页面根 click 重复切换） */
+	function onSurfaceTap() : void {
+		// #ifdef APP-ANDROID
+		return
+		// #endif
+		// 空白处单击不算双击的第一次（避免与上一次页图点击串成双击）
+		lastPageTapMs = 0
+		toggleChrome()
 	}
 
 	function onPwdInput(e : UniInputEvent) : void {
@@ -293,6 +328,9 @@
 		}
 		setAndroidPageListener((page : number, total : number) : void => {
 			onPageChanged(page, total)
+		})
+		setAndroidTapListener(() : void => {
+			toggleChrome()
 		})
 		attachAndroidPdf(androidHost, path, pwd, initialPage - 1, pageWidthPt.value, pageHeightPt.value, pageCount.value, winW.value)
 		// #endif
@@ -559,7 +597,32 @@
 		zoomTx.value = 0.0
 		zoomTy.value = 0.0
 		zoomVisible.value = true
+		// 提示只在刚打开时短暂出现（白字压在白色页面上会挡住正文，故限时并带深色底）
+		zoomHintVisible.value = true
+		if (zoomHintTimer > 0) {
+			clearTimeout(zoomHintTimer)
+		}
+		zoomHintTimer = setTimeout(() => {
+			zoomHintVisible.value = false
+			zoomHintTimer = 0
+		}, 2600)
 		// #endif
+	}
+
+	/** 页图点击：单击切换上下控制栏，双击打开单页缩放层（缩放层的双指放大仍可用） */
+	function onWebPageTap(p : WebPageEntry) : void {
+		// #ifdef WEB || APP-HARMONY
+		const now = Date.now()
+		if (now - lastPageTapMs < 300) {
+			lastPageTapMs = 0
+			// 双击缩放：抵消首次单击的控制栏切换，保持显示状态不变
+			chromeVisible.value = !chromeVisible.value
+			openZoom(p.src, p.num)
+			return
+		}
+		lastPageTapMs = now
+		// #endif
+		toggleChrome()
 	}
 
 	/** 按当前缩放级别重渲染缩放层页图（Web=pdf.js / Harmony=PDF Kit；位图上限 4096） */
@@ -596,8 +659,52 @@
 		// #endif
 	}
 
+	// #ifdef WEB
+	/** 缩放层滚轮缩放（桌面无捏合手势）：以光标位置为锚点，向上放大、向下缩小，倍率与双指缩放同区间（1x~8x）；
+	 *  位图按新倍率去抖重渲染，缩放过程中先复用旧位图 */
+	function onZoomWheel(e : WheelEvent) : void {
+		if (!zoomVisible.value) {
+			return
+		}
+		let s = zoomScale.value * (1.0 - e.deltaY * 0.0015)
+		if (s < 1.0) {
+			s = 1.0
+		}
+		if (s > 8.0) {
+			s = 8.0
+		}
+		if (s == zoomScale.value) {
+			return
+		}
+		// 光标锚点：缩放前后光标下的页面内容保持不动
+		const k = s / zoomScale.value
+		const win = uni.getWindowInfo()
+		const ax = e.clientX - win.windowWidth / 2
+		const ay = e.clientY - win.windowHeight / 2
+		zoomTx.value = ax - (ax - zoomTx.value) * k
+		zoomTy.value = ay - (ay - zoomTy.value) * k
+		zoomScale.value = s
+		// 回到 1x 即整页适配：清掉锚点缩放留下的偏移，避免页面停在偏离中心的位置
+		if (s == 1.0) {
+			zoomTx.value = 0.0
+			zoomTy.value = 0.0
+		}
+		if (zoomRenderTimer > 0) {
+			clearTimeout(zoomRenderTimer)
+		}
+		zoomRenderTimer = setTimeout(() => {
+			refreshZoomImage()
+		}, 250)
+	}
+	// #endif
+
 	function closeZoom() : void {
 		zoomVisible.value = false
+		zoomHintVisible.value = false
+		if (zoomHintTimer > 0) {
+			clearTimeout(zoomHintTimer)
+			zoomHintTimer = 0
+		}
 	}
 
 	function onZoomTouchStart(e : any) : void {
@@ -667,6 +774,10 @@
 		} else if (win.statusBarHeight > 0) {
 			navTop.value = win.statusBarHeight
 		}
+		// #ifdef APP-IOS
+		// iOS 由系统 PDFView 接管全部手势（页面层 click 能否收到尚未真机验证），先保持控制栏常驻，避免无返回入口
+		chromeVisible.value = true
+		// #endif
 		const bid = options['bookId']
 		const bidNum = bid != null ? parseInt(bid) : 0
 		if (bidNum == 0 || isNaN(bidNum)) {
@@ -723,6 +834,7 @@
 		detachView()
 		persistReading()
 		// #ifdef WEB
+		window.removeEventListener('wheel', onZoomWheel)
 		const handle = webHandle
 		if (handle != null) {
 			handle.close()
@@ -753,6 +865,8 @@
 	onReady(() => {
 		document.addEventListener('visibilitychange', onWebVisibilityChange)
 		window.addEventListener('pagehide', onWebPageHide)
+		// 缩放层滚轮缩放（仅桌面端有滚轮；未打开缩放层时回调直接返回）
+		window.addEventListener('wheel', onZoomWheel)
 	})
 	// #endif
 </script>
@@ -763,8 +877,13 @@
 		background-color: $bai-canvas-soft;
 	}
 
-	/* 固定顶栏：白底 + 下边界，随状态下移 */
+	/* 顶栏：浮层覆盖内容区（尺寸内联下发），仅单击时出现 */
 	.pdf-topbar {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		z-index: 20;
 		background-color: $bai-canvas;
 		border-bottom: 1px solid $bai-pale;
 	}
@@ -772,35 +891,25 @@
 	.pdf-topbar-row {
 		flex-direction: row;
 		align-items: center;
-		padding-left: 23rpx;
 	}
 
 	.pdf-back {
-		width: 77rpx;
-		height: 77rpx;
 		border-radius: $bai-rounded-pill;
 		align-items: center;
 		justify-content: center;
 	}
 
-	.pdf-back-icon {
-		width: 40rpx;
-		height: 40rpx;
-	}
-
 	.pdf-title {
 		flex: 1;
-		font-size: 31rpx;
 		font-weight: 700;
 		color: $bai-ink;
-		margin-right: 38rpx;
 		lines: 1;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
 
-	/* 内容区：占据顶栏与底栏之间全部空间 */
+	/* 内容区：铺满全屏（控制栏为浮层，不占排版空间） */
 	.pdf-body {
 		flex: 1;
 		position: relative;
@@ -861,18 +970,19 @@
 		color: $bai-mute;
 	}
 
-	/* 固定底栏 */
+	/* 底栏：浮层覆盖内容区（尺寸内联下发），仅单击时出现 */
 	.pdf-footer {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 20;
 		background-color: $bai-canvas;
 		border-top: 1px solid $bai-pale;
-		padding-top: 15rpx;
-		padding-left: 30rpx;
-		padding-right: 30rpx;
 		align-items: center;
 	}
 
 	.pdf-footer-text {
-		font-size: 23rpx;
 		font-weight: 500;
 		color: $bai-mute;
 	}
@@ -965,20 +1075,16 @@
 		height: 100%;
 	}
 
+	/* 操作提示：深色胶囊底（白字压在白色页面上会糊住正文），且只在打开后短暂显示 */
 	.pdf-zoom-hint {
 		position: absolute;
-		bottom: 30rpx;
-		font-size: 22rpx;
 		color: #FFFFFF;
+		background-color: rgba(0, 0, 0, 0.55);
+		border-radius: $bai-rounded-pill;
 	}
 
 	.pdf-zoom-close {
 		position: absolute;
-		right: 30rpx;
-		top: 60rpx;
-		font-size: 48rpx;
 		color: #FFFFFF;
-		padding-left: 20rpx;
-		padding-right: 20rpx;
 	}
 </style>

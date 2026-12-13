@@ -5,6 +5,7 @@
  *   - 连续滚动：按页高累计偏移，只渲染视口内页（当前页前后各 1 页位图缓存）；
  *   - 双指缩放：1x~8x，缩放期间复用旧位图（模糊），松手后按新缩放级别重渲染；
  *   - 双击：1x ↔ 2x；
+ *   - 单击回调：通知页面切换上下控制栏（原生 View 消费触摸，页面层收不到 click）；
  *   - 页码回调：视口顶部所在页变化时通知页面（进度=页码/总页数）。
  * 默认缩放（仅打开时）：显示宽 = min(视口宽, 页宽 pt × density)，即屏幕宽 ≥ 页面 100% 时按页面宽居中，
  * 屏幕宽 < 页面宽时按屏幕宽适配（页面宽未知按 A4 595×842 兜底）。
@@ -37,6 +38,8 @@ let currentView : PdfReaderNativeView | null = null
 let currentHost : ViewGroup | null = null
 /** 页码变化回调（页面层注册） */
 let pageListener : ((page : number, total : number) => void) | null = null
+/** 单击回调（页面层注册，用于切换控制栏） */
+let tapListener : (() => void) | null = null
 
 /** 是否密码相关异常（SecurityException / PDFBox InvalidPasswordException） */
 function isPasswordError(e : any) : boolean {
@@ -144,6 +147,11 @@ export function setPdfPageListener(cb : (page : number, total : number) => void)
 	pageListener = cb
 }
 
+/** 注册单击回调（页面挂载前调用；原生 View 消费触摸，页面层收不到 click） */
+export function setPdfTapListener(cb : (() => void) | null) : void {
+	tapListener = cb
+}
+
 /** 挂载原生阅读视图到 uvue 容器 */
 export function attachPdfView(host : ViewGroup, path : string, password : string, initialPage : number, pageWidthPt : number, pageHeightPt : number, pageCountHint : number, viewWidthPx : number) : void {
 	detachPdfView()
@@ -152,7 +160,7 @@ export function attachPdfView(host : ViewGroup, path : string, password : string
 		const renderer = openRenderer(path, password, ctx)
 		const view = new PdfReaderNativeView(ctx)
 		const total = pageCountHint > 0 ? pageCountHint : renderer.pageCount.toDouble()
-		view.setup(renderer, pageWidthPt, pageHeightPt, total, initialPage, pageListener)
+		view.setup(renderer, pageWidthPt, pageHeightPt, total, initialPage, pageListener, tapListener)
 		const lp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 		host.addView(view, lp)
 		currentView = view
@@ -196,6 +204,7 @@ class PdfReaderNativeView extends View {
 	private cachedPages : number[] = []
 	private paint : Paint = new Paint()
 	private onPage : ((page : number, total : number) => void) | null = null
+	private onTap : (() => void) | null = null
 	private density : number = 1.0
 	private pinching : boolean = false
 	private pinchStartDist : number = 0
@@ -212,12 +221,13 @@ class PdfReaderNativeView extends View {
 		this.paint.setAntiAlias(true)
 	}
 
-	setup(renderer : PdfRenderer, pageWpt : number, pageHpt : number, pageCount : number, initialPage : number, onPage : ((page : number, total : number) => void) | null) : void {
+	setup(renderer : PdfRenderer, pageWpt : number, pageHpt : number, pageCount : number, initialPage : number, onPage : ((page : number, total : number) => void) | null, onTap : (() => void) | null) : void {
 		this.renderer = renderer
 		this.pageWpt = pageWpt > 0 ? pageWpt : 595
 		this.pageHpt = pageHpt > 0 ? pageHpt : 842
 		this.pageCount = pageCount.toInt()
 		this.onPage = onPage
+		this.onTap = onTap
 		this.currentPage = initialPage
 	}
 
@@ -457,6 +467,11 @@ class PdfReaderNativeView extends View {
 					return true
 				}
 				this.tapTime = now
+				// 单击：通知页面切换控制栏（双击的第一下同样触发一次，只切换一档，不影响缩放）
+				const tap = this.onTap
+				if (tap != null) {
+					tap()
+				}
 			} else {
 				this.renderScale = 0.0
 				this.clearBitmaps()
