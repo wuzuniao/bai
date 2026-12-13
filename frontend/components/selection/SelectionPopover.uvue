@@ -1407,7 +1407,7 @@
 	}
 
 	.popover-text {
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-on-primary;
 	}
 

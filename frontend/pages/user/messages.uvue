@@ -287,7 +287,7 @@
 
 	.messages-page__tab-text--active {
 		color: $bai-on-primary;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	/* 全部已读按钮（墨色描边胶囊） */
@@ -348,7 +348,7 @@
 		color: $bai-ink;
 		font-size: 32rpx;
 		line-height: 48rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.messages-page__card-meta {

@@ -148,6 +148,6 @@
 	.bookmark-item-text {
 		margin-left: 23rpx;
 		font-size: 27rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 	}
 </style>

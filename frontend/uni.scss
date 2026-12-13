@@ -2,7 +2,7 @@
  * 设计令牌唯一定义处（样式侧） —— 取值唯一真源为根目录 DESIGN_bai.md
  *
  * 使用方式：.uvue 样式块声明 <style lang="scss"> 后自动注入本文件，直接引用 $bai-* 变量；
- * 全项目禁止在业务样式中散列定义颜色/圆角/阴影/字体族。
+ * 全项目禁止在业务样式中散列定义颜色/圆角/阴影/字体族/字重。
  * 运行时主题色（JS 状态，无法引用 SCSS 变量）统一定义于 utils/theme.uts。
  * 间距与字号为 Figma 精确布局值（rpx），暂以字面量书写，不做变量化。
  */
@@ -57,6 +57,17 @@ $bai-font-serif: 'Source Han Serif SC', 'Noto Serif SC', '思源宋体', 'Songti
 // /system/fonts/NotoSerifCJK-Regular.ttc 注册为 family「appSerif」后引用（FontOptions 字段 = familySrc + familyName），
 // 写法见 index.uvue 的 .poem-char 与 ReaderControl.uvue 的 .listen-text
 $bai-font-pinyin: 'Source Han Sans SC', 'Noto Sans SC', 'Noto Sans', sans-serif; // 诗词拼音注音（黑体拉丁/音标字形完整，防回退错位）
+
+/* ─── 字重（跨端约束） ───
+ * App/小程序系统字体只有常规/加粗两档，数值 500/600 真机静默渲染为常规体（uni-app x 官方
+ * font-weight 文档：app-android 单字重字体不支持数值字重；实测微信小程序安卓 WebView 仅
+ * 400/700）。加粗语义一律引用本变量，禁止散写 500/600；700 及以上各端均落到粗体档，可继续用数值。 */
+/* #ifdef WEB */
+$bai-font-weight-strong: 600; // Web 保留设计令牌的 600（body-sm-strong / button-md 等）
+/* #endif */
+/* #ifndef WEB */
+$bai-font-weight-strong: bold; // App/小程序只有两档：加粗落到 700
+/* #endif */
 
 /* ─── 阴影（层级规范：静态卡片无阴影靠表层对比；以下仅浮层/悬浮件提升阴影） ─── */
 $bai-shadow-nav: 0rpx 15rpx 58rpx rgba($bai-black, 0.06);       // 底部悬浮导航

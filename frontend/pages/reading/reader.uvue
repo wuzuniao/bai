@@ -5714,7 +5714,7 @@
 
 	/* App 原生端 gap 不生效（规范 3.4）：圆点与标签间距由内联 margin-left 承担 */
 	.chapter-label {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.chapter-title {
@@ -5906,7 +5906,7 @@
 	}
 
 	.bookmark-mask-text {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-on-primary;
 	}
 	</style>

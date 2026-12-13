@@ -522,7 +522,7 @@
 		font-size: 64rpx;
 		/* 行高 1.25em：行高小于字形高度时 App 原生端会裁掉字顶（项目规范 3.3） */
 		line-height: 80rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		text-align: center;
 	}
 
@@ -587,7 +587,7 @@
 		color: $bai-on-primary;
 		font-size: 32rpx;
 		line-height: 48rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	/* ===== 底部注册链接 ===== */
@@ -608,7 +608,7 @@
 		color: $bai-ink;
 		font-size: 32rpx;
 		line-height: 48rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	/* ===== 登录方式切换引导 ===== */
@@ -622,7 +622,7 @@
 		color: $bai-ink;
 		font-size: 36rpx;
 		line-height: 52rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	/* ===== 微信一键登录区 ===== */

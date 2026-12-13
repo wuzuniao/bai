@@ -79,7 +79,7 @@
 		color: $bai-ink;
 		font-size: 32rpx;
 		line-height: 48rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.list-cell__text--danger {

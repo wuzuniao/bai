@@ -970,7 +970,7 @@
 
 	.pdf-unsupported-text {
 		font-size: 27rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 	}
 
@@ -987,7 +987,7 @@
 
 	.pdf-loading-text {
 		font-size: 27rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 	}
 
@@ -1004,7 +1004,7 @@
 	}
 
 	.pdf-footer-text {
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 	}
 
@@ -1072,7 +1072,7 @@
 
 	.pdf-dialog-ok {
 		font-size: 28rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 		padding-left: 24rpx;
 		padding-right: 24rpx;

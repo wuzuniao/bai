@@ -859,14 +859,14 @@
 
 	.asset-num {
 		font-size: 69rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
 	.asset-unit {
 		margin-left: 15rpx;
 		font-size: 23rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 		padding-bottom: 6rpx;
 	}
@@ -879,7 +879,7 @@
 
 	.use-btn-text {
 		font-size: 23rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -912,7 +912,7 @@
 
 	.coin-num {
 		font-size: 23rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 
@@ -933,7 +933,7 @@
 
 	.checkin-title {
 		font-size: 35rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 		margin-bottom: 2rpx;
 	}
@@ -981,12 +981,12 @@
 	}
 
 	.day-week-amber {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-warning-deep;
 	}
 
 	.day-week-ink {
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1033,7 +1033,7 @@
 
 	.day-reward {
 		font-size: 21rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 
@@ -1058,17 +1058,17 @@
 	}
 
 	.day-state-dim {
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: rgba($bai-on-primary, 0.9);
 	}
 
 	.day-state-amber {
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-warning-deep;
 	}
 
 	.day-state-ink {
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1119,7 +1119,7 @@
 
 	.makeup-btn {
 		font-size: 21rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 		text-decoration-line: underline;
 	}
@@ -1136,7 +1136,7 @@
 
 	.reward-title {
 		font-size: 35rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1164,7 +1164,7 @@
 
 	.reward-stat-num {
 		font-size: 23rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1241,7 +1241,7 @@
 
 	.tier-badge-text {
 		font-size: 23rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 	}
 
@@ -1264,7 +1264,7 @@
 	.tier-title {
 		margin-right: 15rpx;
 		font-size: 23rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 
@@ -1273,7 +1273,7 @@
 	}
 
 	.tier-title-strong {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1300,7 +1300,7 @@
 
 	.tier-tag-text {
 		font-size: 19rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 
@@ -1309,7 +1309,7 @@
 	}
 
 	.tier-tag-text-ink {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1331,7 +1331,7 @@
 	}
 
 	.tier-desc-strong {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1360,7 +1360,7 @@
 
 	.tier-btn-text {
 		font-size: 21rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 

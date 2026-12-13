@@ -1194,7 +1194,7 @@
 	.tab-text-on {
 		color: $bai-on-primary;
 		font-size: 28rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	/* ── 周期切换行 ── */
@@ -1228,7 +1228,7 @@
 	.rank-btn-text-on {
 		color: $bai-on-primary;
 		font-size: 26rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.pp-btn {
@@ -1281,7 +1281,7 @@
 	.period-text {
 		color: $bai-ink;
 		font-size: 30rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		margin-left: 32rpx;
 		margin-right: 32rpx;
 	}
@@ -1298,7 +1298,7 @@
 	.card-title {
 		color: $bai-ink;
 		font-size: 32rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		margin-bottom: 16rpx;
 	}
 
@@ -1582,7 +1582,7 @@
 	.book-cover-text {
 		color: $bai-ink;
 		font-size: 36rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.book-info {
@@ -1595,7 +1595,7 @@
 	.book-name {
 		color: $bai-ink;
 		font-size: 28rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.book-mins {
@@ -1640,7 +1640,7 @@
 	.rank-no-num {
 		color: $bai-ink;
 		font-size: 24rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.rank-no-num-light {

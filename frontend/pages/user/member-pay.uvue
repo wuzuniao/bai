@@ -448,7 +448,7 @@
 		color: #acf67c;
 		font-size: 40rpx;
 		line-height: 64rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		padding-bottom: 8rpx;
 	}
 
@@ -633,7 +633,7 @@
 	.pay-sheet__goods-name {
 		font-size: 27rpx;
 		line-height: 38rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: #e8ebe6;
 	}
 
@@ -661,7 +661,7 @@
 	.pay-sheet__value {
 		font-size: 25rpx;
 		line-height: 36rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: #e8ebe6;
 	}
 
@@ -704,7 +704,7 @@
 	.pay-sheet__btn-text {
 		font-size: 31rpx;
 		line-height: 44rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: #092100;
 	}
 
@@ -748,7 +748,7 @@
 		min-width: 120rpx;
 		font-size: 27rpx;
 		line-height: 38rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: #acf67c;
 		text-align: center;
 	}
@@ -834,7 +834,7 @@
 	.pay-success__value {
 		font-size: 25rpx;
 		line-height: 36rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: #e8ebe6;
 	}
 

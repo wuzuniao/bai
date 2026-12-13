@@ -393,7 +393,7 @@
 		margin-left: 4rpx;
 		font-size: 27rpx;
 		line-height: 34rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-positive;
 	}
 
@@ -422,7 +422,7 @@
 	}
 
 	.chapter-row-text-active {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	/* 划线记录卡片（抽屉想法/划线页签）：左竖条装饰，文本颜色内联绑定跟随主题 */

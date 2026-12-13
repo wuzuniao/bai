@@ -228,7 +228,7 @@
 
 	/** 标题区两行文本（长按与诗句同协议：标题行占 origin 16、时间作者行占 origin 17，
 	 *  诗行 0-15 不动，笔记坐标沿用虚拟书 0 同一存储；显示按字符单元渲染，文本真源即此常量） */
-	const HEAD_TEXTS : string[] = ['《无题》', '2017年2月 无足鸟']
+	const HEAD_TEXTS : string[] = ['无题', '2017年2月 无足鸟']
 	const HEAD_ORIGINS : number[] = [16, 17]
 	const HEAD_TITLE_ORIGIN = 16
 
@@ -1306,7 +1306,7 @@
 
 	/** ===== 首页诗笔记（虚拟书 0：进入页面锁定虚拟书，登录态云端拉取覆盖缓存，未登录/失败静默保缓存） ===== */
 
-	/** 首页坐标位区间（[首列, 末列]）：诗行 origin 0-15（8 位）、标题 16（4 位）、时间作者 17（11 位）；
+	/** 首页坐标位区间（[首列, 末列]）：诗行 origin 0-15（8 位）、标题 16（2 位）、时间作者 17（11 位）；
 	 *  其他 origin 的笔记不属于首页（历史脏数据/其他书籍误写）返回 null */
 	function originColRange(origin : number) : number[] | null {
 		if (origin >= 0 && origin < poemLines.value.length) {
@@ -1490,7 +1490,7 @@
 	.poem-title {
 		color: $bai-ink;
 		font-family: $bai-font-ui;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 	}
 
 	.poem-meta {

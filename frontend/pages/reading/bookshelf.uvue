@@ -1399,7 +1399,7 @@
 
 	.menu-item-text {
 		font-size: 27rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 	}
 
@@ -1427,7 +1427,7 @@
 
 	.plus-menu-item-text {
 		font-size: 27rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1478,7 +1478,7 @@
 		margin-left: 8rpx;
 		padding: 8rpx 12rpx;
 		font-size: 23rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 
@@ -1560,7 +1560,7 @@
 		font-size: 23rpx;
 		/* 行高 1.25em：行高小于字形高度时 App 原生端会裁掉字顶（项目规范 3.3）；同组小字同理 */
 		line-height: 29rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1568,7 +1568,7 @@
 		margin-top: 8rpx;
 		font-size: 19rpx;
 		line-height: 24rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 	}
 
@@ -1584,7 +1584,7 @@
 	.stats-pill-text {
 		font-size: 23rpx;
 		line-height: 29rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -1601,7 +1601,7 @@
 		margin-left: 12rpx;
 		font-size: 23rpx;
 		line-height: 29rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-warning-deep;
 	}
 
@@ -1651,7 +1651,7 @@
 	.cover-plain-title {
 		font-size: 27rpx;
 		line-height: 37rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		letter-spacing: 1rpx;
 		color: $bai-ink;
 	}
@@ -1743,7 +1743,7 @@
 	.cloud-badge-text {
 		font-size: 21rpx;
 		line-height: 27rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		letter-spacing: 1rpx;
 	}
 
@@ -1771,7 +1771,7 @@
 	.book-meta {
 		font-size: 19rpx;
 		line-height: 29rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-mute;
 	}
 
@@ -1799,7 +1799,7 @@
 	.nav-finish-text {
 		font-size: 23rpx;
 		line-height: 29rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-on-primary;
 	}
 
@@ -1852,7 +1852,7 @@
 		margin-left: 8rpx;
 		font-size: 23rpx;
 		line-height: 29rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 
@@ -1869,7 +1869,7 @@
 	.edit-delete-text {
 		font-size: 23rpx;
 		line-height: 29rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-negative;
 	}
 
@@ -2000,7 +2000,7 @@
 		margin-left: 15rpx;
 		font-size: 25rpx;
 		line-height: 35rpx;
-		font-weight: 500;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 	}
 
@@ -2019,7 +2019,7 @@
 	.delete-cancel-text {
 		font-size: 23rpx;
 		line-height: 29rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-body;
 	}
 
@@ -2033,7 +2033,7 @@
 	.delete-confirm-text {
 		font-size: 23rpx;
 		line-height: 29rpx;
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-on-primary;
 	}
 </style>

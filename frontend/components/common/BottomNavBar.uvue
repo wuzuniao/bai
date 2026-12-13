@@ -186,7 +186,7 @@
 	}
 
 	.nav-text {
-		font-weight: 600;
+		font-weight: $bai-font-weight-strong;
 		color: $bai-ink;
 		lines: 1;
 		text-overflow: ellipsis;
