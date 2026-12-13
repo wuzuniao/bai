@@ -20,9 +20,7 @@ import { clearSavedLayouts } from './paginationcache.uts'
 // #ifdef MP-WEIXIN || APP-HARMONY
 import { decodeGbkBytes } from './gbk'
 // #endif
-// #ifdef APP
-import { openPdfSession } from './pdfrender'
-// #endif
+import { getPdfInfo } from './pdfrender'
 // #ifdef APP-ANDROID
 import Charset from 'java.nio.charset.Charset'
 // #endif
@@ -464,22 +462,13 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 		// 序章存在性导入时固化：打开时据此决定保留序章（新书）或剔除（无序章历史书，保证章 id 与存量进度对齐）
 		hasPreface = catalog.length > 0 && catalog[0].preface
 	} else {
-		// PDF：原文件保留，仅取页数用于书架展示（首次阅读时按页渲染为图片缓存）
-		// #ifdef APP
-		try {
-			const session = await openPdfSession(workPath)
-			chapterCount = session.pageCount
-			session.close()
-		} catch (e) {
+		// PDF：原文件保留；各端尽力取页数（加密未解锁 / 端不支持时为 0，打开后回填）；损坏拒绝导入
+		const info = await getPdfInfo(workPath, '')
+		if (info.status == 'corrupt') {
 			discardSandboxFile(workPath)
-			// 透传渲染器文案（损坏 / 端不支持）
-			throw e
+			throw new Error(t('bookparse.pdfCorrupt'))
 		}
-		// #endif
-		// #ifndef APP
-		discardSandboxFile(workPath)
-		throw new Error(t('bookparse.pdfUnsupported'))
-		// #endif
+		chapterCount = info.pageCount
 	}
 	// 章节数与后端登记校验对齐：离线导入无服务端校验，超限会导致登录后同步永久失败
 	if (chapterCount > 100000) {
@@ -624,20 +613,13 @@ async function restoreBookFromCloudInner(title : string, format : string, size :
 		chapterCount = catalog.length
 		hasPreface = catalog.length > 0 && catalog[0].preface
 	} else {
-		// PDF：仅 App 端取页数用于书架展示（其余端 PDF 无法阅读，不恢复）
-		// #ifdef APP
-		try {
-			const session = await openPdfSession(workPath)
-			chapterCount = session.pageCount
-		} catch (e) {
+		// PDF：各端尽力取页数（加密未解锁 / 端不支持为 0，打开后回填）；损坏不恢复
+		const info = await getPdfInfo(workPath, '')
+		if (info.status == 'corrupt') {
 			discardSandboxFile(workPath)
 			return false
 		}
-		// #endif
-		// #ifndef APP
-		discardSandboxFile(workPath)
-		return false
-		// #endif
+		chapterCount = info.pageCount
 	}
 	// 登记业务库（同用户同名书复用行并回填元数据）
 	let registered : UTSJSONObject | null = null

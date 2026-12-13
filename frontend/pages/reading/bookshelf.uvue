@@ -218,7 +218,7 @@
 	import BottomNavBar from '@/components/common/BottomNavBar.uvue'
 	import { PLACEHOLDER_STYLE } from '@/utils/theme.uts'
 	import type { LocalBook } from '@/utils/booksDefs.ts'
-	import { loadBooks, saveBooks, syncBookOrder, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks } from '@/utils/books.uts'
+	import { loadBooks, saveBooks, syncBookOrder, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks, updateBookReading, createReadingClock } from '@/utils/books.uts'
 	import { saveBookshelfStyle, loadBookshelfStyle } from '@/utils/readerTypes.uts'
 	import { importBook, runBookSync, restoreEmptyShelfFromCloud } from '@/utils/bookparse.uts'
 	import { ensureBookLocal } from '@/utils/cloudsync.uts'
@@ -501,6 +501,13 @@
 
 	function metaOf(book : LocalBook) : string {
 		if (book.format == 'PDF') {
+			// 微信端 / 加密未解锁书的页数未知（chapterCount=0）：只显示「PDF」或他端读过的百分比
+			if (book.chapterCount <= 0) {
+				if (book.lastReadAt > 0 && book.lastPercent > 0) {
+					return tf('bookshelf.metaPdfReadNoTotal', [Math.round(book.lastPercent).toString()])
+				}
+				return t('bookshelf.metaPdf')
+			}
 			if (book.lastReadAt > 0 && book.lastPercent > 0) {
 				return tf('bookshelf.metaPdfRead', [Math.round(book.lastPercent).toString(), book.chapterCount.toString()])
 			}
@@ -840,6 +847,35 @@
 
 	/** 点击书籍进入阅读：txt 进文本阅读器，PDF 进原文件渲染页（携带书籍 id）；本设备无正文时先尝试从云端下载（会员），下载失败提示重试、无权限提示重导 */
 
+	// #ifdef MP-WEIXIN
+	/** 微信端 PDF 粗略时长统计（文档查看器返回触发书架 onShow 时结算） */
+	const pdfExternalClock = createReadingClock('pdf')
+	/** 正在微信文档查看器中阅读的书籍 id（0=无） */
+	let pdfExternalBookId = 0
+
+	/** 微信端 PDF：调起微信原生文档查看器；无法获取页码进度，只记最近阅读与粗略时长 */
+	function openPdfExternal(book : LocalBook) : void {
+		if (book.path.length == 0) {
+			uni.showToast({ title: t('bookshelf.fileMissing'), icon: 'none', duration: 2500 })
+			return
+		}
+		wx.openDocument({
+			filePath: book.path,
+			fileType: 'pdf',
+			showMenu: false,
+			success: () => {
+				updateBookReading(book.id, -1)
+				pdfExternalBookId = book.id
+				pdfExternalClock.onShown()
+				pdfExternalClock.onActive(book.id)
+			},
+			fail: () => {
+				uni.showToast({ title: t('bookshelf.pdfOpenFail'), icon: 'none', duration: 2500 })
+			}
+		})
+	}
+	// #endif
+
 	async function openBook(book: LocalBook) : Promise<void> {
 		if (book.path.length == 0) {
 			if (userStore.userInfo == null || !isSyncMember.value) {
@@ -856,10 +892,17 @@
 			books.value = loadBooks()
 		}
 		if (book.format == 'PDF') {
+			// #ifdef MP-WEIXIN
+			// 小程序无应用内 PDF 渲染：直接调起微信原生文档查看器（无页码进度）
+			openPdfExternal(book)
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
 			uni.navigateTo({
 				url: '/pages/reading/pdfreader?bookId=' + book.id
 			})
 			return
+			// #endif
 		}
 		uni.navigateTo({
 			url: '/pages/reading/reader?bookId=' + book.id
@@ -1078,6 +1121,13 @@
 
 	onShow(() => {
 		syncWindowMetrics()
+		// #ifdef MP-WEIXIN
+		// 从微信文档查看器返回：结算本次粗略阅读时长（<1 分钟内部丢弃）
+		if (pdfExternalBookId > 0) {
+			pdfExternalClock.settle(pdfExternalBookId, false)
+			pdfExternalBookId = 0
+		}
+		// #endif
 		refreshShelf()
 	})
 

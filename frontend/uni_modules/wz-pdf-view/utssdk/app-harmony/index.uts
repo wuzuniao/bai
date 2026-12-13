@@ -1,0 +1,124 @@
+/**
+ * wz-pdf-view — 鸿蒙 PDF 阅读（仅 APP-HARMONY）
+ * --------------------------------------------------------------------------
+ * 当前 uni-app x 鸿蒙运行时未提供 `defineNativeEmbed`（原生组件嵌入），因此本端改为
+ * 「PDF Kit 渲染页图 + uvue 列表」：pdfService 打开文档，按页 `getPagePixelMap()` 取像素图，
+ * ImagePacker 编码 JPEG 写入沙盒缓存，页面用 `<image>` 展示（与 H5 pdf.js 同构）。
+ *
+ * 契约：
+ *   getPdfInfo(path, password) → Promise<{status, pageCount, pageWidth, pageHeight}>
+ *   openPdfSession(path, password) → {status, pageCount}（失败时 status=passwordRequired/passwordWrong/corrupt）
+ *   renderPdfPage(index, dir, fileName, targetWidth) → Promise<string>（成功返回完整文件路径，失败空串）
+ *   closePdfSession() → 释放文档
+ *
+ * 说明：`getPagePixelMap()` 返回整页原分辨率像素图（targetWidth 暂未用于重采样，
+ * 后续可换 `getAreaPixelMapWithOptions` 控制尺寸）；编码与写入均在插件内完成。
+ */
+import { pdfService } from '@kit.PDFKit'
+import { image } from '@kit.ImageKit'
+import { fileIo } from '@kit.CoreFileKit'
+
+/** 当前打开的文档 */
+let currentDoc : pdfService.PdfDocument | null = null
+
+/** 取 PDF 信息：{ status, pageCount, pageWidth, pageHeight } */
+export function getPdfInfo(path : string, password : string) : Promise<UTSJSONObject> {
+	return new Promise<UTSJSONObject>((resolve) => {
+		try {
+			const doc = new pdfService.PdfDocument()
+			const result = doc.loadDocument(path, password)
+			if (result != pdfService.ParseResult.PARSE_SUCCESS) {
+				let status = 'corrupt'
+				if (result == pdfService.ParseResult.PARSE_ERROR_PASSWORD) {
+					status = password.length == 0 ? 'passwordRequired' : 'passwordWrong'
+				}
+				resolve({ status: status, pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+				return
+			}
+			const count = doc.getPageCount()
+			const page = doc.getPage(0)
+			const w = page.getWidth()
+			const h = page.getHeight()
+			doc.releaseDocument()
+			resolve({ status: 'ok', pageCount: count, pageWidth: w, pageHeight: h } as UTSJSONObject)
+		} catch (e) {
+			resolve({ status: 'corrupt', pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+		}
+	})
+}
+
+/** 打开阅读会话（成功返回 status=ok 与页数） */
+export function openPdfSession(path : string, password : string) : UTSJSONObject {
+	closePdfSession()
+	try {
+		const doc = new pdfService.PdfDocument()
+		const result = doc.loadDocument(path, password)
+		if (result != pdfService.ParseResult.PARSE_SUCCESS) {
+			let status = 'corrupt'
+			if (result == pdfService.ParseResult.PARSE_ERROR_PASSWORD) {
+				status = password.length == 0 ? 'passwordRequired' : 'passwordWrong'
+			}
+			return { status: status, pageCount: 0 } as UTSJSONObject
+		}
+		currentDoc = doc
+		return { status: 'ok', pageCount: doc.getPageCount() } as UTSJSONObject
+	} catch (e) {
+		return { status: 'corrupt', pageCount: 0 } as UTSJSONObject
+	}
+}
+
+/** 渲染指定页（0-based）为 JPEG 写入 dir/fileName；成功返回完整路径 */
+export function renderPdfPage(index : number, dir : string, fileName : string, targetWidth : number) : Promise<string> {
+	return new Promise<string>((resolve) => {
+		const doc = currentDoc
+		if (doc == null) {
+			resolve('')
+			return
+		}
+		try {
+			const page = doc.getPage(index)
+			const pixelMap = page.getPagePixelMap()
+			if (pixelMap == null) {
+				resolve('')
+				return
+			}
+			const fullPath = dir + '/' + fileName
+			const packer = image.createImagePacker()
+			const opts : image.PackingOption = { format: 'image/jpeg', quality: 85 }
+			packer.packToData(pixelMap, opts).then((buf : ArrayBuffer) => {
+				try {
+					// 目录不存在时创建（fileIo 需带读写位）
+					try {
+						fileIo.mkdirSync(dir, true)
+					} catch (e) {
+						// 已存在属正常
+					}
+					const file = fileIo.openSync(fullPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC)
+					fileIo.writeSync(file.fd, buf)
+					fileIo.closeSync(file.fd)
+					pixelMap.release()
+					resolve(fullPath)
+				} catch (e) {
+					resolve('')
+				}
+			}).catch((_e : any) => {
+				resolve('')
+			})
+		} catch (e) {
+			resolve('')
+		}
+	})
+}
+
+/** 关闭文档释放资源 */
+export function closePdfSession() : void {
+	const doc = currentDoc
+	if (doc != null) {
+		try {
+			doc.releaseDocument()
+		} catch (e) {
+			// 忽略
+		}
+	}
+	currentDoc = null
+}

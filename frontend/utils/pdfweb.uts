@@ -1,0 +1,162 @@
+// #ifdef WEB
+/**
+ * Web 端 PDF 引擎（pdf.js）—— 仅 WEB 编译（uts2js），其他端不参与构建。
+ *
+ * 资源约定：`frontend/static/web/vendor/pdfjs/` 下放置
+ *   pdf.min.js（UMD 3.11.x）、pdf.worker.min.js、cmaps/（至少 Adobe-GB1 等中文 cmap）、standard_fonts/。
+ * 采用运行时动态 <script> 加载而非构建期 import：绕开 uts2js 对第三方 ESM/`?url` 的解析差异，
+ * 站点部署在 /h5/ 子路径时用 document.baseURI 拼资源地址（与 manifest h5.base 一致）。
+ *
+ * 加密 PDF：pdf.js 抛 PasswordException；本层只做「需要密码 / 密码错误」两态，
+ * 密码由阅读页弹窗收集后重试，不持久化。
+ */
+import type { PdfOpenInfo, WebPdfHandle } from './pdfrenderDefs.ts'
+import { webFsGet } from './webfs'
+
+/** pdf.js 全局对象（UMD 加载后挂在 window.pdfjsLib） */
+let pdfjs : any | null = null
+/** 进行中的脚本加载（并发复用） */
+let pdfjsLoading : Promise<any> | null = null
+
+/**
+ * 静态资源地址：`static/web` 为 H5 专有目录（uni-app x 构建按平台裁剪 static，小程序/App 不携带），
+ * 站点部署在 /h5/ 子路径（manifest h5.base），按页面 URL 相对解析会落到 /h5/pages/reading/ 下，
+ * 因此用站点根 + base 显式拼接；base 变更须同步此处。
+ */
+function vendorUrl(file : string) : string {
+	return location.origin + '/h5/static/web/vendor/pdfjs/' + file
+}
+
+/** 按需加载 pdf.js 脚本与 worker */
+function loadPdfJs() : Promise<any> {
+	const cached = pdfjs
+	if (cached != null) {
+		return Promise.resolve(cached)
+	}
+	const pending = pdfjsLoading
+	if (pending != null) {
+		return pending
+	}
+	pdfjsLoading = new Promise<any>((resolve, reject) => {
+		const script = document.createElement('script')
+		script.src = vendorUrl('pdf.min.js')
+		script.onload = () => {
+			const lib = (window as any).pdfjsLib
+			if (lib == null) {
+				reject(new Error('pdfjs not found'))
+				return
+			}
+			lib.GlobalWorkerOptions.workerSrc = vendorUrl('pdf.worker.min.js')
+			pdfjs = lib
+			resolve(lib)
+		}
+		script.onerror = () => {
+			reject(new Error('pdfjs load failed'))
+		}
+		document.head.appendChild(script)
+	})
+	return pdfjsLoading
+}
+
+/** IndexedDB 取 PDF 字节（Web 端正文键空间与沙盒路径同构） */
+async function readBytes(path : string) : Promise<Uint8Array> {
+	const buf = await webFsGet(path)
+	if (buf == null) {
+		throw new Error('pdf missing')
+	}
+	return new Uint8Array(buf)
+}
+
+/** 异常是否密码相关（pdf.js 的 PasswordException） */
+function isPasswordError(e : any) : boolean {
+	const text = `${e}`
+	return text.indexOf('Password') >= 0 || text.indexOf('password') >= 0
+}
+
+/** 打开文档（内部）：返回 { doc, pageWidth, pageHeight } */
+async function openDoc(path : string, password : string) : Promise<any> {
+	const lib = await loadPdfJs()
+	const bytes = await readBytes(path)
+	const cmapUrl = vendorUrl('cmaps/')
+	const fontsUrl = vendorUrl('standard_fonts/')
+	const task = lib.getDocument({
+		data: bytes,
+		cMapUrl: cmapUrl,
+		cMapPacked: true,
+		standardFontDataUrl: fontsUrl,
+		isEvalSupported: false,
+		useWorkerFetch: false,
+		password: password
+	})
+	const doc = await task.promise
+	const first = await doc.getPage(1)
+	const vp = first.getViewport({ scale: 1.0 })
+	return { doc: doc, pageWidth: vp.width, pageHeight: vp.height }
+}
+
+/** 取 PDF 信息（导入 / 打开共用）；pdf.js 资源未就绪时返回 unsupported（允许导入、打开再提示） */
+export async function webPdfInfo(path : string, password : string) : Promise<PdfOpenInfo> {
+	try {
+		await loadPdfJs()
+	} catch (e) {
+		return { status: 'unsupported', pageCount: 0, pageWidth: 0, pageHeight: 0 } as PdfOpenInfo
+	}
+	try {
+		const opened = await openDoc(path, password)
+		const doc = opened.doc
+		const pageCount = doc.numPages
+		const w = opened.pageWidth
+		const h = opened.pageHeight
+		doc.destroy()
+		return { status: 'ok', pageCount: pageCount, pageWidth: w, pageHeight: h } as PdfOpenInfo
+	} catch (e) {
+		const passwordLike = isPasswordError(e)
+		if (passwordLike) {
+			const status = password.length == 0 ? 'passwordRequired' : 'passwordWrong'
+			return { status: status, pageCount: 0, pageWidth: 0, pageHeight: 0 } as PdfOpenInfo
+		}
+		return { status: 'corrupt', pageCount: 0, pageWidth: 0, pageHeight: 0 } as PdfOpenInfo
+	}
+}
+
+/** 打开阅读会话（带密码；失败抛错由页面转提示） */
+export async function webPdfOpen(path : string, password : string) : Promise<WebPdfHandle> {
+	const opened = await openDoc(path, password)
+	const doc = opened.doc
+	const renderPage = (index : number, targetWidth : number) : Promise<string> => {
+		return new Promise<string>((resolve, reject) => {
+			doc.getPage(index + 1).then((page : any) => {
+				const baseVp = page.getViewport({ scale: 1.0 })
+				const scale = targetWidth / baseVp.width
+				const vp = page.getViewport({ scale: scale })
+				const canvas = document.createElement('canvas')
+				canvas.width = Math.max(1, Math.round(vp.width))
+				canvas.height = Math.max(1, Math.round(vp.height))
+				const ctx = canvas.getContext('2d')
+				if (ctx == null) {
+					reject(new Error('canvas missing'))
+					return
+				}
+				const renderTask = page.render({ canvasContext: ctx, viewport: vp })
+				renderTask.promise.then(() => {
+					const url = canvas.toDataURL('image/jpeg', 0.85)
+					resolve(url)
+				}, (_e : any) => {
+					reject(new Error('render failed'))
+				})
+			}, (_e : any) => {
+				reject(new Error('page failed'))
+			})
+		})
+	}
+	return {
+		pageCount: doc.numPages,
+		pageWidth: opened.pageWidth,
+		pageHeight: opened.pageHeight,
+		renderPage: renderPage,
+		close: () : void => {
+			try { doc.destroy() } catch (e) { /* 忽略 */ }
+		}
+	} as WebPdfHandle
+}
+// #endif

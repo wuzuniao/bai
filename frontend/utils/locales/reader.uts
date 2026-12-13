@@ -23,7 +23,14 @@ const zh = new Map<string, string>([
 	['pdfreader.dataBroken', '书籍数据异常，请删除后重新导入'],
 	['pdfreader.renderFail', '渲染失败，请重新打开'],
 	['pdfreader.openFail', 'PDF 打开失败，文件可能已损坏'],
-	['pdfreader.rendering', '正在渲染 {0} / {1}']
+	['pdfreader.rendering', '正在渲染 {0} / {1}'],
+	['pdfreader.pageTotal', '第 {0} 页 / 共 {1} 页 · {2}%'],
+	['pdfreader.encryptedTitle', 'PDF 已加密'],
+	['pdfreader.encryptedDesc', '请输入打开密码（仅本次阅读使用，不保存）'],
+	['pdfreader.passwordWrong', '密码错误，请重试'],
+	['pdfreader.cancel', '取消'],
+	['pdfreader.confirm', '确定'],
+	['pdfreader.zoomHint', '双指缩放，单击返回']
 ])
 
 const en = new Map<string, string>([
@@ -44,7 +51,14 @@ const en = new Map<string, string>([
 	['pdfreader.dataBroken', 'Book data is broken — delete and re-import it'],
 	['pdfreader.renderFail', 'Render failed, please reopen'],
 	['pdfreader.openFail', 'Failed to open PDF; the file may be corrupted'],
-	['pdfreader.rendering', 'Rendering {0} / {1}']
+	['pdfreader.rendering', 'Rendering {0} / {1}'],
+	['pdfreader.pageTotal', 'p.{0} of {1} · {2}%'],
+	['pdfreader.encryptedTitle', 'PDF is encrypted'],
+	['pdfreader.encryptedDesc', 'Enter the password (used for this session only, not saved)'],
+	['pdfreader.passwordWrong', 'Wrong password, try again'],
+	['pdfreader.cancel', 'Cancel'],
+	['pdfreader.confirm', 'OK'],
+	['pdfreader.zoomHint', 'Pinch to zoom, tap to go back']
 ])
 
 registerDict(zh, en)

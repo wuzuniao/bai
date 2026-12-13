@@ -128,8 +128,12 @@ class ReadingService:
         book = result.scalar_one_or_none()
         if book is not None:
             book.format = data.format
-            book.size = data.size
-            book.chapter_count = data.chapter_count
+            # 端能力差异：微信端无法解析页数、加密 PDF 未解锁时页数为 0。
+            # 0 值不覆盖已有非 0 记录（避免微信端导入同名书把安卓端已写入的页数/大小清零）
+            if data.size > 0 or book.size == 0:
+                book.size = data.size
+            if data.chapter_count > 0 or book.chapter_count == 0:
+                book.chapter_count = data.chapter_count
             book.has_preface = data.has_preface
             await db.commit()
             return book, False

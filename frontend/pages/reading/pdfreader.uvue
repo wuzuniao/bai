@@ -1,204 +1,191 @@
 <template>
 	<view class="page" @touchstart="onPageTouchStart">
-	<view class="design-canvas" :style="canvasStyle">
-		<!-- 正文：逐页等比图（渲染完成后展示） -->
-		<scroll-view
-			class="content"
-			direction="vertical"
-			:show-scrollbar="false"
-			:scroll-into-view="scrollIntoView"
-			@scroll="onScroll"
-			@click="onContentTap"
-		>
-			<view v-for="p in pageItems" :key="p.num" class="pdf-page" :id="'pdf-page-' + p.num" :style="'height:' + pageWrapperH + 'px'">
-				<image class="pdf-page-image" :src="p.src" mode="aspectFit" :style="'height:' + pageWrapperH + 'px'" />
-			</view>
-		</scroll-view>
-
-		<!-- 渲染中提示（覆盖内容区中央；渲染完成前无内容可滚） -->
-		<view v-if="!ready" class="pdf-loading">
-			<text class="pdf-loading-text">{{ renderTip }}</text>
-		</view>
-
-		<!-- 顶栏：返回 + 书名（呼出态滑入） -->
-		<view class="topbar" :class="menuVisible ? '' : 'topbar-hidden'" :style="'padding-top:' + navTop + 'px'">
-			<view class="topbar-inner" :style="'height:' + navHeight + 'px'">
-				<view class="topbar-back" @click="goBack">
-					<image class="topbar-back-icon" src="/static/icons/arrow-back.svg" />
+		<!-- 固定顶栏：返回 + 书名（不随内容滚动/缩放） -->
+		<view class="pdf-topbar" :style="'padding-top:' + navTop + 'px'">
+			<view class="pdf-topbar-row" :style="'height:' + navHeight + 'px'">
+				<view class="pdf-back" @click="goBack">
+					<image class="pdf-back-icon" src="/static/icons/arrow-back.svg" />
 				</view>
-				<text class="topbar-title">{{ bookTitle }}</text>
+				<text class="pdf-title">{{ bookTitle }}</text>
 			</view>
 		</view>
 
-		<!-- 底部进度（与顶栏同呼出态） -->
-		<view class="footer" :class="menuVisible ? '' : 'footer-hidden'">
-			<text class="footer-text">{{ tf('pdfreader.pageN', [curPage.toString(), percentLabel]) }}</text>
+		<!-- 内容区：铺满剩余空间（原生阅读视图 / Web 页图滚动） -->
+		<view class="pdf-body">
+			<!-- #ifdef APP-ANDROID || APP-IOS -->
+			<view id="pdf-native-host" class="pdf-native-host" />
+			<!-- #endif -->
+			<!-- #ifdef WEB || APP-HARMONY -->
+			<scroll-view class="pdf-web-scroll" direction="vertical" :scroll-top="webScrollTop" :show-scrollbar="false" @scroll="onWebScroll">
+				<view v-for="p in webPages" :key="p.num" class="pdf-web-page" :style="'width:' + webDisplayW + 'px;height:' + webPageH + 'px;margin-left:auto;margin-right:auto;'" @click="openZoom(p.src, p.num)">
+					<image v-if="p.src.length > 0" class="pdf-web-image" :src="p.src" mode="aspectFit" :style="'height:' + webPageH + 'px'" />
+					<view v-else class="pdf-web-placeholder" />
+				</view>
+			</scroll-view>
+			<!-- #endif -->
+			<!-- #ifdef MP-WEIXIN -->
+			<view class="pdf-unsupported">
+				<text class="pdf-unsupported-text">{{ tip }}</text>
+			</view>
+			<!-- #endif -->
+
+			<!-- 加载/错误提示 -->
+			<view v-if="loading" class="pdf-loading">
+				<text class="pdf-loading-text">{{ tip }}</text>
+			</view>
 		</view>
-	</view>
+
+		<!-- 固定底栏：页码 / 总页数 / 百分比（微信端无进度，整条隐藏） -->
+		<view v-if="footerVisible" class="pdf-footer" :style="'padding-bottom:' + bottomInset + 'px'">
+			<text class="pdf-footer-text">{{ footerText }}</text>
+		</view>
+
+		<!-- 密码弹窗（App / Web；微信端由 wx.openDocument 自行处理） -->
+		<view v-if="pwdVisible" class="pdf-mask">
+			<view class="pdf-dialog">
+				<text class="pdf-dialog-title">{{ t('pdfreader.encryptedTitle') }}</text>
+				<text class="pdf-dialog-desc">{{ t('pdfreader.encryptedDesc') }}</text>
+				<input
+					class="pdf-dialog-input"
+					type="text"
+					:password="true"
+					:value="pwdInput"
+					:focus="pwdFocus"
+					@input="onPwdInput"
+					@confirm="submitPwd"
+				/>
+				<text v-if="pwdError" class="pdf-dialog-error">{{ t('pdfreader.passwordWrong') }}</text>
+				<view class="pdf-dialog-actions">
+					<text class="pdf-dialog-cancel" @click="cancelPwd">{{ t('pdfreader.cancel') }}</text>
+					<text class="pdf-dialog-ok" @click="submitPwd">{{ t('pdfreader.confirm') }}</text>
+				</view>
+			</view>
+		</view>
+
+		<!-- 单页缩放层（双指缩放 + 拖动；退出返回滚动列表） -->
+		<!-- #ifdef WEB || APP-HARMONY -->
+		<view v-if="zoomVisible" class="pdf-zoom-mask" @touchstart="onZoomTouchStart" @touchmove="onZoomTouchMove" @touchend="onZoomTouchEnd">
+			<image
+				class="pdf-zoom-image"
+				:src="zoomSrc"
+				mode="aspectFit"
+				:style="'transform: translate(' + zoomTx + 'px,' + zoomTy + 'px) scale(' + zoomScale + ');'"
+			/>
+			<text class="pdf-zoom-close" @click="closeZoom">×</text>
+			<text class="pdf-zoom-hint">{{ t('pdfreader.zoomHint') }}</text>
+		</view>
+		<!-- #endif -->
 	</view>
 </template>
 
 <script setup lang="uts">
-	import { mpCapsuleRect, scheduleResizeReload, canvasStyleOf, initWindowMetrics, syncWindowMetrics, navRowHeightPx } from '@/utils/layout.uts'
-	import { findBook, loadPdfProgress, savePdfProgress, updateBookReading, createReadingClock } from '@/utils/books.uts'
+	import { mpCapsuleRect, initWindowMetrics, syncWindowMetrics, navRowHeightPx, bottomInsetLayoutPx } from '@/utils/layout.uts'
+	import { findBook, loadPdfProgress, savePdfProgress, updateBookReading, createReadingClock, applyPdfPageCount } from '@/utils/books.uts'
 	import type { PdfProgress } from '@/utils/booksDefs.ts'
-	import { openPdfSession } from '@/utils/pdfrender.uts'
+	import { getPdfInfo } from '@/utils/pdfrender.uts'
 	import { t, tf } from '@/utils/i18n.uts'
 	// 词典注册（reader/pdfreader 页文案）
 	import '@/utils/locales/reader.uts'
 	import '@/utils/locales/common.uts'
+	import '@/utils/locales/pdfrender.uts'
+	// #ifdef APP-ANDROID
+	import ViewGroup from 'android.view.ViewGroup'
+	import { attachPdfView as attachAndroidPdf, setPdfPageListener as setAndroidPageListener, detachPdfView as detachAndroidPdf } from '@/uni_modules/wz-pdf-view'
+	// #endif
+	// #ifdef APP-IOS
+	import { UIView } from 'UIKit'
+	import { attachPdfView as attachIosPdf, setPdfPageListener as setIosPageListener, detachPdfView as detachIosPdf } from '@/uni_modules/wz-pdf-view'
+	// #endif
+	// #ifdef APP-HARMONY
+	import { openPdfSession as harmonyOpenSession, renderPdfPage, closePdfSession as harmonyCloseSession } from '@/uni_modules/wz-pdf-view'
+	// #endif
+	// #ifdef WEB
+	import type { WebPdfHandle } from '@/utils/pdfrenderDefs.ts'
+	import { webPdfOpen } from '@/utils/pdfweb.uts'
+	// #endif
 
-	/** 页渲染数据（渲染就绪后填充） */
-	type PageEntry = {
+	/** Web 端页图项（其余端不渲染，仅模板存在） */
+	type WebPageEntry = {
 		num: number
 		src: string
 	}
 
 	const bookId = ref(0)
 	const bookTitle = ref('')
-	/** 总页数 */
+	/** 总页数（解锁后由引擎回填） */
 	const pageCount = ref(0)
-	/** 首页高/宽比（页 wrapper 等比布局依据；宽=屏宽铺满，高=屏宽×ratio） */
-	const pageRatio = ref(0)
-	const pageItems = ref<PageEntry[]>([])
-	/** 渲染就绪（完成前内容区显示进度提示） */
-	const ready = ref(false)
-	const renderTip = ref(t('pdfreader.preparing'))
-	/** 当前阅读状态（onScroll 实时计算，onHide/onUnload 落库） */
-	const curPercent = ref(0)
+	/** 首页宽高（PDF point；未知按 A4 595×842 兜底） */
+	const pageWidthPt = ref(0)
+	const pageHeightPt = ref(0)
+	/** 当前页（1-based） */
 	const curPage = ref(1)
-	/** 顶栏/底栏呼出态（点击内容切换；滚动收起） */
-	const menuVisible = ref(true)
-	/** 程序定位目标页（恢复进度一次性设置） */
-	const scrollIntoView = ref('')
+	const loading = ref(true)
+	const tip = ref(t('pdfreader.preparing'))
+	/** 密码弹窗 */
+	const pwdVisible = ref(false)
+	const pwdInput = ref('')
+	const pwdError = ref(false)
+	const pwdFocus = ref(false)
+	/** Web 端滚动页图（空 src=未渲染占位） */
+	const webPages = ref<WebPageEntry[]>([])
+	const webScrollTop = ref(0)
+	const webPageH = ref(0)
+	/** Web 端页显示宽（px）：默认 min(视口宽, 页宽 pt)，屏幕宽 ≥ 页面 100% 时不放大 */
+	const webDisplayW = ref(0)
+	/** Web 单页缩放层 */
+	const zoomVisible = ref(false)
+	const zoomSrc = ref('')
+	const zoomScale = ref(1.0)
+	const zoomTx = ref(0.0)
+	const zoomTy = ref(0.0)
+	const winW = ref(0)
+	const navTop = ref(44)
+	/** 页面已卸载（渲染调度与回调中断标志） */
+	let disposed = false
+	/** 恢复用的进度百分比（页码口径） */
+	let savedPercent = 0
+	/** 阅读时钟（onShow 起算，onHide/onUnload 结算） */
+	const readingClock = createReadingClock('pdf')
+	// #ifdef WEB
+	/** Web 页图会话（鸿蒙端不需要） */
+	let webHandle : WebPdfHandle | null = null
+	// #endif
+	/** 已渲染页标记（Web / Harmony 共用） */
+	let webRendered : boolean[] = []
 
-	/** 顶栏避让（px）：小程序端与胶囊对齐，其余端状态栏下 */
-	/** 多屏设计画布：窗口宽超设计宽时整页等比缩放（顶栏/页图/进度条同一缩放口径） */
-	const canvasStyle = computed(() : string => canvasStyleOf())
 	initWindowMetrics()
 
-	const navTop = ref(44)
-	/** 顶栏行高（px）：小程序端取胶囊高度（顶栏与胶囊对齐）；其余端随标题 rpx 行盒缩放
-	 *  （navRowHeightPx，40px 下限）——固定 40px 在多屏下装不下标题行盒，App 原生端会裁掉越界字顶/字底 */
+	/** 顶栏行高（px）：小程序端取胶囊高度，其余端随标题行盒（40px 下限） */
 	const navHeight = computed(() : number => {
 		// #ifdef MP-WEIXIN
 		return mpCapsuleRect()?.height ?? 32
 		// #endif
 		return navRowHeightPx()
 	})
-	/** 窗口尺寸（px，onLoad 固化；布局口径即窗口宽，宽屏由设计画布整页缩放回 480 设计列；
-	 *  winW 用 ref 承载：折叠屏/拖宽后 pageWrapperH 随动重算） */
-	const winW = ref(0)
-	let winH = 0
-	/** 页面已卸载（渲染调度中断标志） */
-	let disposed = false
-	/** 阅读时长起算（onShow 起算，onHide/onUnload 结算，与 reader 共用同一时钟收口 utils/books.uts） */
-	const readingClock = createReadingClock('pdf')
 
-	/** 页 wrapper 高（px）：屏宽 × 页比例，等比缩放的布局基准（固定高保证 scroll-into-view 定位与页码推算准确） */
-	const pageWrapperH = computed(() : number => {
-		if (pageRatio.value > 0 && winW.value > 0) {
-			return Math.round(winW.value * pageRatio.value)
+	/** 底部系统安全区（px）：底栏抬到任务栏/手势条之上 */
+	const bottomInset = computed(() : number => bottomInsetLayoutPx())
+
+	/** 底栏可见：仅可追踪进度的端（微信端整条隐藏） */
+	const footerVisible = computed(() : boolean => pageCount.value > 0)
+
+	/** 首页高/宽比（页图等比布局；未知返回 0） */
+	const pageRatio = computed(() : number => {
+		if (pageWidthPt.value > 0 && pageHeightPt.value > 0) {
+			return pageHeightPt.value / pageWidthPt.value
 		}
 		return 0
 	})
 
-	const percentLabel = computed(() : string => {
-		return Math.round(curPercent.value) + '%'
-	})
-
-	/** 页图缓存目录 */
-	function cacheDirOf(bid : number) : string {
-		return uni.env.USER_DATA_PATH + '/pdf_cache/' + bid
-	}
-
-	// 微信小程序分享：转发好友与朋友圈（封面统一 /static/share-cover.png，复制自 yao 项目）
-	// #ifdef MP-WEIXIN
-	onShareAppMessage(() => {
-		// 落地页固定首页：PDF 页需书籍参数，他人设备无此书（正文只存本机），默认落地即空白页
-		return { title: t('pdfreader.title'), path: '/pages/index/index', imageUrl: '/static/share-cover.png' }
-	})
-	onShareTimeline(() => {
-		return { title: t('pdfreader.title'), imageUrl: '/static/share-cover.png' }
-	})
-	// #endif
-
-	/** 逐页渲染全部缺失页：主线程 setTimeout 分片调度（单页数十毫秒，间歇让出保持交互），中断（页面卸载）即停 */
-	function renderAll(pdfPath : string, dir : string) : Promise<boolean> {
-		return new Promise<boolean>((resolve) => {
-			try {
-				uni.getFileSystemManager().mkdirSync(dir, true)
-			} catch (e) {
-				// 目录已存在属正常
-			}
-			openPdfSession(pdfPath).then((session) => {
-				if (session.pageCount != pageCount.value) {
-					// 以实际页数为准（书架记录异常时自愈）
-					pageCount.value = session.pageCount
-				}
-				const total = session.pageCount
-				session.pageSize(0).then((dim) => {
-					if (pageRatio.value <= 0) {
-						pageRatio.value = dim.h / dim.w
-					}
-					// 渲染分辨率：屏逻辑宽 × dpr，上限 1440（清晰度与体积平衡）
-					// vdom 的窗口结果字段名为 pixelRatio（非空）
-					const dpr = uni.getWindowInfo().pixelRatio
-					const targetW = Math.min(1440, Math.max(720, Math.round(winW.value * (dpr > 0 ? dpr : 2))))
-					// 自递归闭包在 Kotlin 下无法在初始化器中自引用：先声明占位函数值再赋真实实现
-					let renderNext : (index : number) => void = (_i : number) : void => {}
-					renderNext = (index : number) : void => {
-						if (disposed) {
-							session.close()
-							resolve(false)
-							return
-						}
-						if (index >= total) {
-							session.close()
-							resolve(true)
-							return
-						}
-						renderTip.value = tf('pdfreader.rendering', [(index + 1).toString(), total.toString()])
-						session.renderPage(index, dir + '/p' + (index + 1) + '.jpg', targetW).then(() => {
-							setTimeout(() => {
-								renderNext(index + 1)
-							}, 0)
-						}, (_e : any) : void => {
-							session.close()
-							resolve(false)
-						})
-					}
-					renderNext(0)
-				}, (_e : any) : void => {
-					session.close()
-					resolve(false)
-				})
-			}, (_e : any) : void => {
-				resolve(false)
-			})
-		})
-	}
-
-	/** 统计已缓存的页图数（缓存齐全则跳过渲染） */
-	function countCached(dir : string) : number {
-		try {
-			const files = uni.getFileSystemManager().readdirSync(dir)
-			return files != null ? files.length : 0
-		} catch (e) {
-			return 0
+	const footerText = computed(() : string => {
+		if (pageCount.value <= 0) {
+			return ''
 		}
-	}
+		const p = Math.round(curPage.value / pageCount.value * 100)
+		return tf('pdfreader.pageTotal', [curPage.value.toString(), pageCount.value.toString(), p.toString()])
+	})
 
-	/** 构建逐页渲染项（src 指向沙盒页图缓存） */
-	function buildPages(dir : string) : void {
-		const items : PageEntry[] = []
-		for (let i = 1; i <= pageCount.value; i++) {
-			items.push({ num: i, src: dir + '/p' + i + '.jpg' } as PageEntry)
-		}
-		pageItems.value = items
-	}
-
-	/** 异常退出 PDF 阅读页：有上一页则返回，无页面栈（分享落地/浏览器直达）则回首页——不停在空白阅读页 */
+	/** 异常退出：有上一页则返回，无页面栈（分享落地/浏览器直达）回首页 */
 	function backOrHome() : void {
 		const pages = getCurrentPages()
 		if (pages.length > 1) {
@@ -207,7 +194,222 @@
 			uni.reLaunch({ url: '/pages/index/index' })
 		}
 	}
-	/** 打开 PDF 书：校验 → 恢复布局参数 → 补渲染缺失页 → 构建页列表 → 定位恢复进度 */
+
+	function goBack() : void {
+		backOrHome()
+	}
+
+	function onPwdInput(e : UniInputEvent) : void {
+		pwdInput.value = e.detail.value
+	}
+
+	/** 页码变化（原生/Web 回调统一入口；须定义在使用它的 attachView 之前） */
+	function onPageChanged(page : number, total : number) : void {
+		if (total > 0) {
+			pageCount.value = total
+		}
+		const p = page > 0 ? page : 1
+		curPage.value = Math.min(pageCount.value > 0 ? pageCount.value : p, p)
+	}
+
+	/** 鸿蒙端页图缓存目录（PDF Kit 渲染输出） */
+	function harmonyCacheDir() : string {
+		return uni.env.USER_DATA_PATH + '/pdf_cache_h/' + bookId.value.toString()
+	}
+
+	/** 鸿蒙端按页渲染窗口（当前页前后各 2 页；失败回退未渲染标记以便重试） */
+	function renderHarmonyAround(page : number) : void {
+		// #ifdef APP-HARMONY
+		const dir = harmonyCacheDir()
+		const from = Math.max(1, page - 2)
+		const to = Math.min(pageCount.value, page + 2)
+		for (let i = from; i <= to; i++) {
+			if (webRendered[i - 1]) {
+				continue
+			}
+			webRendered[i - 1] = true
+			const pageIndex = i
+			renderPdfPage(pageIndex - 1, dir, 'p' + pageIndex.toString() + '.jpg', webDisplayW.value).then((filePath : string) => {
+				if (disposed) {
+					return
+				}
+				if (filePath.length == 0) {
+					if (pageIndex - 1 < webRendered.length) {
+						webRendered[pageIndex - 1] = false
+					}
+					return
+				}
+				const items = webPages.value
+				if (pageIndex - 1 < items.length) {
+					items[pageIndex - 1].src = filePath
+					webPages.value = items
+				}
+			}, (_e : any) : void => {
+				if (pageIndex - 1 < webRendered.length) {
+					webRendered[pageIndex - 1] = false
+				}
+			})
+		}
+		// #endif
+	}
+
+	/** 鸿蒙端打开会话并渲染首屏窗口 */
+	function openHarmonyDocument(path : string, pwd : string, initialPage : number) : void {
+		// #ifdef APP-HARMONY
+		const res = harmonyOpenSession(path, pwd)
+		const status = res.getString('status') ?? 'corrupt'
+		const total = res.getNumber('pageCount') ?? 0
+		if (status != 'ok' || total <= 0) {
+			loading.value = false
+			tip.value = status == 'passwordWrong' ? t('pdfreader.passwordWrong') : t('pdfreader.openFail')
+			return
+		}
+		pageCount.value = total
+		const items : WebPageEntry[] = []
+		for (let i = 1; i <= total; i++) {
+			items.push({ num: i, src: '' } as WebPageEntry)
+		}
+		webPages.value = items
+		webRendered = []
+		for (let i = 0; i < total; i++) {
+			webRendered.push(false)
+		}
+		renderHarmonyAround(initialPage)
+		setTimeout(() => {
+			webScrollTop.value = webPageH.value * (initialPage - 1)
+			curPage.value = initialPage
+		}, 80)
+		// #endif
+	}
+
+	/** 挂载阅读视图（各端分支；host 缺失视为失败） */
+	function attachView(path : string, pwd : string, initialPage : number) : void {
+		// #ifdef APP-ANDROID
+		const androidEl = uni.getElementById('pdf-native-host')
+		const androidHost = androidEl == null ? null : androidEl.getAndroidView<ViewGroup>()
+		if (androidHost == null) {
+			tip.value = t('pdfreader.openFail')
+			return
+		}
+		setAndroidPageListener((page : number, total : number) : void => {
+			onPageChanged(page, total)
+		})
+		attachAndroidPdf(androidHost, path, pwd, initialPage - 1, pageWidthPt.value, pageHeightPt.value, pageCount.value, winW.value)
+		// #endif
+		// #ifdef APP-IOS
+		const iosEl = uni.getElementById('pdf-native-host')
+		const iosHost = iosEl == null ? null : iosEl.getIOSView<UIView>()
+		if (iosHost == null) {
+			tip.value = t('pdfreader.openFail')
+			return
+		}
+		setIosPageListener((page : number, total : number) : void => {
+			onPageChanged(page, total)
+		})
+		attachIosPdf(iosHost, path, pwd, initialPage - 1, pageWidthPt.value, pageHeightPt.value, pageCount.value, winW.value)
+		// #endif
+		// #ifdef APP-HARMONY
+		openHarmonyDocument(path, pwd, initialPage)
+		// #endif
+		// #ifdef WEB
+		openWeb(path, pwd, initialPage)
+		// #endif
+	}
+
+	/** 卸载原生视图（安卓/iOS 释放渲染器与位图；鸿蒙释放 PDF Kit 文档） */
+	function detachView() : void {
+		// #ifdef APP-ANDROID
+		detachAndroidPdf()
+		// #endif
+		// #ifdef APP-IOS
+		detachIosPdf()
+		// #endif
+		// #ifdef APP-HARMONY
+		harmonyCloseSession()
+		// #endif
+	}
+
+	/** Web / 鸿蒙端默认缩放：显示宽 = min(视口宽, 页面宽 pt)；页高按首页比例（屏幕宽 ≥ 页面 100% 时不放大） */
+	function updateWebLayout() : void {
+		// #ifdef WEB || APP-HARMONY
+		if (pageWidthPt.value <= 0 || pageRatio.value <= 0 || winW.value <= 0) {
+			return
+		}
+		const w = Math.min(winW.value, pageWidthPt.value)
+		webDisplayW.value = Math.round(w)
+		webPageH.value = Math.round(w * pageRatio.value)
+		// #endif
+	}
+
+	/** 打开文档：无密码 → 需要密码 → 弹窗；解锁成功后挂载视图 */
+	async function loadPdfDocument(pwd : string) : Promise<void> {
+		const book = findBook(bookId.value)
+		if (book == null) {
+			return
+		}
+		loading.value = true
+		pwdError.value = false
+		tip.value = t('pdfreader.preparing')
+		const info = await getPdfInfo(book.path, pwd)
+		if (disposed) {
+			return
+		}
+		if (info.status == 'passwordRequired') {
+			pwdInput.value = ''
+			pwdError.value = false
+			pwdFocus.value = true
+			pwdVisible.value = true
+			loading.value = false
+			return
+		}
+		if (info.status == 'passwordWrong') {
+			pwdError.value = true
+			pwdFocus.value = true
+			pwdVisible.value = true
+			loading.value = false
+			return
+		}
+		if (info.status == 'unsupported') {
+			loading.value = false
+			tip.value = t('pdfreader.platformUnsupported')
+			return
+		}
+		if (info.status == 'corrupt' || info.pageCount <= 0) {
+			loading.value = false
+			tip.value = t('pdfreader.openFail')
+			return
+		}
+		pageCount.value = info.pageCount
+		pageWidthPt.value = info.pageWidth > 0 ? info.pageWidth : 595
+		pageHeightPt.value = info.pageHeight > 0 ? info.pageHeight : 842
+		applyPdfPageCount(bookId.value, pageCount.value)
+		const initialPage = savedPercent > 0 ? Math.min(pageCount.value, Math.max(1, Math.round(savedPercent / 100 * pageCount.value))) : 1
+		curPage.value = initialPage
+		// Web 页宽/页高按默认缩放规则重算（原生端由组件内部按同样规则缩放）
+		updateWebLayout()
+		attachView(book.path, pwd, initialPage)
+		loading.value = false
+		pwdVisible.value = false
+	}
+
+	/** 密码提交：带密码重新打开；错误留在弹窗继续输入 */
+	function submitPwd() : void {
+		const pwd = pwdInput.value
+		if (pwd.length == 0) {
+			return
+		}
+		pwdVisible.value = false
+		pwdError.value = false
+		loadPdfDocument(pwd)
+	}
+
+	function cancelPwd() : void {
+		pwdVisible.value = false
+		pwdError.value = false
+		backOrHome()
+	}
+
+	/** 打开 PDF 书：校验 → 恢复进度 → 打开文档 */
 	async function openPdfBook(bid : number) : Promise<void> {
 		const book = findBook(bid)
 		if (book == null || book.format != 'PDF') {
@@ -219,58 +421,246 @@
 		}
 		bookId.value = book.id
 		bookTitle.value = book.title
-		pageCount.value = book.chapterCount
-		if (pageCount.value <= 0) {
-			renderTip.value = t('pdfreader.dataBroken')
+		const saved = loadPdfProgress(bid)
+		if (saved != null) {
+			savedPercent = saved.percent
+		}
+		// #ifdef MP-WEIXIN
+		// 小程序端由书架直开 wx.openDocument；理论不会进入本页（分享落地兜底）
+		loading.value = false
+		tip.value = t('pdfreader.platformUnsupported')
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		await loadPdfDocument('')
+		// #endif
+	}
+
+	// ==================== Web 端（pdf.js） ====================
+
+	/** Web 端按页渲染窗口（当前页前后各 2 页；未渲染页显示占位） */
+	function renderWebAround(page : number) : void {
+		// #ifdef WEB
+		const handle = webHandle
+		if (handle == null || webDisplayW.value <= 0) {
 			return
 		}
-		// 恢复上次布局与进度（页比例在渲染前就绪，页高确定后才能准确定位）
-		const saved = loadPdfProgress(bid)
-		if (saved != null && saved.ratio > 0) {
-			pageRatio.value = saved.ratio
-		}
-		const dir = cacheDirOf(book.id)
-		const have = countCached(dir)
-		if (have < pageCount.value) {
-			const ok = await renderAll(book.path, dir)
-			if (!ok) {
-				if (!disposed) {
-					renderTip.value = t('pdfreader.renderFail')
+		const from = Math.max(1, page - 2)
+		const to = Math.min(handle.pageCount, page + 2)
+		const dpr = uni.getWindowInfo().pixelRatio
+		const targetW = Math.round(webDisplayW.value * (dpr > 0 ? dpr : 2))
+		for (let i = from; i <= to; i++) {
+			if (webRendered[i - 1]) {
+				continue
+			}
+			webRendered[i - 1] = true
+			const pageIndex = i
+			handle.renderPage(pageIndex - 1, targetW).then((url : string) => {
+				if (disposed) {
+					return
 				}
-				return
-			}
+				const items = webPages.value
+				if (pageIndex - 1 < items.length) {
+					items[pageIndex - 1].src = url
+					webPages.value = items
+				}
+			}, (_e : any) : void => {
+				// 渲染失败保留占位，滚动重试
+			})
 		}
-		// 无历史比例时取首页尺寸兜底
-		if (pageRatio.value <= 0) {
-			try {
-				const session = await openPdfSession(book.path)
-				const dim = await session.pageSize(0)
-				session.close()
-				pageRatio.value = dim.h / dim.w
-			} catch (e) {
-				renderTip.value = t('pdfreader.openFail')
-				return
-			}
-		}
-		buildPages(dir)
-		ready.value = true
-		if (saved != null && saved.percent > 0) {
-			const target = Math.min(pageCount.value, Math.max(1, Math.round(saved.percent / 100 * pageCount.value)))
-			// 布局完成后再定位（scroll-into-view 需目标节点已挂载）
-			setTimeout(() => {
-				scrollIntoView.value = 'pdf-page-' + target
-				curPage.value = target
-				curPercent.value = saved.percent
-			}, 150)
-		}
+		// #endif
 	}
+
+	/** 按端渲染页窗口（Web=pdf.js / Harmony=PDF Kit 页图） */
+	function renderPageWindow(page : number) : void {
+		// #ifdef WEB
+		renderWebAround(page)
+		// #endif
+		// #ifdef APP-HARMONY
+		renderHarmonyAround(page)
+		// #endif
+	}
+
+	/** Web 端打开会话 */
+	function openWeb(path : string, pwd : string, initialPage : number) : void {
+		// #ifdef WEB
+		const old = webHandle
+		if (old != null) {
+			old.close()
+			webHandle = null
+		}
+		webPdfOpen(path, pwd).then((handle : WebPdfHandle) => {
+			if (disposed) {
+				handle.close()
+				return
+			}
+			webHandle = handle
+			pageCount.value = handle.pageCount
+			pageWidthPt.value = handle.pageWidth
+			pageHeightPt.value = handle.pageHeight
+			updateWebLayout()
+			const items : WebPageEntry[] = []
+			for (let i = 1; i <= handle.pageCount; i++) {
+				items.push({ num: i, src: '' } as WebPageEntry)
+			}
+			webPages.value = items
+			webRendered = []
+			for (let i = 0; i < handle.pageCount; i++) {
+				webRendered.push(false)
+			}
+			renderWebAround(initialPage)
+			setTimeout(() => {
+				webScrollTop.value = webPageH.value * (initialPage - 1)
+				curPage.value = initialPage
+			}, 80)
+		}, (_e : any) : void => {
+			tip.value = t('pdfreader.openFail')
+			loading.value = false
+		})
+		// #endif
+	}
+
+	/** Web / 鸿蒙端滚动：页码 → 进度 + 渲染窗口 */
+	function onWebScroll(e : UniScrollEvent) : void {
+		// #ifdef WEB || APP-HARMONY
+		if (webPageH.value <= 0 || pageCount.value <= 0) {
+			return
+		}
+		const page = Math.floor(e.detail.scrollTop / webPageH.value) + 1
+		const p = Math.min(pageCount.value, Math.max(1, page))
+		if (p != curPage.value) {
+			curPage.value = p
+			renderPageWindow(p)
+		}
+		// #endif
+	}
+
+	// #ifdef WEB || APP-HARMONY
+	/** 缩放层手势状态（双指缩放 / 单指平移） */
+	let zoomLastDist = 0.0
+	let zoomStartScale = 1.0
+	let zoomLastX = 0.0
+	let zoomLastY = 0.0
+	let zoomPinching = false
+	/** 缩放层当前页（1-based）与重渲染去抖定时器 */
+	let zoomPageIndex = 0
+	let zoomRenderTimer = 0
+	// #endif
+
+	/** 打开单页缩放层（Web / Harmony） */
+	function openZoom(src : string, pageNum : number) : void {
+		// #ifdef WEB || APP-HARMONY
+		if (src.length == 0) {
+			return
+		}
+		zoomSrc.value = src
+		zoomPageIndex = pageNum
+		zoomScale.value = 1.0
+		zoomTx.value = 0.0
+		zoomTy.value = 0.0
+		zoomVisible.value = true
+		// #endif
+	}
+
+	/** 按当前缩放级别重渲染缩放层页图（Web=pdf.js / Harmony=PDF Kit；位图上限 4096） */
+	function refreshZoomImage() : void {
+		// #ifdef WEB
+		const handle = webHandle
+		if (handle == null || zoomPageIndex <= 0 || webDisplayW.value <= 0) {
+			return
+		}
+		const dpr = uni.getWindowInfo().pixelRatio
+		const w = Math.min(4096, Math.round(webDisplayW.value * (dpr > 0 ? dpr : 2) * zoomScale.value))
+		handle.renderPage(zoomPageIndex - 1, w).then((url : string) => {
+			if (zoomVisible.value) {
+				zoomSrc.value = url
+			}
+		}, (_e : any) : void => {
+			// 重渲染失败保留当前位图
+		})
+		// #endif
+		// #ifdef APP-HARMONY
+		if (zoomPageIndex <= 0 || webDisplayW.value <= 0) {
+			return
+		}
+		const dir = harmonyCacheDir()
+		const w = Math.min(4096, Math.round(webDisplayW.value * zoomScale.value))
+		const pageNum = zoomPageIndex
+		renderPdfPage(pageNum - 1, dir, 'z' + pageNum.toString() + '.jpg', w).then((filePath : string) => {
+			if (zoomVisible.value && filePath.length > 0) {
+				zoomSrc.value = filePath
+			}
+		}, (_e : any) : void => {
+			// 重渲染失败保留当前位图
+		})
+		// #endif
+	}
+
+	function closeZoom() : void {
+		zoomVisible.value = false
+	}
+
+	function onZoomTouchStart(e : any) : void {
+		// #ifdef WEB || APP-HARMONY
+		const ev = e as UniTouchEvent
+		const touches = ev.touches
+		if (touches.length >= 2) {
+			zoomPinching = true
+			const dx = touches[1].clientX - touches[0].clientX
+			const dy = touches[1].clientY - touches[0].clientY
+			zoomLastDist = Math.sqrt(dx * dx + dy * dy)
+			zoomStartScale = zoomScale.value
+		} else if (touches.length == 1) {
+			zoomLastX = touches[0].clientX
+			zoomLastY = touches[0].clientY
+		}
+		// #endif
+	}
+
+	function onZoomTouchMove(e : any) : void {
+		// #ifdef WEB || APP-HARMONY
+		const ev = e as UniTouchEvent
+		const touches = ev.touches
+		if (touches.length >= 2 && zoomLastDist > 10) {
+			const dx = touches[1].clientX - touches[0].clientX
+			const dy = touches[1].clientY - touches[0].clientY
+			const dist = Math.sqrt(dx * dx + dy * dy)
+			let s = zoomStartScale * dist / zoomLastDist
+			if (s < 1.0) {
+				s = 1.0
+			}
+			if (s > 8.0) {
+				s = 8.0
+			}
+			zoomScale.value = s
+		} else if (touches.length == 1 && !zoomPinching) {
+			zoomTx.value += touches[0].clientX - zoomLastX
+			zoomTy.value += touches[0].clientY - zoomLastY
+			zoomLastX = touches[0].clientX
+			zoomLastY = touches[0].clientY
+		}
+		// #endif
+	}
+
+	function onZoomTouchEnd() : void {
+		// #ifdef WEB || APP-HARMONY
+		if (zoomPinching) {
+			zoomPinching = false
+			if (zoomRenderTimer > 0) {
+				clearTimeout(zoomRenderTimer)
+			}
+			zoomRenderTimer = setTimeout(() => {
+				refreshZoomImage()
+			}, 250)
+		}
+		// #endif
+	}
+
+	// ==================== 页面生命周期 ====================
 
 	onLoad((options : OnLoadOptions) : void => {
 		const win = uni.getWindowInfo()
-		// 布局口径 = 窗口宽（不钳制）：宽屏的缩小还原由设计画布整页 scale 承担，钳在这里会让页图与顶栏错位
 		winW.value = win.windowWidth
-		winH = win.windowHeight
-		// 小程序端顶栏与胶囊对齐，其余端状态栏下（App/Web：statusBarHeight 恒 0 时保持默认）
 		const capsule = mpCapsuleRect()
 		if (capsule != null) {
 			navTop.value = capsule.top
@@ -279,7 +669,6 @@
 		}
 		const bid = options['bookId']
 		const bidNum = bid != null ? parseInt(bid) : 0
-		// 0/非法为异常入参（分享落地/朋友圈分享等）；负数 id 为离线导入待同步书籍，正常打开
 		if (bidNum == 0 || isNaN(bidNum)) {
 			uni.showToast({ title: t('reader.bookMissing'), icon: 'none' })
 			setTimeout(() => {
@@ -294,34 +683,34 @@
 		readingClock.onShown()
 	})
 
-	/** 折叠屏展开/折叠、旋转、桌面拖宽：更新正文区实宽，页 wrapper 高随动重算。
-	 *  页图按旧宽度渲染的位图经 aspectFit 等比缩放展示（轻微清晰度差异接受）；
-	 *  全端均有 onResize（Android 3.9 / iOS 4.11 / 鸿蒙 4.61 / 微信 4.41 / Web 4.0） */
-	onResize(() : void => {
-		const win = uni.getWindowInfo()
-		const w = win.windowWidth
-		if (w == winW.value) {
-			return
-		}
-		winW.value = w
-		// 设计画布按新窗口尺寸重标定（canvasStyleOf 随 layout 全局窗口尺寸响应）
-		syncWindowMetrics()
-		// 微信端折叠切换自愈（其他端空实现）：页图布局按新窗口重载（进度持久化自动恢复）
-		scheduleResizeReload(win.windowWidth, '/pages/reading/pdfreader?bookId=' + bookId.value)
-	})
-
-	/** 根节点触摸：记录操作时间；距上次操作超 10 分钟则上一会话以「最后操作+10min」入账并重新起算 */
+	/** 根节点触摸：记录操作时间（超 10 分钟未操作则上一会话按最后操作截断结算） */
 	function onPageTouchStart() : void {
 		readingClock.onActive(bookId.value)
 	}
 
-	/** 结算阅读：进度百分比落库（书籍记录云端跟随） + 回写最近阅读状态 + 累计今日时长（onHide 先于 onUnload，时钟结算防双计） */
+	/** 折叠屏/旋转/拖宽：更新视口尺寸（Web 重算页高；原生组件内部跟随 onSizeChanged） */
+	onResize(() : void => {
+		const win = uni.getWindowInfo()
+		winW.value = win.windowWidth
+		syncWindowMetrics()
+		// #ifdef WEB
+		if (pageRatio.value > 0) {
+			updateWebLayout()
+			setTimeout(() => {
+				webScrollTop.value = webPageH.value * (curPage.value - 1)
+			}, 60)
+		}
+		// #endif
+	})
+
+	/** 结算阅读：页码百分比落库 + 最近阅读 + 今日时长 */
 	function persistReading() : void {
-		if (bookId.value == 0) {
+		if (bookId.value == 0 || pageCount.value <= 0) {
 			return
 		}
-		savePdfProgress(bookId.value, { percent: curPercent.value, ratio: pageRatio.value } as PdfProgress)
-		updateBookReading(bookId.value, -1, Math.round(curPercent.value))
+		const percent = Math.round(curPage.value / pageCount.value * 100)
+		savePdfProgress(bookId.value, { percent: percent, ratio: pageRatio.value } as PdfProgress)
+		updateBookReading(bookId.value, -1, percent)
 		readingClock.settle(bookId.value, false)
 	}
 
@@ -331,43 +720,19 @@
 
 	onUnload(() => {
 		disposed = true
+		detachView()
 		persistReading()
+		// #ifdef WEB
+		const handle = webHandle
+		if (handle != null) {
+			handle.close()
+			webHandle = null
+		}
+		// #endif
 	})
-
-
-
-
-
-	/** 滚动实时记录阅读位置（百分比 + 当前页码；滚动收起顶栏/底栏） */
-	function onScroll(e : UniScrollEvent) : void {
-		const maxScroll = e.detail.scrollHeight - winH
-		if (maxScroll > 0) {
-			curPercent.value = Math.min(100, Math.max(0, e.detail.scrollTop / maxScroll * 100))
-		}
-		if (pageWrapperH.value > 0) {
-			curPage.value = Math.min(pageCount.value, Math.max(1, Math.floor(e.detail.scrollTop / pageWrapperH.value) + 1))
-		}
-		if (menuVisible.value) {
-			menuVisible.value = false
-		}
-	}
-
-	/** 点击内容切换顶栏/底栏呼出态 */
-	function onContentTap() : void {
-		menuVisible.value = !menuVisible.value
-	}
-
 
 	// #ifdef WEB
-	onReady(() => {
-		// 时长结算兜底：uni-app x H5 页面级 onHide/onUnload 不随浏览器切标签/关标签触发（实测），
-		// 切走即结算（页面存活，普通上报链路可靠），切回重新起算；直接关标签/刷新经 pagehide 安静结算
-		document.addEventListener('visibilitychange', onWebVisibilityChange)
-		window.addEventListener('pagehide', onWebPageHide)
-	})
-
-	/** 切走标签页/最小化：结算本次阅读（含进度回写）；切回重新起算。onShow 若被框架同场景触发，
-	 *  settle 防双计与 onShown 幂等重置均无害 */
+	/** 切走标签页/最小化：结算本次阅读（含进度回写）；切回重新起算 */
 	function onWebVisibilityChange() : void {
 		if (document.visibilityState == 'hidden') {
 			persistReading()
@@ -376,49 +741,110 @@
 		}
 	}
 
-	/** 直接关闭标签页/刷新（未经 visibilitychange hidden）：安静结算，仅写本地进度与离线流水队列，
-	 *  时长经下次进入书架补传聚合；云端回写由下次结算/书架刷新覆盖 */
+	/** 直接关闭标签页/刷新：安静结算（仅本地进度与离线流水，云端由下次结算覆盖） */
 	function onWebPageHide() : void {
-		if (bookId.value == 0) {
+		if (bookId.value == 0 || pageCount.value <= 0) {
 			return
 		}
-		savePdfProgress(bookId.value, { percent: curPercent.value, ratio: pageRatio.value } as PdfProgress)
+		savePdfProgress(bookId.value, { percent: Math.round(curPage.value / pageCount.value * 100), ratio: pageRatio.value } as PdfProgress)
 		readingClock.settle(bookId.value, true)
 	}
-	// #endif
 
-	/** 返回书架（无页面栈时回首页兜底） */
-	function goBack() : void {
-		backOrHome()
-	}
+	onReady(() => {
+		document.addEventListener('visibilitychange', onWebVisibilityChange)
+		window.addEventListener('pagehide', onWebPageHide)
+	})
+	// #endif
 </script>
 
 <style lang="scss">
 	.page {
 		flex: 1;
+		background-color: $bai-canvas-soft;
+	}
+
+	/* 固定顶栏：白底 + 下边界，随状态下移 */
+	.pdf-topbar {
+		background-color: $bai-canvas;
+		border-bottom: 1px solid $bai-pale;
+	}
+
+	.pdf-topbar-row {
+		flex-direction: row;
+		align-items: center;
+		padding-left: 23rpx;
+	}
+
+	.pdf-back {
+		width: 77rpx;
+		height: 77rpx;
+		border-radius: $bai-rounded-pill;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.pdf-back-icon {
+		width: 40rpx;
+		height: 40rpx;
+	}
+
+	.pdf-title {
+		flex: 1;
+		font-size: 31rpx;
+		font-weight: 700;
+		color: $bai-ink;
+		margin-right: 38rpx;
+		lines: 1;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	/* 内容区：占据顶栏与底栏之间全部空间 */
+	.pdf-body {
+		flex: 1;
 		position: relative;
 		background-color: $bai-canvas-soft;
 	}
 
-	.content {
+	.pdf-native-host {
 		flex: 1;
 		width: 100%;
-		margin-left: auto;
-		margin-right: auto;
 	}
 
-	/* 页容器：高按首页比例等比换算（px 内联绑定），白底页图与软灰底区分页界（宽随 .content 限宽） */
-	.pdf-page {
+	.pdf-web-scroll {
+		flex: 1;
 		width: 100%;
+	}
+
+	/* Web 页容器：白底页图，页间用软灰底区分（宽/高由默认缩放规则内联下发） */
+	.pdf-web-page {
+		background-color: $bai-canvas;
+		justify-content: center;
+	}
+
+	.pdf-web-image {
+		width: 100%;
+	}
+
+	.pdf-web-placeholder {
+		flex: 1;
 		background-color: $bai-canvas;
 	}
 
-	.pdf-page-image {
-		width: 100%;
-		height: 750rpx;
+	.pdf-unsupported {
+		flex: 1;
+		align-items: center;
+		justify-content: center;
 	}
 
-	/* 渲染中提示：覆盖内容区中央 */
+	.pdf-unsupported-text {
+		font-size: 27rpx;
+		font-weight: 500;
+		color: $bai-mute;
+	}
+
+	/* 加载/错误提示：覆盖内容区中央 */
 	.pdf-loading {
 		position: absolute;
 		left: 0;
@@ -435,82 +861,124 @@
 		color: $bai-mute;
 	}
 
-	/* 顶栏（对齐 reader 顶栏：白底浮层，呼出态滑入；宽屏限宽居中） */
-	.topbar {
+	/* 固定底栏 */
+	.pdf-footer {
+		background-color: $bai-canvas;
+		border-top: 1px solid $bai-pale;
+		padding-top: 15rpx;
+		padding-left: 30rpx;
+		padding-right: 30rpx;
+		align-items: center;
+	}
+
+	.pdf-footer-text {
+		font-size: 23rpx;
+		font-weight: 500;
+		color: $bai-mute;
+	}
+
+	/* 密码弹窗 */
+	.pdf-mask {
 		position: absolute;
 		left: 0;
 		right: 0;
 		top: 0;
-		margin-left: auto;
-		margin-right: auto;
-		background-color: $bai-canvas;
-		border-bottom: 1px solid $bai-pale;
-		z-index: 20;
-		transition-property: transform;
-		transition-duration: 200ms;
-	}
-
-	.topbar-hidden {
-		transform: translateY(-150%);
-	}
-
-	.topbar-inner {
-		flex-direction: row;
-		align-items: center;
-		padding-left: 23rpx;
-	}
-
-	.topbar-back {
-		width: 77rpx;
-		height: 77rpx;
-		border-radius: $bai-rounded-pill;
+		bottom: 0;
 		align-items: center;
 		justify-content: center;
+		background-color: rgba(0, 0, 0, 0.45);
+		z-index: 50;
 	}
 
-	.topbar-back-icon {
-		width: 40rpx;
-		height: 40rpx;
+	.pdf-dialog {
+		width: 520rpx;
+		background-color: $bai-canvas;
+		border-radius: $bai-rounded-lg;
+		padding: 40rpx 36rpx 28rpx 36rpx;
 	}
 
-	.topbar-title {
-		flex: 1;
+	.pdf-dialog-title {
 		font-size: 31rpx;
 		font-weight: 700;
 		color: $bai-ink;
-		margin-right: 38rpx;
-		/* 单行省略：长书名（app 端 lines 生效，小程序端 white-space 系生效） */
-		lines: 1;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 
-	/* 底部进度条（与顶栏同呼出态；宽屏限宽居中） */
-	.footer {
+	.pdf-dialog-desc {
+		font-size: 24rpx;
+		color: $bai-mute;
+		margin-top: 12rpx;
+	}
+
+	.pdf-dialog-input {
+		margin-top: 24rpx;
+		height: 88rpx;
+		padding-left: 20rpx;
+		padding-right: 20rpx;
+		font-size: 28rpx;
+		color: $bai-ink;
+		background-color: $bai-canvas-soft;
+		border-radius: $bai-rounded-md;
+	}
+
+	.pdf-dialog-error {
+		margin-top: 14rpx;
+		font-size: 23rpx;
+		color: #C0392B;
+	}
+
+	.pdf-dialog-actions {
+		margin-top: 28rpx;
+		flex-direction: row;
+		justify-content: flex-end;
+	}
+
+	.pdf-dialog-cancel {
+		font-size: 28rpx;
+		color: $bai-mute;
+		padding-left: 24rpx;
+		padding-right: 24rpx;
+	}
+
+	.pdf-dialog-ok {
+		font-size: 28rpx;
+		font-weight: 600;
+		color: $bai-ink;
+		padding-left: 24rpx;
+		padding-right: 24rpx;
+	}
+
+	/* Web 缩放层 */
+	.pdf-zoom-mask {
 		position: absolute;
 		left: 0;
 		right: 0;
+		top: 0;
 		bottom: 0;
-		margin-left: auto;
-		margin-right: auto;
-		padding-top: 15rpx;
-		padding-bottom: 15rpx;
+		background-color: #111111;
 		align-items: center;
-		background-color: $bai-canvas;
-		border-top: 1px solid $bai-pale;
-		z-index: 20;
-		transition-property: transform;
-		transition-duration: 200ms;
+		justify-content: center;
+		z-index: 60;
 	}
 
-	.footer-hidden {
-		transform: translateY(150%);
+	.pdf-zoom-image {
+		width: 100%;
+		height: 100%;
 	}
 
-	.footer-text {
-		font-size: 23rpx;
-		font-weight: 500;
-		color: $bai-mute;
+	.pdf-zoom-hint {
+		position: absolute;
+		bottom: 30rpx;
+		font-size: 22rpx;
+		color: #FFFFFF;
+	}
+
+	.pdf-zoom-close {
+		position: absolute;
+		right: 30rpx;
+		top: 60rpx;
+		font-size: 48rpx;
+		color: #FFFFFF;
+		padding-left: 20rpx;
+		padding-right: 20rpx;
 	}
 </style>

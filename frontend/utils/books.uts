@@ -359,6 +359,24 @@ export function loadBookProgress(bookId : number) : BookProgress | null {
 	return { chapterId: book.lastChapter, pageIndex: book.lastPageIndex, scrollTop: book.lastScrollTop } as BookProgress
 }
 
+/** PDF 解锁后回填页数（本地即时写 + 云端静默跟随；size 原样带上，后端对 0 值不覆盖） */
+export function applyPdfPageCount(bookId : number, pageCount : number) : void {
+	if (pageCount <= 0) {
+		return
+	}
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0 || list[i].chapterCount == pageCount) {
+		return
+	}
+	const book = list[i]
+	book.chapterCount = pageCount
+	saveBooks(list)
+	if (book.id > 0) {
+		syncQuiet(registerBook(book.title, book.format, book.size, pageCount, book.hasPreface))
+	}
+}
+
 /** PDF 阅读进度持久化（缓存即写 + 云端静默跟随） */
 export function savePdfProgress(bookId : number, p : PdfProgress) : void {
 	const list = loadBooks()

@@ -1,0 +1,70 @@
+{
+	"id": "wz-pdf-view",
+	"displayName": "PDF 原生阅读视图",
+	"version": "1.0.0",
+	"description": "PDF 原生阅读视图（Android 自绘 View / Harmony PDF Kit PdfView / iOS PDFView）：连续滚动、双指缩放（100%~800%）、页码回调、加密 PDF 密码解锁。Android 低版本经 PDFBox 解密后交系统 PdfRenderer 渲染；需自定义基座。",
+	"keywords": [
+		"PDF",
+		"PdfRenderer",
+		"PDFKit",
+		"PDFBox",
+		"阅读器"
+	],
+	"repository": "",
+	"engines": {
+		"HBuilderX": "^4.71",
+		"uni-app-x": "^4.71"
+	},
+	"dcloudext": {
+		"type": "uts",
+		"sale": {
+			"regular": {
+				"price": "0.00"
+			},
+			"sourcecode": {
+				"price": "0.00"
+			}
+		},
+		"contact": {
+			"qq": ""
+		},
+		"declaration": {
+			"ads": "无",
+			"data": "仅本机 PDF 渲染，不采集不上传任何数据",
+			"permissions": "无"
+		},
+		"npmurl": "",
+		"darkmode": "√",
+		"i18n": "√",
+		"widescreen": "√"
+	},
+	"uni_modules": {
+		"dependencies": [],
+		"encrypt": [],
+		"platforms": {
+			"cloud": {
+				"tcb": "x",
+				"aliyun": "x",
+				"alipay": "x"
+			},
+			"client": {
+				"uni-app-x": {
+					"app": {
+						"android": {
+							"extVersion": "1.0.0",
+							"minVersion": "21"
+						},
+						"ios": {
+							"extVersion": "1.0.0"
+						},
+						"harmony": {
+							"extVersion": "1.0.0"
+						}
+					}
+				},
+				"web": "-",
+				"mp": "-"
+			}
+		}
+	}
+}

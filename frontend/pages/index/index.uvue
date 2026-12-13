@@ -713,7 +713,7 @@
 				let col = count - 1
 				for (let i = 0; i < count; i++) {
 					if (pressX <= (unitRects[i].right ?? 0)) {
-						col = i
+						col = i.toInt()
 						break
 					}
 				}

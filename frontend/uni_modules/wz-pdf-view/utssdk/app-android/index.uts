@@ -1,0 +1,483 @@
+/**
+ * wz-pdf-view — Android 原生 PDF 阅读视图（仅 APP-ANDROID）
+ * --------------------------------------------------------------------------
+ * 系统只提供渲染引擎 `PdfRenderer`，没有可嵌入的 PDF View，因此本插件自绘一个 View：
+ *   - 连续滚动：按页高累计偏移，只渲染视口内页（当前页前后各 1 页位图缓存）；
+ *   - 双指缩放：1x~8x，缩放期间复用旧位图（模糊），松手后按新缩放级别重渲染；
+ *   - 双击：1x ↔ 2x；
+ *   - 页码回调：视口顶部所在页变化时通知页面（进度=页码/总页数）。
+ * 默认缩放（仅打开时）：显示宽 = min(视口宽, 页宽 pt × density)，即屏幕宽 ≥ 页面 100% 时按页面宽居中，
+ * 屏幕宽 < 页面宽时按屏幕宽适配（页面宽未知按 A4 595×842 兜底）。
+ *
+ * 加密 PDF：
+ *   - Android 15（API 35）+：系统 `PdfRenderer(fd, LoadParams.setPassword)` 直接解密；
+ *   - 低版本：PDFBox 校验密码 → 导出无密码临时副本 → 系统 PdfRenderer 渲染 → 立即删除临时文件。
+ *   PDFBox 依赖见 config.json 的 dependencies；引入第三方 AAR 后必须使用自定义基座运行。
+ *
+ * 路径：uni 沙盒路径为 unifile://usr/ 虚拟 URI，系统文件 API 前经 UTSAndroid.convert2AbsFullPath 转真实路径。
+ */
+import View from 'android.view.View'
+import ViewGroup from 'android.view.ViewGroup'
+import Context from 'android.content.Context'
+import Canvas from 'android.graphics.Canvas'
+import Paint from 'android.graphics.Paint'
+import Color from 'android.graphics.Color'
+import Bitmap from 'android.graphics.Bitmap'
+import Rect from 'android.graphics.Rect'
+import MotionEvent from 'android.view.MotionEvent'
+import PdfRenderer from 'android.graphics.pdf.PdfRenderer'
+import LoadParams from 'android.graphics.pdf.LoadParams'
+import ParcelFileDescriptor from 'android.os.ParcelFileDescriptor'
+import Build from 'android.os.Build'
+import File from 'java.io.File'
+import Class from 'java.lang.Class'
+
+/** 当前挂载的视图与宿主 */
+let currentView : PdfReaderNativeView | null = null
+let currentHost : ViewGroup | null = null
+/** 页码变化回调（页面层注册） */
+let pageListener : ((page : number, total : number) => void) | null = null
+
+/** 是否密码相关异常（SecurityException / PDFBox InvalidPasswordException） */
+function isPasswordError(e : any) : boolean {
+	const msg = `${e}`
+	return msg.indexOf('Security') >= 0 || msg.indexOf('password') >= 0 || msg.indexOf('Password') >= 0
+}
+
+/** 沙盒虚拟路径 → 真实绝对路径 */
+function absPathOf(path : string) : string {
+	return UTSAndroid.convert2AbsFullPath(path)
+}
+
+/**
+ * 低版本加密 PDF：反射调用 PDFBox 校验密码并导出无密码临时副本。
+ * 用反射而非 import：第三方类不在 UTS 编译期 classpath（本地编译不解析 AAR），
+ * 运行时依赖由自定义基座提供；依赖缺失返回 null（上层提示不支持），密码错误抛含 password 的异常。
+ */
+function pdfboxDecrypt(absPath : string, password : string, context : Context) : PdfRenderer | null {
+	try {
+		const fileCls = Class.forName('java.io.File')
+		const strCls = Class.forName('java.lang.String')
+		const ctxCls = Class.forName('android.content.Context')
+		const loaderCls = Class.forName('com.tom_roush.pdfbox.android.PDFBoxResourceLoader')
+		const initMethod = loaderCls.getMethod('init', ctxCls)
+		initMethod.invoke(null, context)
+		const docCls = Class.forName('com.tom_roush.pdfbox.pdmodel.PDDocument')
+		const loadMethod = docCls.getMethod('load', fileCls, strCls)
+		const doc = loadMethod.invoke(null, new File(absPath), password)
+		if (doc == null) {
+			return null
+		}
+		const tmp = new File(context.getCacheDir().getAbsolutePath() + '/wz_pdf_' + Date.now().toString() + '.pdf')
+		const saveMethod = docCls.getMethod('save', fileCls)
+		saveMethod.invoke(doc, tmp)
+		const closeMethod = docCls.getMethod('close')
+		closeMethod.invoke(doc)
+		const fd = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+		const renderer = new PdfRenderer(fd)
+		tmp.delete()
+		return renderer
+	} catch (e) {
+		const msg = `${e}`
+		if (msg.indexOf('InvalidPassword') >= 0 || msg.indexOf('password') >= 0 || msg.indexOf('Password') >= 0) {
+			throw new Error('password')
+		}
+		return null
+	}
+}
+
+/**
+ * 打开渲染器（含解密）：
+ * - 无密码：直接交系统 PdfRenderer（加密文件会抛 SecurityException）；
+ * - API 35+：LoadParams 带密码（类仅在高版本分支执行，低版本不会加载）；
+ * - 低版本：PDFBox 反射解密后导出无密码临时副本，打开后立即 unlink（Linux 已打开 fd 仍可读）。
+ */
+function openRenderer(path : string, password : string, context : Context) : PdfRenderer {
+	const abs = absPathOf(path)
+	if (password.length == 0) {
+		const fd = ParcelFileDescriptor.open(new File(abs), ParcelFileDescriptor.MODE_READ_ONLY)
+		return new PdfRenderer(fd)
+	}
+	if (Build.VERSION.SDK_INT >= 35) {
+		const fd = ParcelFileDescriptor.open(new File(abs), ParcelFileDescriptor.MODE_READ_ONLY)
+		const builder = new LoadParams.Builder()
+		builder.setPassword(password)
+		const params = builder.build()
+		return new PdfRenderer(fd, params)
+	}
+	const renderer = pdfboxDecrypt(abs, password, context)
+	if (renderer != null) {
+		return renderer
+	}
+	throw new Error('WZ_PDFBOX_UNAVAILABLE')
+}
+
+/** 取 PDF 信息：{ status, pageCount, pageWidth, pageHeight } */
+export function getPdfInfo(path : string, password : string) : Promise<UTSJSONObject> {
+	return new Promise<UTSJSONObject>((resolve) => {
+		try {
+			const ctx = UTSAndroid.getAppContext() as Context
+			const renderer = openRenderer(path, password, ctx)
+			const count = renderer.pageCount
+			const page = renderer.openPage(0)
+			const w = page.width
+			const h = page.height
+			page.close()
+			renderer.close()
+			resolve({ status: 'ok', pageCount: count, pageWidth: w, pageHeight: h } as UTSJSONObject)
+		} catch (e) {
+			let status = 'corrupt'
+			const msg = `${e}`
+			if (msg.indexOf('WZ_PDFBOX_UNAVAILABLE') >= 0) {
+				// 低版本且基座未含 PDFBox：加密 PDF 无法解密，提示不支持
+				status = 'unsupported'
+			} else if (isPasswordError(e)) {
+				status = password.length == 0 ? 'passwordRequired' : 'passwordWrong'
+			}
+			resolve({ status: status, pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+		}
+	})
+}
+
+/** 注册页码回调（页面挂载前调用） */
+export function setPdfPageListener(cb : (page : number, total : number) => void) : void {
+	pageListener = cb
+}
+
+/** 挂载原生阅读视图到 uvue 容器 */
+export function attachPdfView(host : ViewGroup, path : string, password : string, initialPage : number, pageWidthPt : number, pageHeightPt : number, pageCountHint : number, viewWidthPx : number) : void {
+	detachPdfView()
+	try {
+		const ctx = host.getContext()
+		const renderer = openRenderer(path, password, ctx)
+		const view = new PdfReaderNativeView(ctx)
+		const total = pageCountHint > 0 ? pageCountHint : renderer.pageCount.toDouble()
+		view.setup(renderer, pageWidthPt, pageHeightPt, total, initialPage, pageListener)
+		const lp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+		host.addView(view, lp)
+		currentView = view
+		currentHost = host
+	} catch (e) {
+		// 打开失败：页面已由 getPdfInfo 校验过，正常不会走到这里
+	}
+}
+
+/** 卸载并释放（渲染器 / 位图 / 文件句柄） */
+export function detachPdfView() : void {
+	const v = currentView
+	const h = currentHost
+	if (v != null) {
+		v.release()
+		if (h != null) {
+			try { h.removeView(v) } catch (e) { /* 忽略 */ }
+		}
+	}
+	currentView = null
+	currentHost = null
+}
+
+/** 自绘 PDF 阅读 View：连续滚动 + 双指缩放 + 页码回调 */
+class PdfReaderNativeView extends View {
+	private renderer : PdfRenderer | null = null
+	private pageCount : Int = 0
+	/** 页面原始宽高（pt） */
+	private pageWpt : number = 0
+	private pageHpt : number = 0
+	/** 默认显示宽高（px，scale=1 时） */
+	private displayW : number = 0
+	private displayH : number = 0
+	/** 上次渲染位图对应的缩放级别 */
+	private renderScale : number = 1.0
+	private scale : number = 1.0
+	private scrollX : number = 0
+	private scrollY : number = 0
+	private currentPage : number = 0
+	private bitmaps : Map<number, Bitmap> = new Map<number, Bitmap>()
+	private cachedPages : number[] = []
+	private paint : Paint = new Paint()
+	private onPage : ((page : number, total : number) => void) | null = null
+	private density : number = 1.0
+	private pinching : boolean = false
+	private pinchStartDist : number = 0
+	private pinchStartScale : number = 1.0
+	private lastX : number = 0
+	private lastY : number = 0
+	private moved : boolean = false
+	private tapTime : number = 0
+
+	constructor(context : Context) {
+		super(context)
+		this.density = context.getResources().getDisplayMetrics().density.toDouble()
+		this.paint.setFilterBitmap(true)
+		this.paint.setAntiAlias(true)
+	}
+
+	setup(renderer : PdfRenderer, pageWpt : number, pageHpt : number, pageCount : number, initialPage : number, onPage : ((page : number, total : number) => void) | null) : void {
+		this.renderer = renderer
+		this.pageWpt = pageWpt > 0 ? pageWpt : 595
+		this.pageHpt = pageHpt > 0 ? pageHpt : 842
+		this.pageCount = pageCount.toInt()
+		this.onPage = onPage
+		this.currentPage = initialPage
+	}
+
+	/** 首次布局：默认显示宽 = min(视口宽, 页宽 pt × density)（1pt=1dp 口径） */
+	private ensureLayout() : void {
+		if (this.displayW > 0) {
+			return
+		}
+		const vw = this.getWidth()
+		if (vw <= 0) {
+			return
+		}
+		const fullW = this.pageWpt * this.density
+		this.displayW = Math.min(vw.toDouble(), fullW)
+		this.displayH = this.displayW * this.pageHpt / this.pageWpt
+		this.scrollY = this.displayH * this.currentPage
+		this.scrollX = 0
+		this.clampScroll()
+	}
+
+	private contentW() : number {
+		return this.displayW * this.scale
+	}
+
+	private contentH() : number {
+		return this.displayH * this.scale * this.pageCount.toDouble()
+	}
+
+	private pageH() : number {
+		return this.displayH * this.scale
+	}
+
+	private clampScroll() : void {
+		const maxX = this.contentW() - this.getWidth()
+		const maxY = this.contentH() - this.getHeight()
+		this.scrollX = this.scrollX < 0 ? 0 : (this.scrollX > maxX ? (maxX > 0 ? maxX : 0) : this.scrollX)
+		this.scrollY = this.scrollY < 0 ? 0 : (this.scrollY > maxY ? (maxY > 0 ? maxY : 0) : this.scrollY)
+	}
+
+	private clearBitmaps() : void {
+		for (let i = 0; i < this.cachedPages.length; i++) {
+			const b = this.bitmaps.get(this.cachedPages[i])
+			if (b != null) {
+				b.recycle()
+			}
+		}
+		this.bitmaps.clear()
+		this.cachedPages = []
+	}
+
+	/** 只保留 center-1 ~ center+1 的位图 */
+	private trimBitmaps(center : number) : void {
+		const keep : number[] = []
+		for (let i = 0; i < this.cachedPages.length; i++) {
+			const k = this.cachedPages[i]
+			if (k < center - 1 || k > center + 1) {
+				const b = this.bitmaps.get(k)
+				if (b != null) {
+					b.recycle()
+				}
+				this.bitmaps.delete(k)
+			} else {
+				keep.push(k)
+			}
+		}
+		this.cachedPages = keep
+	}
+
+	/** 取页位图（缺失时按当前缩放渲染；缩放级别变化先清缓存重渲染） */
+	private bitmapFor(index : number) : Bitmap | null {
+		const cached = this.bitmaps.get(index)
+		if (cached != null) {
+			return cached
+		}
+		const r = this.renderer
+		if (r == null) {
+			return null
+		}
+		if (Math.abs(this.renderScale - this.scale) > 0.02) {
+			this.clearBitmaps()
+			this.renderScale = this.scale
+		}
+		try {
+			const w = Math.min(4096, Math.max(1, Math.round(this.displayW * this.scale)))
+			const h = Math.min(4608, Math.max(1, Math.round(this.displayH * this.scale)))
+			const bmp = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
+			const page = r.openPage(index.toInt())
+			page.render(bmp, null, null, 0)
+			page.close()
+			this.bitmaps.set(index, bmp)
+			this.cachedPages.push(index)
+			this.trimBitmaps(index)
+			return bmp
+		} catch (e) {
+			return null
+		}
+	}
+
+	/** 视口顶部所在页 → 页码回调 */
+	private updateCurrentPage() : void {
+		const ph = this.pageH()
+		if (ph <= 0) {
+			return
+		}
+		let p = Math.floor((this.scrollY + 1) / ph).toInt()
+		if (p < 0) {
+			p = 0
+		}
+		if (p > this.pageCount - 1) {
+			p = this.pageCount - 1
+		}
+		if (p != this.currentPage) {
+			this.currentPage = p
+			const cb = this.onPage
+			if (cb != null) {
+				cb(p + 1, this.pageCount.toDouble())
+			}
+		}
+	}
+
+	override onDraw(canvas : Canvas) : void {
+		super.onDraw(canvas)
+		this.ensureLayout()
+		if (this.pageCount <= 0 || this.displayW <= 0) {
+			canvas.drawColor(Color.WHITE)
+			return
+		}
+		canvas.drawColor(Color.rgb(244, 244, 242))
+		const pw = this.contentW()
+		const ph = this.pageH()
+		const offsetX = pw < this.getWidth() ? (this.getWidth() - pw) / 2.0 : 0.0
+		canvas.save()
+		canvas.translate((offsetX - this.scrollX).toFloat(), (0.0 - this.scrollY).toFloat())
+		let first = Math.floor(this.scrollY / ph).toInt()
+		let last = Math.floor((this.scrollY + this.getHeight()) / ph).toInt()
+		if (first < 0) {
+			first = 0
+		}
+		if (last > this.pageCount - 1) {
+			last = this.pageCount - 1
+		}
+		let i = first
+		while (i <= last) {
+			const bmp = this.bitmapFor(i)
+			if (bmp != null) {
+				const dst = new Rect((i * pw).toInt(), (i * ph).toInt(), ((i + 1) * pw).toInt(), ((i + 1) * ph).toInt())
+				canvas.drawBitmap(bmp!, null, dst, this.paint)
+			}
+			i++
+		}
+		canvas.restore()
+		this.updateCurrentPage()
+	}
+
+	override onSizeChanged(w : Int, h : Int, oldw : Int, oldh : Int) : void {
+		super.onSizeChanged(w, h, oldw, oldh)
+		// 视口变化：重新计算默认显示宽与滚动边界（保持当前页）
+		this.displayW = 0
+		this.ensureLayout()
+		this.clampScroll()
+		this.invalidate()
+	}
+
+	override onTouchEvent(event : MotionEvent) : Boolean {
+		const action = event.getActionMasked()
+		if (action == MotionEvent.ACTION_DOWN) {
+			this.lastX = event.getX().toDouble()
+			this.lastY = event.getY().toDouble()
+			this.moved = false
+			return true
+		}
+		if (action == MotionEvent.ACTION_POINTER_DOWN) {
+			if (event.getPointerCount() >= 2) {
+				this.pinching = true
+				const dx = (event.getX(1) - event.getX(0)).toDouble()
+				const dy = (event.getY(1) - event.getY(0)).toDouble()
+				this.pinchStartDist = Math.sqrt(dx * dx + dy * dy)
+				this.pinchStartScale = this.scale
+			}
+			return true
+		}
+		if (action == MotionEvent.ACTION_MOVE) {
+			if (this.pinching && event.getPointerCount() >= 2) {
+				const dx = (event.getX(1) - event.getX(0)).toDouble()
+				const dy = (event.getY(1) - event.getY(0)).toDouble()
+				const dist = Math.sqrt(dx * dx + dy * dy)
+				if (this.pinchStartDist > 10) {
+					let s = this.pinchStartScale * dist / this.pinchStartDist
+					if (s < 1.0) {
+						s = 1.0
+					}
+					if (s > 8.0) {
+						s = 8.0
+					}
+					this.scale = s
+					this.clampScroll()
+					this.invalidate()
+				}
+				return true
+			}
+			const x = event.getX().toDouble()
+			const y = event.getY().toDouble()
+			const ddx = x - this.lastX
+			const ddy = y - this.lastY
+			if (Math.abs(ddx) > 3 || Math.abs(ddy) > 3) {
+				this.moved = true
+			}
+			this.scrollX -= ddx
+			this.scrollY -= ddy
+			this.lastX = x
+			this.lastY = y
+			this.clampScroll()
+			this.invalidate()
+			return true
+		}
+		if (action == MotionEvent.ACTION_POINTER_UP) {
+			if (event.getPointerCount() <= 2) {
+				this.pinching = false
+			}
+			return true
+		}
+		if (action == MotionEvent.ACTION_UP) {
+			if (this.pinching) {
+				this.pinching = false
+				this.renderScale = 0.0
+				this.clearBitmaps()
+				this.invalidate()
+			} else if (!this.moved) {
+				const now = Date.now()
+				if (now - this.tapTime < 300) {
+					this.scale = this.scale > 1.2 ? 1.0 : 2.0
+					this.clampScroll()
+					this.renderScale = 0.0
+					this.clearBitmaps()
+					this.invalidate()
+					this.tapTime = 0
+					return true
+				}
+				this.tapTime = now
+			} else {
+				this.renderScale = 0.0
+				this.clearBitmaps()
+				this.invalidate()
+			}
+			return true
+		}
+		if (action == MotionEvent.ACTION_CANCEL) {
+			this.pinching = false
+			return true
+		}
+		return true
+	}
+
+	/** 释放渲染器与位图 */
+	release() : void {
+		this.clearBitmaps()
+		const r = this.renderer
+		if (r != null) {
+			try { r.close() } catch (e) { /* 忽略 */ }
+		}
+		this.renderer = null
+	}
+}

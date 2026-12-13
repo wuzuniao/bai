@@ -1,0 +1,137 @@
+/**
+ * wz-pdf-view — iOS 原生 PDF 阅读（仅 APP-IOS）
+ * --------------------------------------------------------------------------
+ * 用 PDFKit 的 `PDFView` 挂载到 uvue 容器（页面层 getIOSView 传入的 UIView）：
+ *   - 连续滚动 + 双指缩放由 PDFView 自带（displayMode = singlePageContinuous）；
+ *   - 默认缩放 = min(1, 视口宽 / 页宽 pt)（屏幕宽 ≥ 页面 100% 时不放大）；
+ *   - 加密：PDFDocument.isLocked + unlock(withPassword:)；
+ *   - 页码：监听 PDFViewPageChangedNotification 回传当前页。
+ *
+ * ⚠️ 本端未编译验证：开发机为 Windows、无 Apple 证书，无法云打包/真机运行。
+ * 首次在 macOS + Xcode 下编译时需按 Swift 实际签名校准以下 API 名称：
+ *   PDFDocument(url:) / URL(fileURLWithPath:) / page.bounds(for: .mediaBox) /
+ *   unlock(withPassword:) / PDFView.goToPage(_:) 等。
+ */
+import { PDFView, PDFDocument } from 'PDFKit'
+import { UIView } from 'UIKit'
+import { NotificationCenter, URL } from 'Foundation'
+
+let currentView : PDFView | null = null
+let currentHost : UIView | null = null
+let pageListener : ((page : number, total : number) => void) | null = null
+let pageObserver : any | null = null
+
+/** 注册页码回调（页面挂载前调用） */
+export function setPdfPageListener(cb : (page : number, total : number) => void) : void {
+	pageListener = cb
+}
+
+/** 打开 PDFDocument（失败返回 null） */
+function openDocument(path : string) : PDFDocument | null {
+	try {
+		const url = URL.fileURLWithPath(path)
+		const doc = new PDFDocument(url)
+		return doc
+	} catch (e) {
+		return null
+	}
+}
+
+/** 取 PDF 信息：{ status, pageCount, pageWidth, pageHeight } */
+export function getPdfInfo(path : string, password : string) : Promise<UTSJSONObject> {
+	return new Promise<UTSJSONObject>((resolve) => {
+		const doc = openDocument(path)
+		if (doc == null) {
+			resolve({ status: 'corrupt', pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+			return
+		}
+		if (doc.isLocked) {
+			if (password.length == 0) {
+				resolve({ status: 'passwordRequired', pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+				return
+			}
+			if (!doc.unlockWithPassword(password)) {
+				resolve({ status: 'passwordWrong', pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+				return
+			}
+		}
+		try {
+			const count = doc.pageCount
+			const page = doc.pageAtIndex(0)
+			const bounds = page != null ? page.boundsForBox(0) : null
+			const w = bounds != null ? bounds.size.width : 0.0
+			const h = bounds != null ? bounds.size.height : 0.0
+			resolve({ status: 'ok', pageCount: count, pageWidth: w, pageHeight: h } as UTSJSONObject)
+		} catch (e) {
+			resolve({ status: 'corrupt', pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+		}
+	})
+}
+
+/** 挂载 PDFView 到 uvue 容器 */
+export function attachPdfView(host : UIView, path : string, password : string, initialPage : number, pageWidthPt : number, pageHeightPt : number, pageCountHint : number, viewWidthPx : number) : void {
+	detachPdfView()
+	const doc = openDocument(path)
+	if (doc == null) {
+		return
+	}
+	if (doc.isLocked) {
+		if (password.length == 0 || !doc.unlockWithPassword(password)) {
+			return
+		}
+	}
+	const view = new PDFView(host.bounds)
+	view.document = doc
+	view.autoScales = false
+	view.displayMode = 0 // singlePageContinuous（PDFDisplayMode 枚举，编译时按 Swift 校准）
+	const vw = host.bounds.size.width
+	const pageW = pageWidthPt > 0 ? pageWidthPt : 595
+	const zoom = Math.min(1.0, vw / pageW)
+	view.scaleFactor = zoom
+	host.addSubview(view)
+	view.frame = host.bounds
+	currentView = view
+	currentHost = host
+	pageObserver = NotificationCenter.default.addObserverForName('PDFViewPageChangedNotification', null, null, (n : any) => {
+		const v = currentView
+		if (v == null) {
+			return
+		}
+		const d = v.document
+		if (d == null) {
+			return
+		}
+		const idx = d.indexForPage(v.currentPage)
+		const cb = pageListener
+		if (cb != null && idx >= 0) {
+			cb(idx + 1, d.pageCount)
+		}
+	})
+	const page = doc.pageAtIndex(initialPage)
+	if (page != null) {
+		view.goToPage(page)
+	}
+}
+
+/** 卸载并释放 */
+export function detachPdfView() : void {
+	const v = currentView
+	if (v != null) {
+		try {
+			v.removeFromSuperview()
+		} catch (e) {
+			// 忽略
+		}
+	}
+	const observer = pageObserver
+	if (observer != null) {
+		try {
+			NotificationCenter.default.removeObserver(observer)
+		} catch (e) {
+			// 忽略
+		}
+	}
+	pageObserver = null
+	currentView = null
+	currentHost = null
+}

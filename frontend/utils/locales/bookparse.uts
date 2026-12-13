@@ -15,6 +15,7 @@ const zh = new Map<string, string>([
 	['bookparse.formatUnsupported', '暂不支持该格式，当前支持 TXT / PDF'],
 	['bookparse.titleTooLong', '书名过长（超 200 字），请重命名文件后重试'],
 	['bookparse.pdfUnsupported', '当前端暂不支持 PDF 导入，请使用 APP 端'],
+	['bookparse.pdfCorrupt', 'PDF 文件已损坏，无法导入'],
 	['bookparse.tooManyChapters', '章节过多，无法导入'],
 	['bookparse.registerFail', '云端登记失败，请检查网络后重试']
 ])
@@ -29,6 +30,7 @@ const en = new Map<string, string>([
 	['bookparse.formatUnsupported', 'Format not supported; TXT / PDF only'],
 	['bookparse.titleTooLong', 'Title too long (over 200 characters) — rename the file and retry'],
 	['bookparse.pdfUnsupported', 'PDF import is not supported on this platform — use the app'],
+	['bookparse.pdfCorrupt', 'The PDF file is corrupted and cannot be imported'],
 	['bookparse.tooManyChapters', 'Too many chapters to import'],
 	['bookparse.registerFail', 'Cloud registration failed, check your network and retry']
 ])
