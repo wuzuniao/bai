@@ -1,0 +1,18 @@
+// #ifdef WEB
+/**
+ * Web 端站点内静态资源地址（唯一真源）
+ * --------------------------------------------------------------------------
+ * 站点部署在 /h5/ 子路径（manifest h5.router.base）。history 路由下 document.baseURI 是「当前页面
+ * 地址」（如 /h5/pages/reading/bookshelf），以它为基准做相对解析会落到 /h5/pages/reading/static/…，
+ * 命中 SPA 回退页（EPUB 阅读页实测：iframe 载入空壳 → 整页空白），故静态资源一律用「站点根 + base」。
+ * base 变更须同步 manifest.json 的 h5.router.base 与 WEB_BASE_PATH。
+ */
+
+/** H5 站点部署子路径（与 manifest h5.router.base 一致） */
+const WEB_BASE_PATH = '/h5/'
+
+/** static/ 下资源的绝对地址（file 不含 static/ 前缀，如 'epub/reader.html?a=1'） */
+export function staticAssetUrl(file : string) : string {
+	return location.origin + WEB_BASE_PATH + 'static/' + file
+}
+// #endif

@@ -2,6 +2,7 @@
  * EPUB WebView 桥接（App 端把原件字节注入网页；H5 端网页自行读 IndexedDB）
  * --------------------------------------------------------------------------
  * - 初始进度（目录下标/百分比/spine 下标/书名/href/CFI）全部经 URL query 传入，避免依赖 H5 端不支持的 evalJS
+ * - H5 阅读页地址按站点根（/h5/static/…）拼接，不能按页面 URL 相对解析（见 utils/webasset.uts）
  * - App 端 byte 注入：readFileSync 整读 → arrayBufferToBase64 → 分块 evalJS（每块 131072 字符，4 的倍数）
  * - 网页回传消息：安卓/iOS 走 uni-app x 注入的 JS 代理桥 `window.__uniapp_x_.postMessage(JSON 字符串)`
  *   （原生侧取 JSON 的 data 字段）；**鸿蒙该代理实测不可用**（native proxy object not found），
@@ -11,6 +12,9 @@
 import type { LocalBook } from './booksDefs.ts'
 import { epubChapterHref, loadEpubCfi, utf8Bytes } from './epub.uts'
 import { t } from './i18n'
+// #ifdef WEB
+import { staticAssetUrl } from './webasset'
+// #endif
 
 /** 单次 evalJS 注入的 base64 字符数（必须为 4 的倍数，保证网页端可逐块 atob） */
 const INJECT_CHUNK_CHARS = 131072
@@ -52,8 +56,9 @@ export function buildEpubReaderSrc(book : LocalBook, mode : string) : string {
 		}
 	}
 	// #ifdef WEB
-	// H5 可能部署在 /h5/ 子路径：按 document.baseURI 解析，避免绝对 /static 打到站点根
-	return new URL('static/epub/reader.html?' + query, document.baseURI).toString()
+	// H5 部署在 /h5/ 子路径：按站点根拼接（document.baseURI 是当前页面地址，相对解析会落到
+	// /h5/pages/reading/static/… 并命中 SPA 回退页，iframe 载入空壳导致整页空白）
+	return staticAssetUrl('epub/reader.html?' + query)
 	// #endif
 	// #ifndef WEB
 	return '/static/epub/reader.html?' + query

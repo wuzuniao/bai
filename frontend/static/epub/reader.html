@@ -80,6 +80,11 @@
 	}
 	#settings.open { display: flex; }
 	#settings button { border: 1px solid var(--line); }
+	/* 当前字号读数：等宽数字 + 固定最小宽，加减到两位数时不挤动两侧按钮 */
+	#fontSize {
+		min-width: 22px; text-align: center; font-size: 13px; color: var(--fg); opacity: 0.72;
+		font-variant-numeric: tabular-nums;
+	}
 	#overlay {
 		position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center;
 		background: var(--bg); padding: 28px; text-align: center;
@@ -111,6 +116,7 @@
 	<div id="viewer"></div>
 	<div id="settings">
 		<button id="fontMinus">A-</button>
+		<span id="fontSize">18</span>
 		<button id="fontPlus">A+</button>
 		<button id="themeBtn">浅色</button>
 	</div>
@@ -164,6 +170,7 @@
 	var maskEl = document.getElementById('mask');
 	var settingsEl = document.getElementById('settings');
 	var themeBtn = document.getElementById('themeBtn');
+	var fontSizeEl = document.getElementById('fontSize');
 
 	var fontSize = parseInt(window.localStorage.getItem('epub_font_size') || '18', 10);
 	if (isNaN(fontSize) || fontSize < 12 || fontSize > 36) { fontSize = 18; }
@@ -252,6 +259,7 @@
 	function applyTheme() {
 		document.body.classList.toggle('dark', dark);
 		themeBtn.textContent = dark ? '深色' : '浅色';
+		fontSizeEl.textContent = String(fontSize);
 		if (rendition == null) { return; }
 		try {
 			rendition.themes.fontSize(fontSize + 'px');
@@ -563,6 +571,7 @@
 	progressEl.textContent = (initPercent > 0 ? initPercent : 0) + '%';
 	document.body.classList.toggle('dark', dark);
 	themeBtn.textContent = dark ? '深色' : '浅色';
+	fontSizeEl.textContent = String(fontSize);
 	// 正文容器空白区（iframe 之外，含 epub.js 的 .epub-container）同样支持单击切换控制栏；
 	// iframe 内部的点击不会冒泡到此处，由 installContentHooks 处理，不会重复切换
 	document.getElementById('viewer').addEventListener('click', function () {

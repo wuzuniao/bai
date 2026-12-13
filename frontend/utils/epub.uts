@@ -18,6 +18,7 @@ import { t, tf } from './i18n'
 import './locales/epub.uts'
 // #ifdef WEB
 import { webFsGet, webFsPut } from './webfs'
+import { staticAssetUrl } from './webasset'
 // #endif
 
 /** EPUB 容器文件（规范固定路径） */
@@ -537,7 +538,8 @@ function loadJSZip() : Promise<any> {
 	}
 	jszipLoading = new Promise<any>((resolve, reject) => {
 		const script = document.createElement('script')
-		script.src = new URL('static/epub/epubjs/jszip.min.js', document.baseURI).toString()
+		// 站点根拼地址：页面相对解析会落到 /h5/pages/reading/static/…（命中 SPA 回退页），见 utils/webasset.uts
+		script.src = staticAssetUrl('epub/epubjs/jszip.min.js')
 		script.onload = () => {
 			const lib = (window as any).JSZip
 			if (lib == null) {

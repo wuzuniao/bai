@@ -5,13 +5,14 @@
  * 资源约定：`frontend/static/web/vendor/pdfjs/` 下放置
  *   pdf.min.js（UMD 3.11.x）、pdf.worker.min.js、cmaps/（至少 Adobe-GB1 等中文 cmap）、standard_fonts/。
  * 采用运行时动态 <script> 加载而非构建期 import：绕开 uts2js 对第三方 ESM/`?url` 的解析差异，
- * 站点部署在 /h5/ 子路径时用 document.baseURI 拼资源地址（与 manifest h5.base 一致）。
+ * 资源地址经 utils/webasset.uts 按站点根 + base 拼接（与 manifest h5.base 一致）。
  *
  * 加密 PDF：pdf.js 抛 PasswordException；本层只做「需要密码 / 密码错误」两态，
  * 密码由阅读页弹窗收集后重试，不持久化。
  */
 import type { PdfOpenInfo, WebPdfHandle } from './pdfrenderDefs.ts'
 import { webFsGet } from './webfs'
+import { staticAssetUrl } from './webasset'
 
 /** pdf.js 全局对象（UMD 加载后挂在 window.pdfjsLib） */
 let pdfjs : any | null = null
@@ -19,12 +20,11 @@ let pdfjs : any | null = null
 let pdfjsLoading : Promise<any> | null = null
 
 /**
- * 静态资源地址：`static/web` 为 H5 专有目录（uni-app x 构建按平台裁剪 static，小程序/App 不携带），
- * 站点部署在 /h5/ 子路径（manifest h5.base），按页面 URL 相对解析会落到 /h5/pages/reading/ 下，
- * 因此用站点根 + base 显式拼接；base 变更须同步此处。
+ * 静态资源地址：`static/web` 为 H5 专有目录（uni-app x 构建按平台裁剪 static，小程序/App 不携带）；
+ * 站点根 + base 的拼接口径见 utils/webasset.uts（不可按页面 URL 相对解析）。
  */
 function vendorUrl(file : string) : string {
-	return location.origin + '/h5/static/web/vendor/pdfjs/' + file
+	return staticAssetUrl('web/vendor/pdfjs/' + file)
 }
 
 /** 按需加载 pdf.js 脚本与 worker */
