@@ -23,6 +23,9 @@
 			<view v-if="loading" class="pdf-loading">
 				<text class="pdf-loading-text">{{ tip }}</text>
 			</view>
+			<view v-else-if="errorText.length > 0" class="pdf-loading">
+				<text class="pdf-loading-text">{{ errorText }}</text>
+			</view>
 		</view>
 
 		<!-- 悬浮顶栏：返回 + 书名（默认隐藏，单击内容区显示） -->
@@ -122,6 +125,8 @@
 	const curPage = ref(1)
 	const loading = ref(true)
 	const tip = ref(t('pdfreader.preparing'))
+	/** 加载结束后的失败提示（loading 关闭后仍常驻显示，避免空白页无反馈） */
+	const errorText = ref('')
 	/** 密码弹窗 */
 	const pwdVisible = ref(false)
 	const pwdInput = ref('')
@@ -302,7 +307,14 @@
 		const total = res.getNumber('pageCount') ?? 0
 		if (status != 'ok' || total <= 0) {
 			loading.value = false
-			tip.value = status == 'passwordWrong' ? t('pdfreader.passwordWrong') : t('pdfreader.openFail')
+			if (status == 'unsupported') {
+				tip.value = t('pdfreader.platformUnsupported')
+			} else if (status == 'passwordWrong') {
+				tip.value = t('pdfreader.passwordWrong')
+			} else {
+				tip.value = t('pdfreader.openFail')
+			}
+			errorText.value = tip.value
 			return
 		}
 		pageCount.value = total
@@ -393,6 +405,7 @@
 		}
 		loading.value = true
 		pwdError.value = false
+		errorText.value = ''
 		tip.value = t('pdfreader.preparing')
 		const info = await getPdfInfo(book.path, pwd)
 		if (disposed) {
@@ -416,11 +429,13 @@
 		if (info.status == 'unsupported') {
 			loading.value = false
 			tip.value = t('pdfreader.platformUnsupported')
+			errorText.value = tip.value
 			return
 		}
 		if (info.status == 'corrupt' || info.pageCount <= 0) {
 			loading.value = false
 			tip.value = t('pdfreader.openFail')
+			errorText.value = tip.value
 			return
 		}
 		pageCount.value = info.pageCount

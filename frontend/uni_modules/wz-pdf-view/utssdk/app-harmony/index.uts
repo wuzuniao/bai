@@ -7,12 +7,17 @@
  *
  * 契约：
  *   getPdfInfo(path, password) → Promise<{status, pageCount, pageWidth, pageHeight}>
- *   openPdfSession(path, password) → {status, pageCount}（失败时 status=passwordRequired/passwordWrong/corrupt）
+ *   openPdfSession(path, password) → {status, pageCount}（失败时 status=passwordRequired/passwordWrong/corrupt/unsupported）
  *   renderPdfPage(index, dir, fileName, targetWidth) → Promise<string>（成功返回完整文件路径，失败空串）
  *   closePdfSession() → 释放文档
  *
  * 说明：`getPagePixelMap()` 返回整页原分辨率像素图（targetWidth 暂未用于重采样，
  * 后续可换 `getAreaPixelMapWithOptions` 控制尺寸）；编码与写入均在插件内完成。
+ *
+ * 系统能力：PDF Kit 属 HMS OfficeService（syscap SystemCapability.OfficeService.PDFService.Core），
+ * OpenHarmony 模拟器等无该 kit 的设备上 `pdfService` 为空（实测 OpenHarmony-6.1.1 模拟器：
+ * 调用即抛 `Cannot read property PdfDocument of undefined`），此时必须返回 unsupported 而不是
+ * corrupt，避免把「设备不支持」误报为「文件损坏」。
  */
 import { pdfService } from '@kit.PDFKit'
 import { image } from '@kit.ImageKit'
@@ -21,9 +26,24 @@ import { fileIo } from '@kit.CoreFileKit'
 /** 当前打开的文档 */
 let currentDoc : pdfService.PdfDocument | null = null
 
+/** PDF Kit 系统能力探测（无 HMS OfficeService 的设备上 kit 为空，访问成员即抛错；
+ *  注意 ArkTS 禁止把命名空间当对象比较，只能经成员访问探测） */
+function pdfKitAvailable() : boolean {
+	try {
+		const docCtor = pdfService.PdfDocument
+		return docCtor != null
+	} catch (e) {
+		return false
+	}
+}
+
 /** 取 PDF 信息：{ status, pageCount, pageWidth, pageHeight } */
 export function getPdfInfo(path : string, password : string) : Promise<UTSJSONObject> {
 	return new Promise<UTSJSONObject>((resolve) => {
+		if (!pdfKitAvailable()) {
+			resolve({ status: 'unsupported', pageCount: 0, pageWidth: 0, pageHeight: 0 } as UTSJSONObject)
+			return
+		}
 		try {
 			const doc = new pdfService.PdfDocument()
 			const result = doc.loadDocument(path, password)
@@ -50,6 +70,9 @@ export function getPdfInfo(path : string, password : string) : Promise<UTSJSONOb
 /** 打开阅读会话（成功返回 status=ok 与页数） */
 export function openPdfSession(path : string, password : string) : UTSJSONObject {
 	closePdfSession()
+	if (!pdfKitAvailable()) {
+		return { status: 'unsupported', pageCount: 0 } as UTSJSONObject
+	}
 	try {
 		const doc = new pdfService.PdfDocument()
 		const result = doc.loadDocument(path, password)
