@@ -69,7 +69,7 @@ export function buildEpubReaderSrc(book : LocalBook, mode : string) : string {
  * App 端把 EPUB 原件注入 web-view 网页（window.__epubChunk / __epubDone 由 reader.html 提供）。
  * 不设应用层大小上限；整读 + base64 的内存峰值由设备内存承担，失败由调用方提示。
  */
-export function injectEpubBytes(webview : any, path : string) : Promise<void> {
+export function injectEpubBytes(webview : UniWebViewElement, path : string) : Promise<void> {
 	return new Promise<void>((resolve, reject) => {
 		let base64 = ''
 		try {
@@ -98,7 +98,8 @@ export function injectEpubBytes(webview : any, path : string) : Promise<void> {
 			return
 		}
 		let index = 0
-		const step = () : void => {
+		// 局部 function 声明（不能写成 const 箭头：Kotlin val 初始化期不可见，递归调用报找不到名称）
+		function step() : void {
 			try {
 				for (let n = 0; n < INJECT_BURST && index < total; n++) {
 					const start = index * INJECT_CHUNK_CHARS

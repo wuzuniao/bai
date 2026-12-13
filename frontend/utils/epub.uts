@@ -395,7 +395,7 @@ function parseManifestItems(opf : string) : EpubManifestItem[] {
 	const re = /<item\b[^>]*>/gi
 	let m = re.exec(opf)
 	while (m != null) {
-		const tag = m[0]
+		const tag = m[0] ?? ''
 		const href = attrOf(tag, 'href')
 		if (href.length > 0) {
 			items.push({
@@ -426,7 +426,7 @@ function parseSpineHrefs(opf : string, opfDir : string, manifest : EpubManifestI
 	const re = /<itemref\b[^>]*>/gi
 	let m = re.exec(opf)
 	while (m != null) {
-		const tag = m[0]
+		const tag = m[0] ?? ''
 		const idref = attrOf(tag, 'idref')
 		const linear = attrOf(tag, 'linear')
 		if (idref.length > 0 && linear != 'no') {

@@ -42,8 +42,8 @@
 	const webViewSrc = ref('')
 	const bookId = ref(0)
 	const book = ref<LocalBook | null>(null)
-	// 平台边界：web-view 为内置元素，模板 ref 取元素实例（evalJS/reload 为原生能力）
-	const webviewRef = ref<any | null>(null)
+	// web-view 为内置元素，模板 ref 取元素实例（evalJS/reload 为原生能力，须用 UniWebViewElement 类型静态调用）
+	const webviewRef = ref<UniWebViewElement | null>(null)
 	const clock = createReadingClock('epub')
 	let injected = false
 
@@ -105,20 +105,18 @@
 			return
 		}
 		injected = true
-		injectEpubBytes(wv, b.path).catch((e : any) : void => {
+		injectEpubBytes(wv, b.path).catch((e) => {
 			injected = false
 			showOpenError(e instanceof Error ? e.message : t('epub.openFail'))
 		})
 	}
 
 	function onWebError(e : any) : void {
-		const detail = e.detail
+		// 模板 $event 为 Any，按 web-view 错误事件收窄（原生 detail.errMsg 为统一错误描述）
+		const detail : UniWebViewErrorEventDetail | null = (e as UniWebViewErrorEvent).detail
 		let msg = t('epub.openFail')
-		if (detail != null) {
-			const errMsg = detail['errMsg']
-			if (errMsg != null) {
-				msg = errMsg.toString()
-			}
+		if (detail != null && detail.errMsg.length > 0) {
+			msg = detail.errMsg
 		}
 		showOpenError(msg)
 	}
@@ -198,9 +196,8 @@
 	function onWebLoad(e : any) : void {
 		// #ifdef APP-HARMONY
 		// 只对主页面（reader.html）重建端口：EPUB 章节 iframe 的加载不能带走已有端口
-		const detail = e.detail
-		const loadedSrc = detail != null ? (detail['src'] ?? '') : ''
-		const srcText = loadedSrc.toString()
+		const detail : UniWebViewLoadEventDetail | null = (e as UniWebViewLoadEvent).detail
+		const srcText = detail != null ? detail.src : ''
 		if (srcText.length == 0 || srcText.indexOf('reader.html') >= 0) {
 			setupHarmonyBridge()
 		}
@@ -214,21 +211,20 @@
 	}
 
 	function onWebMessage(e : any) : void {
-		const detail = e.detail
+		// 模板 $event 为 Any，按 web-view 消息事件收窄（4.13+ detail.data 为 UTSJSONObject 数组）
+		const detail : UniWebViewMessageEventDetail | null = (e as UniWebViewMessageEvent).detail
 		if (detail == null) {
 			return
 		}
-		const arr = detail['data'] as UTSJSONObject[]
+		const arr : UTSJSONObject[] | null = detail.data
 		if (arr == null || arr.length == 0) {
 			return
 		}
 		const msg = arr[arr.length - 1]
-		if (msg == null) {
-			return
-		}
 		handleMessage(msg)
 	}
 
+	// #ifdef WEB
 	/** H5：web-view 为 iframe，网页经 window.parent.postMessage 回传（App 走 @message） */
 	function onWindowMessage(evt : any) : void {
 		const data = evt.data
@@ -242,6 +238,7 @@
 		}
 		handleMessage(msg!)
 	}
+	// #endif
 
 	onLoad((options : OnLoadOptions) : void => {
 		const raw = options['bookId']
@@ -301,7 +298,7 @@
 	})
 </script>
 
-<style>
+<style lang="scss">
 	.epub-page {
 		flex: 1;
 		width: 100%;
