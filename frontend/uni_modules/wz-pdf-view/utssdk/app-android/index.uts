@@ -167,6 +167,7 @@ export function attachPdfView(host : ViewGroup, path : string, password : string
 		currentHost = host
 	} catch (e) {
 		// 打开失败：页面已由 getPdfInfo 校验过，正常不会走到这里
+		console.log('PDF 视图挂载失败：' + `${e}`)
 	}
 }
 
@@ -260,6 +261,37 @@ class PdfReaderNativeView extends View {
 		return this.displayH * this.scale
 	}
 
+	/** 内容水平居中偏移（内容窄于视口时居中；与 onDraw 的绘制原点同口径） */
+	private contentOffsetX() : number {
+		const pw = this.contentW()
+		const vw = this.getWidth().toDouble()
+		return pw < vw ? (vw - pw) / 2.0 : 0.0
+	}
+
+	/** 以视口坐标 (ax, ay) 为锚点缩放：锚点下的页面内容缩放前后保持不动。
+	 *  直接改 scale 会让页高变化、视口落到别的页（双击放大后看到不所点的那一页），故须换算滚动量 */
+	private zoomAt(target : number, ax : number, ay : number) : void {
+		let n = target
+		if (n < 1.0) {
+			n = 1.0
+		}
+		if (n > 8.0) {
+			n = 8.0
+		}
+		if (n == this.scale) {
+			return
+		}
+		const k = n / this.scale
+		// 锚点处的内容坐标（缩放前）
+		const cx = ax - this.contentOffsetX() + this.scrollX
+		const cy = ay + this.scrollY
+		this.scale = n
+		// 缩放后让同一内容点仍落在视口同一点
+		this.scrollX = this.contentOffsetX() + cx * k - ax
+		this.scrollY = cy * k - ay
+		this.clampScroll()
+	}
+
 	private clampScroll() : void {
 		const maxX = this.contentW() - this.getWidth()
 		const maxY = this.contentH() - this.getHeight()
@@ -310,18 +342,26 @@ class PdfReaderNativeView extends View {
 			this.clearBitmaps()
 			this.renderScale = this.scale
 		}
+		let page : PdfRenderer.Page | null = null
 		try {
 			const w = Math.min(4096, Math.max(1, Math.round(this.displayW * this.scale)))
 			const h = Math.min(4608, Math.max(1, Math.round(this.displayH * this.scale)))
 			const bmp = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
-			const page = r.openPage(index.toInt())
-			page.render(bmp, null, null, 0)
+			page = r.openPage(index.toInt())
+			// renderMode 必须取 RENDER_MODE_FOR_DISPLAY(1)/RENDER_MODE_FOR_PRINT(2)，传 0 系统抛「Unsupported render mode」
+			// 渲染抛错时必须 close 页面，否则渲染器停在「Current page not closed」，后续所有页都渲染失败
+			page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 			page.close()
 			this.bitmaps.set(index, bmp)
 			this.cachedPages.push(index)
 			this.trimBitmaps(index)
 			return bmp
 		} catch (e) {
+			const p = page
+			if (p != null) {
+				try { p.close() } catch (e2) { /* 已关闭：忽略 */ }
+			}
+			console.log('PDF 页渲染失败 page=' + index.toString() + '：' + `${e}`)
 			return null
 		}
 	}
@@ -358,7 +398,7 @@ class PdfReaderNativeView extends View {
 		canvas.drawColor(Color.rgb(244, 244, 242))
 		const pw = this.contentW()
 		const ph = this.pageH()
-		const offsetX = pw < this.getWidth() ? (this.getWidth() - pw) / 2.0 : 0.0
+		const offsetX = this.contentOffsetX()
 		canvas.save()
 		canvas.translate((offsetX - this.scrollX).toFloat(), (0.0 - this.scrollY).toFloat())
 		let first = Math.floor(this.scrollY / ph).toInt()
@@ -373,7 +413,8 @@ class PdfReaderNativeView extends View {
 		while (i <= last) {
 			const bmp = this.bitmapFor(i)
 			if (bmp != null) {
-				const dst = new Rect((i * pw).toInt(), (i * ph).toInt(), ((i + 1) * pw).toInt(), ((i + 1) * ph).toInt())
+				// 纵向连续排列：X 恒为 0，仅 Y 按页高偏移（误写成 i*pw 会把第 2 页起画到屏外）
+				const dst = new Rect(0, (i * ph).toInt(), pw.toInt(), ((i + 1) * ph).toInt())
 				canvas.drawBitmap(bmp!, null, dst, this.paint)
 			}
 			i++
@@ -458,8 +499,8 @@ class PdfReaderNativeView extends View {
 			} else if (!this.moved) {
 				const now = Date.now()
 				if (now - this.tapTime < 300) {
-					this.scale = this.scale > 1.2 ? 1.0 : 2.0
-					this.clampScroll()
+					// 双击：以触点为锚点切换 1x/2x，保证放大后仍是所点的页面
+					this.zoomAt(this.scale > 1.2 ? 1.0 : 2.0, this.lastX, this.lastY)
 					this.renderScale = 0.0
 					this.clearBitmaps()
 					this.invalidate()

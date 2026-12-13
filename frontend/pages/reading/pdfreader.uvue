@@ -84,6 +84,7 @@
 	import type { PdfProgress } from '@/utils/booksDefs.ts'
 	import { getPdfInfo } from '@/utils/pdfrender.uts'
 	import { t, tf } from '@/utils/i18n.uts'
+	import { TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	// 词典注册（reader/pdfreader 页文案）
 	import '@/utils/locales/reader.uts'
 	import '@/utils/locales/common.uts'
@@ -205,18 +206,23 @@
 		return tf('pdfreader.pageTotal', [curPage.value.toString(), pageCount.value.toString(), p.toString()])
 	})
 
-	/** 异常退出：有上一页则返回，无页面栈（分享落地/浏览器直达）回首页 */
-	function backOrHome() : void {
+	/** 返回：一律落到书架页（PDF 阅读入口只有书架）。
+	 *  上一页就是书架时直接回退（复用页面栈、无闪屏）；分享直达等栈内无书架的场景重定向到书架 */
+	function backToShelf() : void {
 		const pages = getCurrentPages()
 		if (pages.length > 1) {
-			uni.navigateBack({ delta: 1 })
-		} else {
-			uni.reLaunch({ url: '/pages/index/index' })
+			// route 可能带或不带前导斜杠（口径见 utils/rootnav.uts）
+			const route = pages[pages.length - 2].route
+			if (route == TAB_ROUTE_BOOKSHELF || '/' + route == TAB_ROUTE_BOOKSHELF) {
+				uni.navigateBack({ delta: 1 })
+				return
+			}
 		}
+		uni.redirectTo({ url: TAB_ROUTE_BOOKSHELF })
 	}
 
 	function goBack() : void {
-		backOrHome()
+		backToShelf()
 	}
 
 	/** 切换上下控制栏（页面点击与 Android 原生视图回调共用） */
@@ -444,7 +450,7 @@
 	function cancelPwd() : void {
 		pwdVisible.value = false
 		pwdError.value = false
-		backOrHome()
+		backToShelf()
 	}
 
 	/** 打开 PDF 书：校验 → 恢复进度 → 打开文档 */
@@ -453,7 +459,7 @@
 		if (book == null || book.format != 'PDF') {
 			uni.showToast({ title: t('reader.bookMissingOrDeleted'), icon: 'none' })
 			setTimeout(() => {
-				backOrHome()
+				backToShelf()
 			}, 1200)
 			return
 		}
@@ -783,7 +789,7 @@
 		if (bidNum == 0 || isNaN(bidNum)) {
 			uni.showToast({ title: t('reader.bookMissing'), icon: 'none' })
 			setTimeout(() => {
-				backOrHome()
+				backToShelf()
 			}, 1200)
 			return
 		}
