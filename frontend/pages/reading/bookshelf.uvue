@@ -497,7 +497,7 @@
 		saveBooks(books.value)
 	}
 
-	/** 书架卡片下方的进度文案（txt：未读 / 第 N 章 / 序 / 共 M 章——序章不计入章号与总数；PDF：共 N 页 / 已读 X% · 共 N 页） */
+	/** 书架卡片下方的进度文案（txt：未读 / 第 N 章 / 序 / 共 M 章——序章不计入章号与总数；PDF：优先页数进度，页数未知时才用百分比） */
 
 	function metaOf(book : LocalBook) : string {
 		if (book.format == 'PDF') {
@@ -508,8 +508,10 @@
 				}
 				return t('bookshelf.metaPdf')
 			}
+			// 页数已知即优先页数进度（百分比反推当前页，夹在 1..总页数）
 			if (book.lastReadAt > 0 && book.lastPercent > 0) {
-				return tf('bookshelf.metaPdfRead', [Math.round(book.lastPercent).toString(), book.chapterCount.toString()])
+				const page = Math.min(book.chapterCount, Math.max(1, Math.round(book.lastPercent / 100 * book.chapterCount)))
+				return tf('bookshelf.metaPdfPage', [page.toString(), book.chapterCount.toString()])
 			}
 			return tf('bookshelf.metaPdfTotal', [book.chapterCount.toString()])
 		}
