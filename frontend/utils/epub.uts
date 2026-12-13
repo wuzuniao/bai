@@ -13,11 +13,12 @@ import type { LocalBook } from './booksDefs.ts'
 import type { EpubManifestItem, EpubMeta, EpubParseResult, EpubTocEntry } from './epubDefs.ts'
 import { splitChapterTitle, loadCachedCatalog, saveCatalogForBook } from './bookcatalog.uts'
 import { epubTextFilePath } from './bookpaths.uts'
+import { writeDerivedText, derivedTextExists } from './derivedtext.uts'
 import { EPUB_HREFS_PREFIX, EPUB_CFI_PREFIX, EPUB_FIXED_PREFIX } from './epubstore.uts'
 import { t, tf } from './i18n'
 import './locales/epub.uts'
 // #ifdef WEB
-import { webFsGet, webFsPut } from './webfs'
+import { webFsGet } from './webfs'
 import { staticAssetUrl } from './webasset'
 // #endif
 
@@ -306,39 +307,6 @@ function resolvePath(baseDir : string, href : string) : string {
 		}
 	}
 	return out.join('/')
-}
-
-/** UTF-8 编码（派生文本落盘 / WebView 查询参数编码共用；手写避免依赖 TextEncoder 的跨端差异） */
-export function utf8Bytes(text : string) : number[] {
-	const out : number[] = []
-	let i = 0
-	while (i < text.length) {
-		let code = text.charCodeAt(i) ?? 0
-		if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
-			const low = text.charCodeAt(i + 1) ?? 0
-			if (low >= 0xDC00 && low <= 0xDFFF) {
-				code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
-				i += 1
-			}
-		}
-		if (code < 0x80) {
-			out.push(code)
-		} else if (code < 0x800) {
-			out.push(0xC0 | (code >> 6))
-			out.push(0x80 | (code & 0x3F))
-		} else if (code < 0x10000) {
-			out.push(0xE0 | (code >> 12))
-			out.push(0x80 | ((code >> 6) & 0x3F))
-			out.push(0x80 | (code & 0x3F))
-		} else {
-			out.push(0xF0 | (code >> 18))
-			out.push(0x80 | ((code >> 12) & 0x3F))
-			out.push(0x80 | ((code >> 6) & 0x3F))
-			out.push(0x80 | (code & 0x3F))
-		}
-		i += 1
-	}
-	return out
 }
 
 /** XHTML → 段落行（块级标签换行、ruby 注音剔除、实体解码、空白归一；首行与章标题相同则去掉） */
@@ -919,14 +887,15 @@ export async function parseEpubFile(filePath : string, bookTitle : string) : Pro
 		}
 		batchStart = batchEnd
 	}
-	// 组装全文 + 目录（章节区间从标题行之后开始，与 TXT 目录口径一致）
-	let text = ''
-	const chapters : CatalogChapter[] = []
-	const hrefs : string[] = []
+	// 逐 spine 项提取段落与标题（序章判定需先知道首个目录项位置，故先收集再组装）
+	const spineParas : string[][] = []
+	const spineTitles : string[] = []
 	for (let i = 0; i < spineHrefs.length; i++) {
 		const full = spineHrefs[i]
 		const html = htmlMap.get(full) ?? ''
 		if (html.length == 0) {
+			spineParas.push([] as string[])
+			spineTitles.push('')
 			continue
 		}
 		const tocTitle = lookupTocTitle(toc, full)
@@ -935,10 +904,63 @@ export async function parseEpubFile(filePath : string, bookTitle : string) : Pro
 		if (title.length == 0) {
 			title = tf('epub.chapterFallback', [(i + 1).toString()])
 		}
-		const paras = htmlToTextLines(html, title)
+		spineParas.push(htmlToTextLines(html, title))
+		spineTitles.push(title)
+	}
+	// 序章：目录首个条目之前的 spine 内容（标题页/版权页等）合并为一章；无目录项时不生成
+	let firstTocIdx = -1
+	for (let i = 0; i < spineHrefs.length; i++) {
+		if (lookupTocTitle(toc, spineHrefs[i]).length > 0) {
+			firstTocIdx = i
+			break
+		}
+	}
+	// 组装全文 + 目录（章节区间从标题行之后开始，与 TXT 目录口径一致）
+	let text = ''
+	const chapters : CatalogChapter[] = []
+	const hrefs : string[] = []
+	if (firstTocIdx > 0) {
+		const preParas : string[] = []
+		let preHref = ''
+		for (let i = 0; i < firstTocIdx; i++) {
+			const paras = spineParas[i]
+			if (paras.length > 0 && preHref.length == 0) {
+				preHref = spineHrefs[i]
+			}
+			for (let k = 0; k < paras.length; k++) {
+				preParas.push(paras[k])
+			}
+		}
+		if (preParas.length > 0) {
+			const label = t('bookparse.preface')
+			text += label + '\n'
+			const from = text.length
+			for (let k = 0; k < preParas.length; k++) {
+				text += preParas[k] + '\n'
+			}
+			const to = text.length
+			chapters.push({
+				title: label,
+				label: label,
+				contentTitle: label,
+				preface: true,
+				from: from,
+				to: to
+			} as CatalogChapter)
+			// 序章 href 取首个有正文的前置 spine 项：原版 WebView 的目录跳转据此定位
+			hrefs.push(preHref)
+		}
+	}
+	for (let i = 0; i < spineHrefs.length; i++) {
+		// 已并入序章的前置 spine 项跳过
+		if (firstTocIdx > 0 && i < firstTocIdx) {
+			continue
+		}
+		const paras = spineParas[i]
 		if (paras.length == 0) {
 			continue
 		}
+		const title = spineTitles[i]
 		text += title + '\n'
 		const from = text.length
 		for (let k = 0; k < paras.length; k++) {
@@ -954,7 +976,7 @@ export async function parseEpubFile(filePath : string, bookTitle : string) : Pro
 			from: from,
 			to: to
 		} as CatalogChapter)
-		hrefs.push(full)
+		hrefs.push(spineHrefs[i])
 	}
 	if (chapters.length == 0) {
 		// 固定版式/图片书：文本为空也保留单章，WebView 仍可原版渲染；文本模式由页面提示
@@ -977,29 +999,6 @@ export async function parseEpubFile(filePath : string, bookTitle : string) : Pro
 	return { meta: meta, chapters: chapters, text: text, hrefs: hrefs } as EpubParseResult
 }
 
-/** 派生文本落盘（Web 走 IndexedDB 虚拟键；其余端写入沙盒） */
-async function writeDerivedText(path : string, text : string) : Promise<void> {
-	// #ifdef WEB
-	// 大书派生文本可达数 MB：优先浏览器原生 TextEncoder，避免 number[] 中间数组的内存峰值
-	const EncoderCtor = (window as any)['TextEncoder']
-	const encoder = new EncoderCtor()
-	const arr = encoder.encode(text) as Uint8Array
-	await webFsPut(path, arr.buffer)
-	return
-	// #endif
-	// #ifndef WEB
-	await new Promise<void>((resolve, reject) => {
-		uni.getFileSystemManager().writeFile({
-			filePath: path,
-			data: text,
-			encoding: 'utf-8',
-			success: (_res) => { resolve() },
-			fail: (err) => { reject(new Error(err.errMsg)) }
-		})
-	})
-	// #endif
-}
-
 /** 保存 EPUB 派生数据（派生文本 + 目录缓存 + href 映射 + 固定版式标记；导入/云恢复共用） */
 export async function saveEpubDerived(bookId : number, fileSize : number, parsed : EpubParseResult) : Promise<void> {
 	await writeDerivedText(epubTextFilePath(bookId), parsed.text)
@@ -1011,30 +1010,13 @@ export async function saveEpubDerived(bookId : number, fileSize : number, parsed
 	// #endif
 }
 
-/** 派生文本是否已存在 */
-async function derivedTextExists(bookId : number) : Promise<boolean> {
-	const path = epubTextFilePath(bookId)
-	// #ifdef WEB
-	const buf = await webFsGet(path)
-	return buf != null
-	// #endif
-	// #ifndef WEB
-	try {
-		uni.getFileSystemManager().accessSync(path)
-		return true
-	} catch (e) {
-		return false
-	}
-	// #endif
-}
-
 /**
  * 保障 EPUB 派生文本就绪（文本模式/兜底阅读入口调用）：
  * 已存在直接返回路径；缺失则解析原件生成（云恢复后首次打开、离线迁移后首次打开）。
  */
 export async function ensureEpubText(book : LocalBook) : Promise<string> {
 	const path = epubTextFilePath(book.id)
-	if (await derivedTextExists(book.id)) {
+	if (await derivedTextExists(path)) {
 		// 目录缓存可能因存储清理/超限缺失：小目录书重解析补齐，避免文本模式退回 TXT 标题正则
 		if (book.chapterCount > 8000 || loadCachedCatalog(book.id, book.size, book.chapterCount) != null) {
 			return path

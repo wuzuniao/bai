@@ -10,7 +10,8 @@
  *   H5 无桥时回退 window.parent.postMessage
  */
 import type { LocalBook } from './booksDefs.ts'
-import { epubChapterHref, loadEpubCfi, utf8Bytes } from './epub.uts'
+import { epubChapterHref, loadEpubCfi } from './epub.uts'
+import { encodeQueryValue } from './utf8.uts'
 import { t } from './i18n'
 // #ifdef WEB
 import { staticAssetUrl } from './webasset'
@@ -20,23 +21,6 @@ import { staticAssetUrl } from './webasset'
 const INJECT_CHUNK_CHARS = 131072
 /** 每次让出事件循环前连续注入的块数 */
 const INJECT_BURST = 8
-
-/** UTF-8 百分号编码（query 值；RFC 3986 非保留字符保持原样） */
-export function encodeQueryValue(value : string) : string {
-	const bytes = utf8Bytes(value)
-	let out = ''
-	for (let i = 0; i < bytes.length; i++) {
-		const b = bytes[i]
-		const keep = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E
-		if (keep) {
-			out += String.fromCharCode(b)
-		} else {
-			const hex = b.toString(16).toUpperCase()
-			out += '%' + (hex.length == 1 ? '0' + hex : hex)
-		}
-	}
-	return out
-}
 
 /** 构建 WebView 阅读页地址（mode: app / h5；书名、进度与 CFI 均经 query 传入） */
 export function buildEpubReaderSrc(book : LocalBook, mode : string) : string {

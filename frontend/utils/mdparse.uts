@@ -1,0 +1,326 @@
+/**
+ * Markdown 解析：文本模式（微信/兜底）与导入管线共用的章节口径与纯文本化
+ * --------------------------------------------------------------------------
+ * 章节规则（与 static/md/reader.html 的 JS 实现必须同步维护，改一处即改两处）：
+ * - 优先按文档中最高层级 ATX 标题（# 优先，无则 ## …）切章；更低层级标题降为正文行
+ * - 无 ATX 标题时退回 TXT 的「第X章」行扫描（沿用 bookcatalog 口径，含序章）
+ * - 序章只在退回 TXT 规则时产生；标题模式下游离内容（首个标题前）并入首章正文，不生成序章
+ * 纯文本化：行内标记剥除、图片取 alt、表格拍平、代码块保留原文、引用去前缀、HTML 标签剥除
+ */
+import type { CatalogChapter } from './bookcatalogDefs.ts'
+import type { MdParseResult } from './mdparseDefs.ts'
+import { splitChapterTitle, scanChapterList, saveCatalogForBook } from './bookcatalog.uts'
+import { mdTextFilePath } from './bookpaths.uts'
+import { writeDerivedText } from './derivedtext.uts'
+
+/** ATX 标题行（# 与标题文本之间至少一个空格） */
+const RE_ATX = /^(#{1,6})[ \t]+(.*)$/
+/** 代码围栏行（``` 或 ~~~ 开头） */
+const RE_FENCE = /^[ \t]*(```|~~~)/
+/** 分隔线行（--- / *** / ___，至少三个，可带空格） */
+const RE_HR = /^[ \t]*([-*_][ \t]*){3,}$/
+/** 表格分隔行（| --- | :---: | 等） */
+const RE_TABLE_SEP = /^[ \t]*\|?[ \t:|-]*-[ \t:|-]*\|?[ \t]*$/
+/** 无序列表项 */
+const RE_UL = /^[ \t]*[-*+][ \t]+(.*)$/
+/** 有序列表项 */
+const RE_OL = /^[ \t]*\d+[.)][ \t]+(.*)$/
+/** 引用行 */
+const RE_QUOTE = /^[ \t]*>[ \t]?(.*)$/
+/** 引用式链接定义行（[id]: url） */
+const RE_LINK_DEF = /^[ \t]*\[[^\]]+\]:[ \t]*\S+/
+
+/** 行内 markdown → 纯文本（扫描式解析：图片取 alt、链接取文字、标记剥除、HTML 标签剥除） */
+function inlinePlain(s : string) : string {
+	const n = s.length
+	let out = ''
+	let i = 0
+	while (i < n) {
+		const ch = s.charAt(i)
+		if (ch == '\\' && i + 1 < n) {
+			out += s.charAt(i + 1)
+			i += 2
+			continue
+		}
+		if (ch == '!' && i + 1 < n && s.charAt(i + 1) == '[') {
+			const closeBracket = s.indexOf(']', i + 2)
+			if (closeBracket > i + 1 && closeBracket + 1 < n && s.charAt(closeBracket + 1) == '(') {
+				const closeParen = s.indexOf(')', closeBracket + 2)
+				if (closeParen > closeBracket) {
+					out += s.substring(i + 2, closeBracket)
+					i = closeParen + 1
+					continue
+				}
+			}
+		}
+		if (ch == '[') {
+			const closeBracket = s.indexOf(']', i + 1)
+			if (closeBracket > i) {
+				const after = closeBracket + 1 < n ? s.charAt(closeBracket + 1) : ''
+				if (after == '(') {
+					const closeParen = s.indexOf(')', closeBracket + 2)
+					if (closeParen > closeBracket) {
+						out += s.substring(i + 1, closeBracket)
+						i = closeParen + 1
+						continue
+					}
+				} else if (after == '[') {
+					const closeRef = s.indexOf(']', closeBracket + 2)
+					if (closeRef > closeBracket) {
+						out += s.substring(i + 1, closeBracket)
+						i = closeRef + 1
+						continue
+					}
+				}
+			}
+		}
+		if (ch == '`') {
+			// 行内代码：跳过反引号，内容原样保留
+			let j = i
+			while (j < n && s.charAt(j) == '`') {
+				j += 1
+			}
+			i = j
+			continue
+		}
+		if (ch == '*') {
+			// 强调标记（成对与单个均丢弃，阅读文本以内容为准）
+			if (i + 1 < n && s.charAt(i + 1) == '*') {
+				i += 2
+			} else {
+				i += 1
+			}
+			continue
+		}
+		if ((ch == '_' || ch == '~') && i + 1 < n && s.charAt(i + 1) == ch) {
+			// 只剥成对标记，保留单下划线（避免破坏 snake_case 等正文）
+			i += 2
+			continue
+		}
+		if (ch == '<') {
+			const gt = s.indexOf('>', i + 1)
+			if (gt > i) {
+				i = gt + 1
+				continue
+			}
+		}
+		out += ch
+		i += 1
+	}
+	return out.trim()
+}
+
+/** 单行正文 → 纯文本行（列表/引用去前缀、表格拍平、分隔线与表格分隔行丢弃） */
+function plainBodyLine(raw : string) : string {
+	let s = raw
+	if (RE_HR.test(s.trim())) {
+		return ''
+	}
+	// 引用：可能嵌套多层
+	let m = RE_QUOTE.exec(s)
+	while (m != null) {
+		s = m[1] ?? ''
+		m = RE_QUOTE.exec(s)
+	}
+	// 列表前缀（嵌套缩进一并忽略，只去一级标记）
+	const ml = RE_UL.exec(s)
+	if (ml != null) {
+		s = ml[1] ?? ''
+	} else {
+		const mo = RE_OL.exec(s)
+		if (mo != null) {
+			s = mo[1] ?? ''
+		}
+	}
+	// 表格：单元格以空格拍平；分隔行丢弃
+	if (s.indexOf('|') >= 0) {
+		if (RE_TABLE_SEP.test(s.trim())) {
+			return ''
+		}
+		const cells = s.split('|')
+		const parts : string[] = []
+		for (let i = 0; i < cells.length; i++) {
+			const c = cells[i].trim()
+			if (c.length > 0) {
+				parts.push(c)
+			}
+		}
+		s = parts.join('  ')
+	}
+	// 更低层级标题：去掉 # 前缀按正文行处理
+	const mh = RE_ATX.exec(s)
+	if (mh != null) {
+		s = mh[2] ?? ''
+	}
+	return inlinePlain(s)
+}
+
+/** 去掉 YAML front-matter（首个 --- 到下一个 --- 之间；无闭合或超 200 行不视为 front-matter） */
+function stripFrontMatter(text : string) : string {
+	const lines = text.split('\n')
+	if (lines.length == 0 || lines[0].trim() != '---') {
+		return text
+	}
+	const limit = Math.min(lines.length, 200)
+	for (let i = 1; i < limit; i++) {
+		const t0 = lines[i].trim()
+		if (t0 == '---' || t0 == '...') {
+			let out = ''
+			for (let k = i + 1; k < lines.length; k++) {
+				out += lines[k]
+				if (k + 1 < lines.length) {
+					out += '\n'
+				}
+			}
+			return out
+		}
+	}
+	return text
+}
+
+/** 扫描代码围栏外的 ATX 标题，返回最高层级（1..6；无标题返回 0） */
+function topHeadingLevel(lines : string[]) : number {
+	let level = 0
+	let inFence = false
+	for (let i = 0; i < lines.length; i++) {
+		const t0 = lines[i].trim()
+		if (RE_FENCE.test(t0)) {
+			inFence = !inFence
+			continue
+		}
+		if (inFence) {
+			continue
+		}
+		const m = RE_ATX.exec(lines[i])
+		if (m != null) {
+			const lv = (m[1] ?? '').length
+			if (level == 0 || lv < level) {
+				level = lv
+			}
+		}
+	}
+	return level
+}
+
+/** 标题行 → 标题文本（去掉闭合 # 与行内标记） */
+function headingTitle(line : string) : string {
+	const m = RE_ATX.exec(line)
+	if (m == null) {
+		return ''
+	}
+	const raw = m[2] ?? ''
+	let end = raw.length
+	while (end > 0) {
+		const c = raw.charAt(end - 1)
+		if (c == '#' || c == ' ' || c == '\t') {
+			end -= 1
+		} else {
+			break
+		}
+	}
+	return inlinePlain(raw.substring(0, end))
+}
+
+/** 区间 [fromLine, toLine) 的正文行纯文本化（代码块保留原文，围栏行剔除） */
+function bodyLines(lines : string[], fromLine : number, toLine : number) : string[] {
+	const out : string[] = []
+	let inFence = false
+	for (let i = fromLine; i < toLine; i++) {
+		const raw = lines[i]
+		const t0 = raw.trim()
+		if (RE_FENCE.test(t0)) {
+			inFence = !inFence
+			continue
+		}
+		if (inFence) {
+			// 代码块保留原文（去行尾空白，空行丢弃）
+			const codeLine = raw.replace(/\s+$/, '')
+			if (codeLine.length > 0) {
+				out.push(codeLine)
+			}
+			continue
+		}
+		if (t0.length == 0 || RE_LINK_DEF.test(t0)) {
+			continue
+		}
+		const plain = plainBodyLine(raw)
+		if (plain.length > 0) {
+			out.push(plain)
+		}
+	}
+	return out
+}
+
+/** Markdown 文本 → 纯文本 + 目录（导入 / 云端恢复 / 文本模式兜底共用） */
+export function parseMarkdownText(text : string, bookTitle : string) : MdParseResult {
+	const normalized = stripFrontMatter(text.replace(/\r\n/g, '\n').replace(/\r/g, '\n'))
+	const lines = normalized.split('\n')
+	const level = topHeadingLevel(lines)
+	if (level == 0) {
+		// 兜底：纯文本化全文后沿用 TXT 章节扫描（含序章）
+		const plainLines = bodyLines(lines, 0, lines.length)
+		const plainText = plainLines.join('\n')
+		const chapters = scanChapterList(plainLines, bookTitle)
+		return { text: plainText, chapters: chapters } as MdParseResult
+	}
+	// 标题切章：收集与最高层级相同的标题行
+	const headingIdx : number[] = []
+	const headingTitles : string[] = []
+	let inFence = false
+	for (let i = 0; i < lines.length; i++) {
+		const t0 = lines[i].trim()
+		if (RE_FENCE.test(t0)) {
+			inFence = !inFence
+			continue
+		}
+		if (inFence) {
+			continue
+		}
+		const m = RE_ATX.exec(lines[i])
+		if (m == null) {
+			continue
+		}
+		if ((m[1] ?? '').length == level) {
+			headingIdx.push(i)
+			headingTitles.push(headingTitle(lines[i]))
+		}
+	}
+	let outText = ''
+	const chapters : CatalogChapter[] = []
+	// 首个标题前的内容并入首章正文（标题模式不生成序章）
+	const preBody = bodyLines(lines, 0, headingIdx.length > 0 ? headingIdx[0] : 0)
+	for (let k = 0; k < headingIdx.length; k++) {
+		const rawTitle = headingTitles[k]
+		const title = rawTitle.length > 0 ? rawTitle : bookTitle
+		const bodyFrom = headingIdx[k] + 1
+		const bodyTo = k + 1 < headingIdx.length ? headingIdx[k + 1] : lines.length
+		const body = bodyLines(lines, bodyFrom, bodyTo)
+		outText += title + '\n'
+		const from = outText.length
+		if (k == 0 && preBody.length > 0) {
+			for (let j = 0; j < preBody.length; j++) {
+				outText += preBody[j] + '\n'
+			}
+		}
+		for (let j = 0; j < body.length; j++) {
+			outText += body[j] + '\n'
+		}
+		const to = outText.length
+		const parts = splitChapterTitle(title)
+		chapters.push({
+			title: parts.raw,
+			label: parts.label,
+			contentTitle: parts.contentTitle,
+			preface: false,
+			from: from,
+			to: to
+		} as CatalogChapter)
+	}
+	return { text: outText, chapters: chapters } as MdParseResult
+}
+
+/** MD 派生数据落盘（派生文本 + 目录缓存；导入 / 云端恢复 / 文本模式重建共用） */
+export async function saveMdDerived(bookId : number, fileSize : number, parsed : MdParseResult) : Promise<void> {
+	await writeDerivedText(mdTextFilePath(bookId), parsed.text)
+	saveCatalogForBook(bookId, fileSize, parsed.chapters)
+}

@@ -24,6 +24,7 @@ import { clearBookCatalog } from './bookcatalog.uts'
 import { removeChapterFiles } from './bookchapters.uts'
 import { clearSavedLayouts } from './paginationcache.uts'
 import { clearEpubLocal } from './epubstore'
+import { clearMdLocal } from './mdstore'
 import { t, tf } from './i18n'
 // 词典注册（书籍数据层文案）
 import './locales/books.uts'
@@ -360,8 +361,8 @@ export function saveBookProgress(bookId : number, p : BookProgress) : void {
 	syncQuiet(updateBookProgress(bookId, fields))
 }
 
-/** EPUB 原版（WebView）进度回写：目录下标 + 百分比；CFI 精确恢复由 utils/epub.uts 本地另存 */
-export function saveEpubProgress(bookId : number, chapterIndex : number, percent : number) : void {
+/** WebView 原版阅读（EPUB/MD）进度回写：目录下标 + 百分比；CFI 精确恢复由 utils/epub.uts 本地另存 */
+export function saveWebReaderProgress(bookId : number, chapterIndex : number, percent : number) : void {
 	const list = loadBooks()
 	const i = findCached(bookId, list)
 	if (i < 0) {
@@ -455,7 +456,7 @@ export function updateBookReading(bookId : number, chapterId : number, percent :
 
 /** 删除书籍：本地正文与页图缓存清理；deleteCloud 且为云端书籍（id>0）时一并删云端（笔记/书签后端级联 + COS 对象文件，均幂等 best-effort）；缓存列表由调用方过滤后 saveBooks */
 export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
-	if (deleteCloud && book.id > 0 && (book.format == 'TXT' || book.format == 'PDF' || book.format == 'EPUB')) {
+	if (deleteCloud && book.id > 0 && (book.format == 'TXT' || book.format == 'PDF' || book.format == 'EPUB' || book.format == 'MD')) {
 		// COS 对象文件同步清理（幂等；失败不影响业务库删除，后端仅告警）
 		syncQuiet(deleteCloudObject(book.title, book.format.toLowerCase()))
 	}
@@ -463,6 +464,8 @@ export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
 	clearBookCatalog(book.id)
 	// EPUB 派生文本 / href 映射 / 本地 CFI 随书清理（原件由下方正文删除处理）
 	clearEpubLocal(book.id)
+	// MD 派生文本随书清理（原件由下方正文删除处理）
+	clearMdLocal(book.id)
 	// 分章正文目录与分页排版缓存随书清理（可再生的加速产物，正文换代/删书后不得残留）
 	removeChapterFiles(book.id)
 	clearSavedLayouts(book.id)
@@ -608,20 +611,23 @@ export function discardSandboxFile(path : string) : void {
 	// #endif
 }
 
-/** 删除换格式残留的正文文件（txt↔pdf 互斥清理）：传入当前格式正文完整路径，删除对侧扩展名同名文件 */
+/** 删除换格式残留的正文文件（txt/pdf/epub/md 互斥清理）：传入当前格式正文完整路径，删除对侧扩展名同名文件 */
 export function discardCrossFormatFile(bodyPath : string, ext : string) : void {
 	const dot = bodyPath.lastIndexOf('.')
 	const base = dot >= 0 ? bodyPath.substring(0, dot) : bodyPath
 	// 同名不同格式已拆分为不同 id，此处仅清理历史残留（同 id 的其余格式文件）
-	const all = ['txt', 'pdf', 'epub']
+	const all = ['txt', 'pdf', 'epub', 'md']
 	for (let i = 0; i < all.length; i++) {
 		if (all[i] != ext) {
 			discardSandboxFile(base + '.' + all[i])
 		}
 	}
-	// EPUB 派生文本只在当前书不是 EPUB 时清理
+	// 派生文本只在当前书不是对应格式时清理
 	if (ext != 'epub') {
 		discardSandboxFile(base + '.epub.txt')
+	}
+	if (ext != 'md') {
+		discardSandboxFile(base + '.md.txt')
 	}
 }
 
@@ -715,6 +721,9 @@ async function migratePendingBook(book : LocalBook, data : UTSJSONObject) : Prom
 		// EPUB 派生文本/目录/href 映射按 id 命名：迁 id 后清掉，首次开书由 ensureEpubText 重新生成
 		clearEpubLocal(book.id)
 		clearEpubLocal(newId)
+		// MD 派生文本按 id 命名：迁 id 后清掉，首次开书由 ensureMdText 重新生成
+		clearMdLocal(book.id)
+		clearMdLocal(newId)
 		clearBookCatalog(book.id)
 		clearBookCatalog(newId)
 		// #ifndef WEB
@@ -952,7 +961,7 @@ function savePendingSessions(list : PendingSession[]) : void {
 /** 无操作超时阈值（超过则时长截断，下次操作重新起算） */
 const READING_IDLE_TIMEOUT_MS = 10 * 60 * 1000
 
-/** 创建阅读会话时钟（source 为流水来源标识：'txt'/'pdf'） */
+/** 创建阅读会话时钟（source 为流水来源标识：'txt'/'pdf'/'epub'/'md'） */
 export function createReadingClock(source : string) : ReadingClock {
 	let enterAt = 0
 	let lastActiveAt = 0

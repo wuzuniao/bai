@@ -1,0 +1,25 @@
+/**
+ * MD 派生数据存储与清理（轻量模块）
+ * --------------------------------------------------------------------------
+ * 独立成文件的原因与 epubstore.uts 相同：books.uts 被全站页面引用，若直接从 mdparse.uts
+ * 引入清理逻辑，会把整份 Markdown 解析器打进所有页面；此处只保留派生文本清理。
+ */
+import { mdTextFilePath } from './bookpaths.uts'
+// #ifdef WEB
+import { webFsDelete } from './webfs'
+// #endif
+
+/** 清理 MD 派生文本（删书 / 换正文 / 迁 id 时调用；原件由调用方另行处理） */
+export function clearMdLocal(bookId : number) : void {
+	const path = mdTextFilePath(bookId)
+	// #ifdef WEB
+	webFsDelete(path)
+	// #endif
+	// #ifndef WEB
+	try {
+		uni.getFileSystemManager().unlinkSync(path)
+	} catch (e) {
+		// 文件不存在属正常
+	}
+	// #endif
+}

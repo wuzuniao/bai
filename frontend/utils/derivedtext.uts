@@ -1,0 +1,47 @@
+/**
+ * 派生纯文本落盘与存在性检查（EPUB / MD 共用）
+ * --------------------------------------------------------------------------
+ * Web 端写 IndexedDB 虚拟键（大文本优先浏览器 TextEncoder，避免 number[] 中间数组的内存峰值）；
+ * 其余端写沙盒文件。派生文本是可再生缓存：原件才是云同步与重新生成的源。
+ */
+// #ifdef WEB
+import { webFsGet, webFsPut } from './webfs'
+// #endif
+
+/** 派生文本落盘（覆盖写） */
+export async function writeDerivedText(path : string, text : string) : Promise<void> {
+	// #ifdef WEB
+	const EncoderCtor = (window as any)['TextEncoder']
+	const encoder = new EncoderCtor()
+	const arr = encoder.encode(text) as Uint8Array
+	await webFsPut(path, arr.buffer)
+	return
+	// #endif
+	// #ifndef WEB
+	await new Promise<void>((resolve, reject) => {
+		uni.getFileSystemManager().writeFile({
+			filePath: path,
+			data: text,
+			encoding: 'utf-8',
+			success: (_res) => { resolve() },
+			fail: (err) => { reject(new Error(err.errMsg)) }
+		})
+	})
+	// #endif
+}
+
+/** 派生文本是否已存在 */
+export async function derivedTextExists(path : string) : Promise<boolean> {
+	// #ifdef WEB
+	const buf = await webFsGet(path)
+	return buf != null
+	// #endif
+	// #ifndef WEB
+	try {
+		uni.getFileSystemManager().accessSync(path)
+		return true
+	} catch (e) {
+		return false
+	}
+	// #endif
+}

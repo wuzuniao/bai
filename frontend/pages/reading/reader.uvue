@@ -474,7 +474,7 @@
 	import { useUserStore, avatarSrcOf } from '@/stores/user.uts'
 	import type { LocalBook, BookProgress } from '@/utils/booksDefs.ts'
 	import { findBook, isBookDirty, loadBookProgress, saveBookProgress, updateBookReading, createReadingClock } from '@/utils/books.uts'
-	import { readTextFile } from '@/utils/bookparse.uts'
+	import { readTextFile, ensureMdText } from '@/utils/bookparse.uts'
 	import { ensureEpubText, isEpubFixedLayout } from '@/utils/epub.uts'
 	import type { CatalogChapter } from '@/utils/bookcatalogDefs.ts'
 	import { loadBookCatalog, loadCachedCatalog, chapterTexts } from '@/utils/bookcatalog.uts'
@@ -5095,11 +5095,11 @@
 			try {
 				activeBookId = book.id
 				activeBookSize = book.size
-				// EPUB 文本模式：先保障派生文本就绪（云恢复/离线迁 id 后首次打开现场生成）
-				let epubTextPath = ''
+				// 派生文本模式（EPUB/MD）：先保障派生文本就绪（云恢复/离线迁 id 后首次打开现场生成）
+				let derivedTextPath = ''
 				if (book.format == 'EPUB') {
 					try {
-						epubTextPath = await ensureEpubText(book)
+						derivedTextPath = await ensureEpubText(book)
 					} catch (e) {
 						uni.hideLoading()
 						const msg = e instanceof Error ? e.message : t('epub.textFail')
@@ -5111,6 +5111,16 @@
 						// 固定版式没有可读的流式文本：文本模式明确提示
 						uni.hideLoading()
 						uni.showToast({ title: t('epub.noText'), icon: 'none', duration: 2500 })
+						uni.navigateBack()
+						return
+					}
+				} else if (book.format == 'MD') {
+					try {
+						derivedTextPath = await ensureMdText(book)
+					} catch (e) {
+						uni.hideLoading()
+						const msg = e instanceof Error ? e.message : t('bookparse.mdTextFail')
+						uni.showToast({ title: msg, icon: 'none', duration: 2500 })
 						uni.navigateBack()
 						return
 					}
@@ -5132,7 +5142,7 @@
 					await ensureChapterTexts(noteChapterIds())
 				} else {
 					// 整文路径（Web/小程序 / 未拆分的历史书）：整读一次 + 目录缓存命中即免扫描
-					const text = await readTextFile(epubTextPath.length > 0 ? epubTextPath : book.path)
+					const text = await readTextFile(derivedTextPath.length > 0 ? derivedTextPath : book.path)
 					const catalog = loadBookCatalog(text, book.title, book.id, book.size, book.chapterCount)
 					const built = buildChaptersFromCatalog(catalog.chapters, book.hasPreface)
 					loadBookContent(built.chapters, text, built.ranges, built.fileIdx, false)

@@ -853,7 +853,7 @@
 	/** 按当前端唤起文件选择：微信小程序=聊天会话文件（wx.chooseMessageFile），App=系统文件选择器，
 	 * Web=系统文件选择器（IndexedDB 暂存字节）；选择后统一解析入库 */
 
-	/** 点击书籍进入阅读：txt 进文本阅读器，PDF 进原文件渲染页，EPUB 按端进原版 WebView / 文本模式；本设备无正文时先尝试从云端下载（会员），下载失败提示重试、无权限提示重导 */
+	/** 点击书籍进入阅读：txt 进文本阅读器，PDF 进原文件渲染页，EPUB 按端进原版 WebView / 文本模式；本设备无正文时先尝试从云端下载（会员），下载失败提示重试、云端无该书提示缺失、无权限提示重导 */
 
 	// #ifdef MP-WEIXIN
 	/** 微信端 PDF 粗略时长统计（文档查看器返回触发书架 onShow 时结算） */
@@ -891,10 +891,11 @@
 				return
 			}
 			uni.showLoading({ title: t('bookshelf.cloudDownloading') })
-			const ok = await ensureBookLocal(book)
+			const state = await ensureBookLocal(book)
 			uni.hideLoading()
-			if (!ok) {
-				uni.showToast({ title: t('bookshelf.cloudDownloadFail'), icon: 'none', duration: 2500 })
+			if (state != 'ok') {
+				const toast = state == 'missing' ? t('bookshelf.cloudBookMissing') : t('bookshelf.cloudDownloadFail')
+				uni.showToast({ title: toast, icon: 'none', duration: 2500 })
 				return
 			}
 			books.value = loadBooks()
@@ -923,6 +924,21 @@
 			// #ifndef MP-WEIXIN
 			uni.navigateTo({
 				url: '/pages/reading/epubreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		if (book.format == 'MD') {
+			// #ifdef MP-WEIXIN
+			// 小程序无本地 HTML 承载：MD 走派生文本模式（章节口径与富文本页一致）
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/mdreader?bookId=' + book.id
 			})
 			return
 			// #endif

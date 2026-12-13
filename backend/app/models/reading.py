@@ -33,7 +33,7 @@ class UserBook(Base):
     author: Mapped[str] = mapped_column(
         VARCHAR(100), nullable=False, default="", server_default="", comment="作者"
     )
-    format: Mapped[str] = mapped_column(VARCHAR(10), nullable=False, comment="TXT / PDF / EPUB")
+    format: Mapped[str] = mapped_column(VARCHAR(10), nullable=False, comment="TXT / PDF / EPUB / MD")
     size: Mapped[int] = mapped_column(
         BIGINT, nullable=False, default=0, server_default="0", comment="文件字节数"
     )
@@ -196,7 +196,7 @@ class ReadingSession(Base):
         nullable=False,
         default="txt",
         server_default="txt",
-        comment="阅读器类型 txt / pdf / epub",
+        comment="阅读器类型 txt / pdf / epub / md",
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, comment="会话起算时刻（客户端本地时刻）"

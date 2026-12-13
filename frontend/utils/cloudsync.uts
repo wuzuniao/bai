@@ -170,16 +170,22 @@ export async function downloadBook(book : LocalBook) : Promise<void> {
 	setBookFileLocal(book.id, path, buf.byteLength)
 }
 
-/** 打开书籍前确保正文在本机：本地有直接用；本地无从云端下载（成功回写缓存）。返回是否可用 */
-export async function ensureBookLocal(book : LocalBook) : Promise<boolean> {
+/** 本机正文保障结果：ok=可用；missing=云端没有该书；fail=传输/服务异常 */
+export type EnsureLocalResult = 'ok' | 'missing' | 'fail'
+
+/** 打开书籍前确保正文在本机：本地有直接用；本地无从云端下载（成功回写缓存）。返回保障结果 */
+export async function ensureBookLocal(book : LocalBook) : Promise<EnsureLocalResult> {
 	if (book.path.length > 0) {
-		return true
+		return 'ok'
 	}
 	try {
 		await downloadBook(book)
-		return true
+		return 'ok'
 	} catch (e) {
+		if (isCloudMissingError(e)) {
+			return 'missing'
+		}
 		console.warn('云端下载失败', book.title, e)
-		return false
+		return 'fail'
 	}
 }

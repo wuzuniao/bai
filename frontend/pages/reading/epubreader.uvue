@@ -25,7 +25,7 @@
 	 */
 
 	import type { LocalBook } from '@/utils/booksDefs.ts'
-	import { findBook, saveEpubProgress, createReadingClock } from '@/utils/books.uts'
+	import { findBook, saveWebReaderProgress, createReadingClock } from '@/utils/books.uts'
 	import { epubChapterIndexForHref, saveEpubCfi } from '@/utils/epub.uts'
 	import { buildEpubReaderSrc, injectEpubBytes } from '@/utils/epubweb.uts'
 	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
@@ -149,7 +149,7 @@
 			if (percent < 0) {
 				percent = 0
 			}
-			saveEpubProgress(b.id, chapter, percent)
+			saveWebReaderProgress(b.id, chapter, percent)
 			if (chapter >= 0) {
 				b.lastChapter = chapter
 			}
