@@ -119,15 +119,19 @@ class ReadingService:
         self, db: AsyncSession, user_id: int, data: BookCreate
     ) -> tuple[UserBook, bool]:
         """
-        导入登记：同用户同名书复用已有行（跨设备按书名关联），否则新建
+        导入登记：同用户「书名 + 格式」复用已有行（跨设备关联），否则新建
+        （同名不同格式视为不同书籍：正文与进度各自独立）
         :return: (书籍, 是否新建)
         """
         result = await db.execute(
-            select(UserBook).where(UserBook.user_id == user_id, UserBook.title == data.title)
+            select(UserBook).where(
+                UserBook.user_id == user_id,
+                UserBook.title == data.title,
+                UserBook.format == data.format,
+            )
         )
         book = result.scalar_one_or_none()
         if book is not None:
-            book.format = data.format
             # 端能力差异：微信端无法解析页数、加密 PDF 未解锁时页数为 0。
             # 0 值不覆盖已有非 0 记录（避免微信端导入同名书把安卓端已写入的页数/大小清零）
             if data.size > 0 or book.size == 0:
@@ -156,13 +160,16 @@ class ReadingService:
             await db.commit()
             return book, True
         except IntegrityError:
-            # 并发导入同名书的兜底：回滚后按已存在行处理
+            # 并发导入同书同格式的兜底：回滚后按已存在行处理
             await db.rollback()
             result = await db.execute(
-                select(UserBook).where(UserBook.user_id == user_id, UserBook.title == data.title)
+                select(UserBook).where(
+                    UserBook.user_id == user_id,
+                    UserBook.title == data.title,
+                    UserBook.format == data.format,
+                )
             )
             book = result.scalar_one()
-            book.format = data.format
             book.size = data.size
             book.chapter_count = data.chapter_count
             book.has_preface = data.has_preface

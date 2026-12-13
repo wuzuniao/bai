@@ -25,6 +25,6 @@ class CloudBookRequest(BaseModel):
     @classmethod
     def validate_format(cls, v: str) -> str:
         v = SecuritySanitizer.clean_text(v, max_length=10).lower()
-        if v not in ("txt", "pdf"):
-            raise ValueError("仅支持 txt / pdf 格式书籍同步")
+        if v not in ("txt", "pdf", "epub"):
+            raise ValueError("仅支持 txt / pdf / epub 格式书籍同步")
         return v

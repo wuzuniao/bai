@@ -1,0 +1,119 @@
+/**
+ * EPUB WebView 桥接（App 端把原件字节注入网页；H5 端网页自行读 IndexedDB）
+ * --------------------------------------------------------------------------
+ * - 初始进度（目录下标/百分比/spine 下标/书名/href/CFI）全部经 URL query 传入，避免依赖 H5 端不支持的 evalJS
+ * - App 端 byte 注入：readFileSync 整读 → arrayBufferToBase64 → 分块 evalJS（每块 131072 字符，4 的倍数）
+ * - 网页回传消息：安卓/iOS 走 uni-app x 注入的 JS 代理桥 `window.__uniapp_x_.postMessage(JSON 字符串)`
+ *   （原生侧取 JSON 的 data 字段）；**鸿蒙该代理实测不可用**（native proxy object not found），
+ *   改走 uni_modules/wz-webview-bridge 的 ArkWeb WebMessagePort 通道（见 pages/reading/epubreader.uvue）；
+ *   H5 无桥时回退 window.parent.postMessage
+ */
+import type { LocalBook } from './booksDefs.ts'
+import { epubChapterHref, loadEpubCfi, utf8Bytes } from './epub.uts'
+import { t } from './i18n'
+
+/** 单次 evalJS 注入的 base64 字符数（必须为 4 的倍数，保证网页端可逐块 atob） */
+const INJECT_CHUNK_CHARS = 131072
+/** 每次让出事件循环前连续注入的块数 */
+const INJECT_BURST = 8
+
+/** UTF-8 百分号编码（query 值；RFC 3986 非保留字符保持原样） */
+export function encodeQueryValue(value : string) : string {
+	const bytes = utf8Bytes(value)
+	let out = ''
+	for (let i = 0; i < bytes.length; i++) {
+		const b = bytes[i]
+		const keep = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E
+		if (keep) {
+			out += String.fromCharCode(b)
+		} else {
+			const hex = b.toString(16).toUpperCase()
+			out += '%' + (hex.length == 1 ? '0' + hex : hex)
+		}
+	}
+	return out
+}
+
+/** 构建 WebView 阅读页地址（mode: app / h5；书名、进度与 CFI 均经 query 传入） */
+export function buildEpubReaderSrc(book : LocalBook, mode : string) : string {
+	let query = 'bookId=' + book.id.toString() + '&mode=' + mode
+		+ '&chapter=' + book.lastChapter.toString() + '&percent=' + book.lastPercent.toString()
+		// spine 下标（= 目录下标）：href 映射缓存缺失时网页据此恢复上次阅读位置
+		+ '&spine=' + book.lastChapter.toString()
+		+ '&title=' + encodeQueryValue(book.title)
+	const cfi = loadEpubCfi(book.id)
+	if (cfi.length > 0) {
+		query += '&cfi=' + encodeQueryValue(cfi)
+	}
+	if (book.lastChapter >= 0) {
+		const href = epubChapterHref(book.id, book.lastChapter)
+		if (href.length > 0) {
+			query += '&href=' + encodeQueryValue(href)
+		}
+	}
+	// #ifdef WEB
+	// H5 可能部署在 /h5/ 子路径：按 document.baseURI 解析，避免绝对 /static 打到站点根
+	return new URL('static/epub/reader.html?' + query, document.baseURI).toString()
+	// #endif
+	// #ifndef WEB
+	return '/static/epub/reader.html?' + query
+	// #endif
+}
+
+/**
+ * App 端把 EPUB 原件注入 web-view 网页（window.__epubChunk / __epubDone 由 reader.html 提供）。
+ * 不设应用层大小上限；整读 + base64 的内存峰值由设备内存承担，失败由调用方提示。
+ */
+export function injectEpubBytes(webview : any, path : string) : Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		let base64 = ''
+		try {
+			const fsm = uni.getFileSystemManager()
+			// 鸿蒙端 readFileSync 不能传 null（Kotlin 两参约定不适用），省略 encoding 才返回 ArrayBuffer
+			// #ifdef APP-HARMONY
+			const buf = fsm.readFileSync(path) as ArrayBuffer
+			// #endif
+			// #ifndef APP-HARMONY
+			const buf = fsm.readFileSync(path, null) as ArrayBuffer
+			// #endif
+			base64 = uni.arrayBufferToBase64(buf)
+		} catch (e) {
+			reject(new Error(t('epub.readFail')))
+			return
+		}
+		const total = base64.length == 0 ? 0 : Math.ceil(base64.length / INJECT_CHUNK_CHARS)
+		if (total == 0) {
+			// 空文件交给网页报错，避免在这里静默成功
+			try {
+				webview.evalJS('window.__epubDone()')
+				resolve()
+			} catch (e) {
+				reject(new Error(t('epub.readFail')))
+			}
+			return
+		}
+		let index = 0
+		const step = () : void => {
+			try {
+				for (let n = 0; n < INJECT_BURST && index < total; n++) {
+					const start = index * INJECT_CHUNK_CHARS
+					const end = Math.min(start + INJECT_CHUNK_CHARS, base64.length)
+					const part = base64.substring(start, end)
+					webview.evalJS('window.__epubChunk("' + part + '")')
+					index += 1
+				}
+				if (index < total) {
+					setTimeout(() : void => {
+						step()
+					}, 0)
+					return
+				}
+				webview.evalJS('window.__epubDone()')
+				resolve()
+			} catch (e) {
+				reject(new Error(t('epub.openFail')))
+			}
+		}
+		step()
+	})
+}

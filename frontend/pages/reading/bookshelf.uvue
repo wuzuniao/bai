@@ -497,7 +497,7 @@
 		saveBooks(books.value)
 	}
 
-	/** 书架卡片下方的进度文案（txt：未读 / 第 N 章 / 序 / 共 M 章——序章不计入章号与总数；PDF：优先页数进度，页数未知时才用百分比） */
+	/** 书架卡片下方的进度文案（txt：未读 / 第 N 章 / 序 / 共 M 章——序章不计入章号与总数；PDF：优先页数进度；EPUB：百分比） */
 
 	function metaOf(book : LocalBook) : string {
 		if (book.format == 'PDF') {
@@ -514,6 +514,12 @@
 				return tf('bookshelf.metaPdfPage', [page.toString(), book.chapterCount.toString()])
 			}
 			return tf('bookshelf.metaPdfTotal', [book.chapterCount.toString()])
+		}
+		if (book.format == 'EPUB') {
+			if (book.lastReadAt > 0 && book.lastPercent > 0) {
+				return tf('bookshelf.metaEpubRead', [Math.round(book.lastPercent).toString()])
+			}
+			return t('bookshelf.metaEpub')
 		}
 		// 序章不计入章号与总数：有序书 cid=0 为序（展示「序」），正文号=cid、总数减一；无序书正文号=cid+1。
 		// chapterCount 存储含序（存量数据一致），仅展示层按 hasPreface 换算，向后兼容
@@ -847,7 +853,7 @@
 	/** 按当前端唤起文件选择：微信小程序=聊天会话文件（wx.chooseMessageFile），App=系统文件选择器，
 	 * Web=系统文件选择器（IndexedDB 暂存字节）；选择后统一解析入库 */
 
-	/** 点击书籍进入阅读：txt 进文本阅读器，PDF 进原文件渲染页（携带书籍 id）；本设备无正文时先尝试从云端下载（会员），下载失败提示重试、无权限提示重导 */
+	/** 点击书籍进入阅读：txt 进文本阅读器，PDF 进原文件渲染页，EPUB 按端进原版 WebView / 文本模式；本设备无正文时先尝试从云端下载（会员），下载失败提示重试、无权限提示重导 */
 
 	// #ifdef MP-WEIXIN
 	/** 微信端 PDF 粗略时长统计（文档查看器返回触发书架 onShow 时结算） */
@@ -902,6 +908,21 @@
 			// #ifndef MP-WEIXIN
 			uni.navigateTo({
 				url: '/pages/reading/pdfreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		if (book.format == 'EPUB') {
+			// #ifdef MP-WEIXIN
+			// 小程序 web-view 只能加载业务域名网络页：EPUB 走派生文本模式
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/epubreader?bookId=' + book.id
 			})
 			return
 			// #endif

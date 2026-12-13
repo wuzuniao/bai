@@ -2,7 +2,7 @@
 // 正文文件本机必存一份（path 为本机字段，path='' 表示本设备无正文）；
 // 黑铁及以上会员可经书架「云端同步」（utils/cloudsync.uts runBookSync）把正文文件与对象存储互同步，业务库不存文件：
 // 小程序/App 为沙盒文件 uni.env.USER_DATA_PATH/books/，Web 端为 IndexedDB 虚拟键 'webbooks/<id>.<ext>'（见 webfs.uts，键路径与沙盒同构）；
-// 云端按 (用户, 书名) 唯一：重导入同名书复用同一 id，换设备重新导入后进度与笔记按书名自动关联；
+// 云端按 (用户, 书名, 格式) 唯一：重导入同书同格式复用同一 id，换设备重新导入后进度与笔记自动关联；同名不同格式是两本书；
 // 进度/时长均为「本地即时写缓存 + 云端静默跟随」，页面进入时以云端数据覆盖本地缓存
 
 import {
@@ -23,6 +23,7 @@ import { relocateBookNotes, repushBookNotes, thoughtFromCloud, loadSettings } fr
 import { clearBookCatalog } from './bookcatalog.uts'
 import { removeChapterFiles } from './bookchapters.uts'
 import { clearSavedLayouts } from './paginationcache.uts'
+import { clearEpubLocal } from './epubstore'
 import { t, tf } from './i18n'
 // 词典注册（书籍数据层文案）
 import './locales/books.uts'
@@ -137,6 +138,8 @@ export function setBookFileLocal(bookId : number, path : string, size : number) 
 	list[i].size = size
 	saveBooks(list)
 	clearBookCatalog(bookId)
+	// EPUB 派生文本/目录/href 映射按旧正文生成，正文换源后一并作废待重建
+	clearEpubLocal(bookId)
 	removeChapterFiles(bookId)
 	clearSavedLayouts(bookId)
 }
@@ -337,16 +340,43 @@ export function saveBookProgress(bookId : number, p : BookProgress) : void {
 	if (i < 0) {
 		return
 	}
+	const book = list[i]
 	// 原生 scroll-view 的 scrollTop 可为小数（Android 实测 1514.6666），云端进度字段为整型，本地与云端统一取整防上行 422
 	const top = Math.round(p.scrollTop)
-	list[i].lastChapter = p.chapterId
-	list[i].lastPageIndex = p.pageIndex
-	list[i].lastScrollTop = top
-	saveBooks(list)
+	book.lastChapter = p.chapterId
+	book.lastPageIndex = p.pageIndex
+	book.lastScrollTop = top
 	const fields = {} as UTSJSONObject
 	fields['last_chapter'] = p.chapterId
 	fields['last_page_index'] = p.pageIndex
 	fields['last_scroll_top'] = top
+	// EPUB 文本模式：按目录下标换算百分比，供书架展示与 WebView 模式跨端近似恢复
+	if (book.format == 'EPUB' && book.chapterCount > 0 && p.chapterId >= 0) {
+		const pct = Math.min(100, Math.max(1, Math.round((p.chapterId + 1) * 100 / book.chapterCount)))
+		book.lastPercent = pct
+		fields['last_percent'] = pct
+	}
+	saveBooks(list)
+	syncQuiet(updateBookProgress(bookId, fields))
+}
+
+/** EPUB 原版（WebView）进度回写：目录下标 + 百分比；CFI 精确恢复由 utils/epub.uts 本地另存 */
+export function saveEpubProgress(bookId : number, chapterIndex : number, percent : number) : void {
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0) {
+		return
+	}
+	const pct = Math.min(100, Math.max(0, Math.round(percent)))
+	list[i].lastChapter = chapterIndex
+	list[i].lastPercent = pct
+	list[i].lastReadAt = Date.now()
+	saveBooks(list)
+	const fields = {} as UTSJSONObject
+	if (chapterIndex >= 0) {
+		fields['last_chapter'] = chapterIndex
+	}
+	fields['last_percent'] = pct
 	syncQuiet(updateBookProgress(bookId, fields))
 }
 
@@ -425,12 +455,14 @@ export function updateBookReading(bookId : number, chapterId : number, percent :
 
 /** 删除书籍：本地正文与页图缓存清理；deleteCloud 且为云端书籍（id>0）时一并删云端（笔记/书签后端级联 + COS 对象文件，均幂等 best-effort）；缓存列表由调用方过滤后 saveBooks */
 export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
-	if (deleteCloud && book.id > 0 && (book.format == 'TXT' || book.format == 'PDF')) {
+	if (deleteCloud && book.id > 0 && (book.format == 'TXT' || book.format == 'PDF' || book.format == 'EPUB')) {
 		// COS 对象文件同步清理（幂等；失败不影响业务库删除，后端仅告警）
 		syncQuiet(deleteCloudObject(book.title, book.format.toLowerCase()))
 	}
-	// 目录结构缓存随书清理（重导入同名书复用同一 id 时会按文件大小重新校验覆盖）
+	// 目录结构缓存随书清理（重导入同书同格式复用同一 id 时会按文件大小重新校验覆盖）
 	clearBookCatalog(book.id)
+	// EPUB 派生文本 / href 映射 / 本地 CFI 随书清理（原件由下方正文删除处理）
+	clearEpubLocal(book.id)
 	// 分章正文目录与分页排版缓存随书清理（可再生的加速产物，正文换代/删书后不得残留）
 	removeChapterFiles(book.id)
 	clearSavedLayouts(book.id)
@@ -471,7 +503,7 @@ function upsertLocalBook(book : LocalBook) : void {
 }
 
 /**
- * 导入登记响应落地：解析云端完整书籍记录（同用户同名书复用行时含存量进度与笔记状态）
+ * 导入登记响应落地：解析云端完整书籍记录（同用户「书名+格式」复用行时含存量进度与笔记状态）
  * 与本机正文路径合并写入缓存；解析失败返回 null
  */
 export function applyRegisteredBook(data : UTSJSONObject, path : string) : LocalBook | null {
@@ -487,19 +519,19 @@ export function applyRegisteredBook(data : UTSJSONObject, path : string) : Local
 // ==================== 离线导入（未登录先存本地，登录后同步云端） ====================
 
 /**
- * 离线导入分配本地书籍 id：同书名复用已有离线行（对齐云端「同用户书名唯一」语义），
+ * 离线导入分配本地书籍 id：同「书名 + 格式」复用已有离线行（对齐云端唯一键语义），
  * 否则取现有最小 id 再减一（负数与云端正数 id 天然隔离）。仅计算不落库，正文文件据此命名
  */
-export function nextPendingBookId(title : string) : number {
+export function nextPendingBookId(title : string, format : string) : number {
 	const list = loadBooks()
 	for (let i = 0; i < list.length; i++) {
-		if (list[i].id < 0 && list[i].title == title) {
+		if (list[i].id < 0 && list[i].title == title && list[i].format == format) {
 			return list[i].id
 		}
 	}
-	// 同书名已有云端行（本设备无离线行）：复用其 id 合并为一本（置 dirty，登录后回补离线进度与笔记）
+	// 同「书名 + 格式」已有云端行（本设备无离线行）：复用其 id 合并为一本（置 dirty，登录后回补离线进度与笔记）
 	for (let i = 0; i < list.length; i++) {
-		if (list[i].id > 0 && list[i].title == title) {
+		if (list[i].id > 0 && list[i].title == title && list[i].format == format) {
 			return list[i].id
 		}
 	}
@@ -512,13 +544,13 @@ export function nextPendingBookId(title : string) : number {
 	return minId - 1
 }
 
-/** 离线导入落地：元数据仅存本地缓存（登录后由 syncPendingBooks 注册云端），按书名复用离线行 */
-export function applyPendingImport(title : string, format : string, size : number, chapterCount : number, hasPreface : boolean, path : string) : void {
+/** 离线导入落地：元数据仅存本地缓存（登录后由 syncPendingBooks 注册云端），按「书名 + 格式」复用离线行 */
+export function applyPendingImport(title : string, format : string, size : number, chapterCount : number, hasPreface : boolean, path : string, author : string = '') : void {
 	const list = loadBooks()
 	for (let i = 0; i < list.length; i++) {
 		const book = list[i]
-		if (book.id < 0 && book.title == title) {
-			book.format = format
+		if (book.id < 0 && book.title == title && book.format == format) {
+			book.author = author
 			book.size = size
 			book.chapterCount = chapterCount
 			book.hasPreface = hasPreface
@@ -526,10 +558,10 @@ export function applyPendingImport(title : string, format : string, size : numbe
 			saveBooks(list)
 			return
 		}
-		// 同书名云端行（进度为云端/本机缓存现值）：合并为一本——正文指向新导入文件，
+		// 同「书名 + 格式」云端行（进度为云端/本机缓存现值）：合并为一本——正文指向新导入文件，
 		// 置 dirty 待登录回补离线改动（进度保留现值，离线阅读从既有进度继续）
-		if (book.id > 0 && book.title == title) {
-			book.format = format
+		if (book.id > 0 && book.title == title && book.format == format) {
+			book.author = author
 			book.size = size
 			book.chapterCount = chapterCount
 			book.hasPreface = hasPreface
@@ -541,9 +573,9 @@ export function applyPendingImport(title : string, format : string, size : numbe
 	}
 	// 新增离线书插到书架最前（对齐云端「新增书置顶」语义：最后添加的第一行第一个）
 	list.unshift({
-		id: nextPendingBookId(title),
+		id: nextPendingBookId(title, format),
 		title: title,
-		author: '',
+		author: author,
 		format: format,
 		path: path,
 		size: size,
@@ -580,7 +612,17 @@ export function discardSandboxFile(path : string) : void {
 export function discardCrossFormatFile(bodyPath : string, ext : string) : void {
 	const dot = bodyPath.lastIndexOf('.')
 	const base = dot >= 0 ? bodyPath.substring(0, dot) : bodyPath
-	discardSandboxFile(base + '.' + (ext == 'txt' ? 'pdf' : 'txt'))
+	// 同名不同格式已拆分为不同 id，此处仅清理历史残留（同 id 的其余格式文件）
+	const all = ['txt', 'pdf', 'epub']
+	for (let i = 0; i < all.length; i++) {
+		if (all[i] != ext) {
+			discardSandboxFile(base + '.' + all[i])
+		}
+	}
+	// EPUB 派生文本只在当前书不是 EPUB 时清理
+	if (ext != 'epub') {
+		discardSandboxFile(base + '.epub.txt')
+	}
 }
 
 /**
@@ -670,6 +712,11 @@ async function migratePendingBook(book : LocalBook, data : UTSJSONObject) : Prom
 		removeChapterFiles(newId)
 		clearSavedLayouts(book.id)
 		clearSavedLayouts(newId)
+		// EPUB 派生文本/目录/href 映射按 id 命名：迁 id 后清掉，首次开书由 ensureEpubText 重新生成
+		clearEpubLocal(book.id)
+		clearEpubLocal(newId)
+		clearBookCatalog(book.id)
+		clearBookCatalog(newId)
 		// #ifndef WEB
 		try {
 			uni.getFileSystemManager().rmdirSync(uni.env.USER_DATA_PATH + '/pdf_cache/' + book.id, true)
@@ -721,7 +768,7 @@ async function syncPendingBooks() : Promise<void> {
 	for (let i = 0; i < pending.length; i++) {
 		const book = pending[i]
 		try {
-			const res = await registerBook(book.title, book.format, book.size, book.chapterCount, book.hasPreface)
+			const res = await registerBook(book.title, book.format, book.size, book.chapterCount, book.hasPreface, book.author)
 			if (res.code == 0 && res.data != null) {
 				await migratePendingBook(book, res.data!)
 			}

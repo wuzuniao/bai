@@ -48,7 +48,7 @@ async def create_book(
     user_id: int = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """导入登记：同用户同名书复用已有行（跨设备按书名关联），否则新建"""
+    """导入登记：同用户「书名+格式」复用已有行（跨设备关联），否则新建"""
     book, created = await svc.register_book(db, user_id, data)
     return response_service.ok({"created": created, **svc.book_to_dict(book)})
 

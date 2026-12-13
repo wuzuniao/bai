@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob: data:; font-src 'self' blob: data:; script-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:;">
+<title>EPUB</title>
+<style>
+	:root {
+		--bg: #f7f4ec;
+		--fg: #1a1a1a;
+		--bar: rgba(247, 244, 236, 0.96);
+		--line: rgba(0, 0, 0, 0.08);
+		--accent: #5b6b5a;
+	}
+	body.dark {
+		--bg: #111;
+		--fg: #d8d8d8;
+		--bar: rgba(17, 17, 17, 0.96);
+		--line: rgba(255, 255, 255, 0.12);
+		--accent: #9fb39e;
+	}
+	* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+	html, body { height: 100%; margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+	body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif; overflow: hidden; }
+	#app { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+	#topbar {
+		position: absolute; top: 0; left: 0; right: 0;
+		display: flex; align-items: center; gap: 8px;
+		padding: calc(env(safe-area-inset-top) + 8px) 12px 8px 12px;
+		background: var(--bar); border-bottom: 1px solid var(--line); z-index: 20;
+		transition: transform 0.2s ease, opacity 0.2s ease;
+	}
+	#bottombar {
+		position: absolute; bottom: 0; left: 0; right: 0;
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px) 12px;
+		background: var(--bar); border-top: 1px solid var(--line); z-index: 20;
+		transition: transform 0.2s ease, opacity 0.2s ease;
+	}
+	/* 控制栏为浮层：默认隐藏，单击正文切换；隐藏时移出屏幕且不拦截触摸 */
+	body.bars-hidden #topbar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+	body.bars-hidden #bottombar { transform: translateY(100%); opacity: 0; pointer-events: none; }
+	button {
+		background: transparent; border: 0; color: var(--fg); font-size: 15px;
+		padding: 8px 10px; border-radius: 8px; min-width: 40px;
+	}
+	button:active { background: rgba(128, 128, 128, 0.18); }
+	/* 返回键与 PDF 阅读页同款：32px 方形点击区 + 25px 线性箭头，无背景 */
+	#backBtn {
+		width: 32px; height: 32px; min-width: 32px; padding: 0;
+		display: flex; align-items: center; justify-content: center;
+	}
+	#backBtn svg { width: 25px; height: 25px; display: block; }
+	#title {
+		flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+		font-size: 15px; font-weight: 600; text-align: center;
+	}
+	#viewer { flex: 1; position: relative; overflow: hidden; background: var(--bg); }
+	#progress { font-size: 13px; color: var(--fg); opacity: 0.72; min-width: 52px; text-align: center; }
+	#tocDrawer {
+		position: fixed; top: 0; bottom: 0; left: 0; width: 82%; max-width: 360px;
+		background: var(--bg); z-index: 40; transform: translateX(-102%);
+		transition: transform 0.22s ease; display: flex; flex-direction: column;
+		box-shadow: 8px 0 24px rgba(0, 0, 0, 0.18);
+	}
+	#tocDrawer.open { transform: translateX(0); }
+	#tocHead { flex: none; padding: calc(env(safe-area-inset-top) + 14px) 16px 10px 16px; font-weight: 600; border-bottom: 1px solid var(--line); }
+	#tocList { flex: 1; overflow-y: auto; padding: 8px 0 24px 0; -webkit-overflow-scrolling: touch; }
+	.toc-item { display: block; width: 100%; text-align: left; padding: 11px 16px; font-size: 14px; line-height: 1.45; color: var(--fg); }
+	.toc-item.active { color: var(--accent); font-weight: 600; }
+	#mask {
+		position: fixed; inset: 0; background: rgba(0, 0, 0, 0.32); z-index: 30; display: none;
+	}
+	#mask.open { display: block; }
+	#settings {
+		position: absolute; right: 12px; top: calc(env(safe-area-inset-top) + 60px); z-index: 25; display: none;
+		background: var(--bar); border: 1px solid var(--line); border-radius: 12px;
+		padding: 10px; gap: 8px; align-items: center; box-shadow: 0 8px 24px rgba(0,0,0,0.16);
+	}
+	#settings.open { display: flex; }
+	#settings button { border: 1px solid var(--line); }
+	#overlay {
+		position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center;
+		background: var(--bg); padding: 28px; text-align: center;
+	}
+	#overlay.open { display: flex; }
+	#overlayText { font-size: 15px; line-height: 1.7; max-width: 320px; word-break: break-word; }
+	#loading {
+		position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+		background: var(--bg); font-size: 15px; color: var(--fg); opacity: 0.9;
+	}
+	#loading.hide { display: none; }
+	.epub-container { background: transparent !important; }
+</style>
+</head>
+<body class="bars-hidden">
+<div id="app">
+	<div id="topbar">
+		<button id="backBtn" aria-label="back">
+			<!-- 与 PDF 阅读页同款返回箭头（stroke 取 currentColor，跟随明暗主题） -->
+			<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+				<path d="M15.9 12H8.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+				<path d="M12.3 15.9l-4.2-3.9 4.2-3.9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+			</svg>
+		</button>
+		<div id="title">EPUB</div>
+		<button id="tocBtn">目录</button>
+		<button id="settingsBtn">Aa</button>
+	</div>
+	<div id="viewer"></div>
+	<div id="settings">
+		<button id="fontMinus">A-</button>
+		<button id="fontPlus">A+</button>
+		<button id="themeBtn">浅色</button>
+	</div>
+	<div id="bottombar">
+		<button id="prevBtn">上一页</button>
+		<div id="progress">0%</div>
+		<button id="nextBtn">下一页</button>
+	</div>
+	<div id="mask"></div>
+	<div id="tocDrawer">
+		<div id="tocHead">目录</div>
+		<div id="tocList"></div>
+	</div>
+	<div id="loading">正在打开 EPUB...</div>
+	<div id="overlay"><div id="overlayText"></div></div>
+</div>
+<script src="./epubjs/jszip.min.js"></script>
+<script src="./epubjs/epub.min.js"></script>
+<script>
+(function () {
+	'use strict';
+
+	var query = new URLSearchParams(window.location.search);
+	var bookId = query.get('bookId') || '';
+	var mode = query.get('mode') || 'h5';
+	var initPercent = parseInt(query.get('percent') || '0', 10);
+	var initCfi = query.get('cfi') || '';
+	var initHref = query.get('href') || '';
+	// spine 下标（目录下标与 spine 一一对齐）：href 映射缓存缺失时用它恢复位置
+	var initSpine = parseInt(query.get('spine') || '-1', 10);
+	var initTitle = query.get('title') || '';
+
+	var book = null;
+	var rendition = null;
+	var toc = [];
+	var chunks = [];
+	var totalBytes = 0;
+	var opened = false;
+	var started = false;
+	var lastRelocatedAt = 0;
+	var relocateTimer = 0;
+	var pendingRelocate = null;
+
+	var loadingEl = document.getElementById('loading');
+	var overlayEl = document.getElementById('overlay');
+	var overlayTextEl = document.getElementById('overlayText');
+	var titleEl = document.getElementById('title');
+	var progressEl = document.getElementById('progress');
+	var tocDrawerEl = document.getElementById('tocDrawer');
+	var tocListEl = document.getElementById('tocList');
+	var maskEl = document.getElementById('mask');
+	var settingsEl = document.getElementById('settings');
+	var themeBtn = document.getElementById('themeBtn');
+
+	var fontSize = parseInt(window.localStorage.getItem('epub_font_size') || '18', 10);
+	if (isNaN(fontSize) || fontSize < 12 || fontSize > 36) { fontSize = 18; }
+	var dark = window.localStorage.getItem('epub_theme') === 'dark';
+
+	var barsVisible = false;
+	var bridgePort = null;
+
+	// App-Harmony：原生经 ArkWeb 数据通道（WebMessagePort）下发消息端口。
+	// web-view 自带注入的 window.__uniapp_x_ 代理在本机实测不可用（hilog: native proxy object not found），
+	// 故鸿蒙端以该端口为唯一可靠通道；收到端口后立即通知原生可以开始注入书籍数据。
+	window.addEventListener('message', function (evt) {
+		try {
+			var ports = evt.ports;
+			if (!ports || ports.length == 0) { return; }
+			var port = ports[0];
+			if (port == null) { return; }
+			bridgePort = port;
+			if (typeof port.start === 'function') { port.start(); }
+			post({ type: 'ready' });
+		} catch (e) {}
+	});
+
+	function post(msg) {
+		// App-Harmony：WebMessagePort 数据通道（端口未就绪时走下方各级兜底）
+		try {
+			if (bridgePort != null && typeof bridgePort.postMessage === 'function') {
+				bridgePort.postMessage(JSON.stringify(msg));
+				return;
+			}
+		} catch (e) {}
+		// 其余 App 端：uni-app x 注入的 JS 代理桥（参数必须是 JSON 字符串，原生侧取 .data）
+		try {
+			if (window.__uniapp_x_ && typeof window.__uniapp_x_.postMessage === 'function') {
+				window.__uniapp_x_.postMessage(JSON.stringify({ data: msg }));
+				return;
+			}
+		} catch (e) {}
+		// H5：web-view 为 iframe，优先回传父窗口（原生页面监听 message）
+		try {
+			if (window.parent && window.parent !== window) {
+				window.parent.postMessage(msg, '*');
+				return;
+			}
+		} catch (e) {}
+		// 旧版 uni.webview SDK 兜底
+		try {
+			if (window.uni && window.uni.webView && typeof window.uni.webView.postMessage === 'function') {
+				window.uni.webView.postMessage({ data: msg });
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.uni && typeof window.uni.postMessage === 'function') {
+				window.uni.postMessage({ data: msg });
+			}
+		} catch (e) {}
+	}
+
+	function setBarsVisible(visible) {
+		barsVisible = visible;
+		document.body.classList.toggle('bars-hidden', !visible);
+		if (!visible) {
+			settingsEl.classList.remove('open');
+		}
+	}
+
+	function toggleBars() {
+		setBarsVisible(!barsVisible);
+	}
+
+	function showLoading(text) {
+		loadingEl.textContent = text || '正在打开 EPUB...';
+		loadingEl.classList.remove('hide');
+	}
+	function hideLoading() {
+		loadingEl.classList.add('hide');
+	}
+	function showError(message) {
+		hideLoading();
+		overlayTextEl.textContent = message || 'EPUB 打开失败';
+		overlayEl.classList.add('open');
+		post({ type: 'error', message: message || 'EPUB open failed' });
+	}
+
+	function applyTheme() {
+		document.body.classList.toggle('dark', dark);
+		themeBtn.textContent = dark ? '深色' : '浅色';
+		if (rendition == null) { return; }
+		try {
+			rendition.themes.fontSize(fontSize + 'px');
+			rendition.themes.override('color', dark ? '#d8d8d8' : '#1a1a1a');
+			rendition.themes.override('background', dark ? '#111111' : '#f7f4ec');
+		} catch (e) {}
+	}
+
+	/** 阅读进度（0-100）：locations 生成后才认 epub.js 的 percentage，否则按「章节序号 + 章内滚动比例」换算 */
+	function progressFromLocation(location) {
+		var start = location.start;
+		var hasLocations = false;
+		try {
+			hasLocations = book.locations != null && book.locations.length() > 0;
+		} catch (e) {
+			hasLocations = false;
+		}
+		// 注意：未生成 locations 时 epub.js 仍会给出 percentage=0（percentageFromLocation 空数据返回 0），
+		// 直接采信会让进度恒为 0，必须先判 locations 是否有数据
+		if (hasLocations && typeof start.percentage === 'number') {
+			return Math.round(start.percentage * 100);
+		}
+		var total = 0;
+		try {
+			total = book.spine.spineItems.length;
+		} catch (e) {
+			total = 0;
+		}
+		var idx = typeof start.index === 'number' ? start.index : -1;
+		if (total <= 0 || idx < 0) { return 0; }
+		// displayed.page/total 是 epub.js 按视口高对本章分页后的位置，scrolled-doc 下随滚动变化
+		var within = 0;
+		var d = start.displayed;
+		if (d && typeof d.total === 'number' && d.total > 1 && typeof d.page === 'number' && d.page > 0) {
+			within = (d.page - 1) / (d.total - 1);
+			if (within < 0) { within = 0; }
+			if (within > 1) { within = 1; }
+		}
+		return Math.round(((idx + within) / total) * 100);
+	}
+
+	/** 回传进度落库：滚动中合并（800ms 静默后提交），连续滚动最多每 3s 提交一次，避免高频写缓存/发请求 */
+	function queueRelocate(payload) {
+		pendingRelocate = payload;
+		if (relocateTimer) { clearTimeout(relocateTimer); }
+		var wait = Date.now() - lastRelocatedAt > 3000 ? 0 : 800;
+		relocateTimer = setTimeout(function () {
+			relocateTimer = 0;
+			lastRelocatedAt = Date.now();
+			var payloadToSend = pendingRelocate;
+			pendingRelocate = null;
+			if (payloadToSend) { post(payloadToSend); }
+		}, wait);
+	}
+
+	function onRelocated(location) {
+		try {
+			if (location == null || location.start == null) { return; }
+			var href = location.start.href || '';
+			var cfi = location.start.cfi || '';
+			// spine 下标：宿主在 href→目录映射缺失时用它落库并恢复位置
+			var spineIndex = typeof location.start.index === 'number' ? location.start.index : -1;
+			var pct = progressFromLocation(location);
+			if (pct < 0) { pct = 0; }
+			if (pct > 100) { pct = 100; }
+			progressEl.textContent = pct + '%';
+			queueRelocate({ type: 'relocated', href: href, cfi: cfi, index: spineIndex, percent: pct });
+		} catch (e) {}
+	}
+
+	function renderTocItems(items, depth) {
+		if (!items || !items.length) { return; }
+		for (var i = 0; i < items.length; i++) {
+			var item = items[i];
+			var btn = document.createElement('button');
+			btn.className = 'toc-item';
+			btn.style.paddingLeft = (16 + depth * 16) + 'px';
+			btn.textContent = item.label || '';
+			(function (target) {
+				btn.addEventListener('click', function () {
+					closeToc();
+					if (target && rendition) {
+						rendition.display(target).catch(function () {});
+					}
+				});
+			})(item.href);
+			tocListEl.appendChild(btn);
+			if (item.subitems && item.subitems.length) {
+				renderTocItems(item.subitems, depth + 1);
+			}
+		}
+	}
+
+	function openToc() {
+		tocDrawerEl.classList.add('open');
+		maskEl.classList.add('open');
+	}
+	function closeToc() {
+		tocDrawerEl.classList.remove('open');
+		maskEl.classList.remove('open');
+	}
+
+	function installContentHooks(contents) {
+		try {
+			var doc = contents.document;
+			if (doc == null) { return; }
+			try {
+				doc.body.style.webkitUserSelect = 'none';
+				doc.body.style.userSelect = 'none';
+			} catch (e) {}
+			// 外链拦截 + 单击正文切换控制栏（链接点击不切换，交给 epub.js 自身处理）
+			doc.addEventListener('click', function (e) {
+				var target = e.target;
+				var anchor = target && target.closest ? target.closest('a') : null;
+				if (anchor) {
+					var href = anchor.getAttribute('href') || '';
+					if (/^https?:|^\/\//i.test(href)) {
+						e.preventDefault();
+						post({ type: 'link', href: href });
+					}
+					return;
+				}
+				toggleBars();
+			}, true);
+			doc.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+		} catch (e) {}
+	}
+
+	function openBook(buffer) {
+		if (opened) { return; }
+		opened = true;
+		showLoading('正在排版...');
+		try {
+			book = ePub(buffer, { allowScriptedContent: false });
+		} catch (e) {
+			showError('EPUB 解析失败：' + (e && e.message ? e.message : ''));
+			return;
+		}
+		book.ready.then(function () {
+			var metaTitle = '';
+			try {
+				var meta = book.packaging && book.packaging.metadata ? book.packaging.metadata : null;
+				metaTitle = meta && meta.title ? String(meta.title) : '';
+			} catch (e) {}
+			updateTitle(metaTitle);
+			var navReady = book.loaded.navigation.then(function (nav) {
+				toc = (nav && nav.toc) ? nav.toc : [];
+				renderTocItems(toc, 0);
+			}).catch(function () {});
+			return navReady.then(function () {
+				var fixedLayout = false;
+				try {
+					var md = book.packaging && book.packaging.metadata ? book.packaging.metadata : null;
+					fixedLayout = !!(md && md.layout === 'pre-paginated');
+				} catch (e) {}
+				rendition = book.renderTo('viewer', {
+					width: '100%',
+					height: '100%',
+					flow: fixedLayout ? 'paginated' : 'scrolled-doc',
+					spread: fixedLayout ? 'auto' : 'none'
+				});
+				rendition.themes.default({
+					'body': { 'padding': '0 6% !important', 'line-height': '1.7 !important' }
+				});
+				applyTheme();
+				rendition.hooks.content.register(installContentHooks);
+				rendition.on('relocated', onRelocated);
+				var target = initCfi || initHref;
+				if (!target && initSpine >= 0) {
+					// 无 CFI / href 时按 spine 下标定位（兼容 href 映射缓存缺失的历史书）
+					try {
+						var section = book.spine.get(initSpine);
+						if (section != null && section.href) { target = section.href; }
+					} catch (e) {}
+				}
+				var display = target ? rendition.display(target) : rendition.display();
+				return display.catch(function () {
+					// CFI/href 失效时退到 spine 下标，再不行才回首页
+					var fallback = initHref;
+					if (!fallback && initSpine >= 0) {
+						try {
+							var sec = book.spine.get(initSpine);
+							if (sec != null && sec.href) { fallback = sec.href; }
+						} catch (e) {}
+					}
+					if (fallback) {
+						return rendition.display(fallback).catch(function () {
+							return rendition.display();
+						});
+					}
+					return rendition.display();
+				});
+			});
+		}).then(function () {
+			hideLoading();
+			post({ type: 'ready' });
+		}).catch(function (e) {
+			showError('EPUB 打开失败：' + (e && e.message ? e.message : ''));
+		});
+	}
+
+	function loadFromIndexedDb() {
+		return new Promise(function (resolve, reject) {
+			var req = window.indexedDB.open('bai_webfs', 1);
+			req.onupgradeneeded = function () {
+				var db = req.result;
+				if (!db.objectStoreNames.contains('files')) {
+					db.createObjectStore('files');
+				}
+			};
+			req.onerror = function () { reject(req.error || new Error('indexedDB open failed')); };
+			req.onsuccess = function () {
+				var db = req.result;
+				try {
+					var tx = db.transaction('files', 'readonly');
+					var getReq = tx.objectStore('files').get('webbooks/' + bookId + '.epub');
+					getReq.onsuccess = function () {
+						if (getReq.result == null) {
+							reject(new Error('EPUB file missing'));
+						} else {
+							resolve(getReq.result);
+						}
+					};
+					getReq.onerror = function () { reject(getReq.error || new Error('read failed')); };
+				} catch (e) {
+					reject(e);
+				}
+			};
+		});
+	}
+
+	window.__epubChunk = function (base64) {
+		if (started) { return; }
+		try {
+			var bin = window.atob(base64);
+			var arr = new Uint8Array(bin.length);
+			for (var i = 0; i < bin.length; i++) {
+				arr[i] = bin.charCodeAt(i);
+			}
+			chunks.push(arr);
+			totalBytes += arr.length;
+		} catch (e) {
+			showError('EPUB 数据解码失败');
+		}
+	};
+
+	window.__epubDone = function () {
+		if (started) { return; }
+		started = true;
+		var all = new Uint8Array(totalBytes);
+		var offset = 0;
+		for (var i = 0; i < chunks.length; i++) {
+			all.set(chunks[i], offset);
+			offset += chunks[i].length;
+		}
+		chunks = [];
+		openBook(all.buffer);
+	};
+
+	document.getElementById('backBtn').addEventListener('click', function () {
+		post({ type: 'back' });
+	});
+	document.getElementById('tocBtn').addEventListener('click', function () {
+		settingsEl.classList.remove('open');
+		openToc();
+	});
+	document.getElementById('settingsBtn').addEventListener('click', function () {
+		settingsEl.classList.toggle('open');
+	});
+	document.getElementById('fontMinus').addEventListener('click', function () {
+		fontSize = Math.max(12, fontSize - 2);
+		window.localStorage.setItem('epub_font_size', String(fontSize));
+		applyTheme();
+	});
+	document.getElementById('fontPlus').addEventListener('click', function () {
+		fontSize = Math.min(36, fontSize + 2);
+		window.localStorage.setItem('epub_font_size', String(fontSize));
+		applyTheme();
+	});
+	themeBtn.addEventListener('click', function () {
+		dark = !dark;
+		window.localStorage.setItem('epub_theme', dark ? 'dark' : 'light');
+		applyTheme();
+	});
+	document.getElementById('prevBtn').addEventListener('click', function () {
+		if (rendition) { rendition.prev(); }
+	});
+	document.getElementById('nextBtn').addEventListener('click', function () {
+		if (rendition) { rendition.next(); }
+	});
+	maskEl.addEventListener('click', function () {
+		closeToc();
+		settingsEl.classList.remove('open');
+	});
+	document.addEventListener('click', function (e) {
+		if (!settingsEl.contains(e.target) && e.target.id !== 'settingsBtn') {
+			settingsEl.classList.remove('open');
+		}
+	}, true);
+
+	// 标题优先取宿主下发的书名（书架书名），缺失时回退 EPUB 元数据书名
+	function updateTitle(metaTitle) {
+		var name = initTitle.length > 0 ? initTitle : (metaTitle || '');
+		titleEl.textContent = name.length > 0 ? name : 'EPUB';
+		document.title = titleEl.textContent;
+	}
+
+	updateTitle('');
+	progressEl.textContent = (initPercent > 0 ? initPercent : 0) + '%';
+	document.body.classList.toggle('dark', dark);
+	themeBtn.textContent = dark ? '深色' : '浅色';
+	// 正文容器空白区（iframe 之外，含 epub.js 的 .epub-container）同样支持单击切换控制栏；
+	// iframe 内部的点击不会冒泡到此处，由 installContentHooks 处理，不会重复切换
+	document.getElementById('viewer').addEventListener('click', function () {
+		toggleBars();
+	});
+
+	if (mode === 'h5') {
+		if (!bookId) {
+			showError('缺少书籍参数');
+		} else {
+			loadFromIndexedDb().then(function (buf) {
+				openBook(buf);
+			}).catch(function (e) {
+				showError('EPUB 文件读取失败：' + (e && e.message ? e.message : ''));
+			});
+		}
+	} else {
+		showLoading('等待书籍数据...');
+		post({ type: 'ready' });
+	}
+})();
+</script>
+</body>
+</html>

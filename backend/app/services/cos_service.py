@@ -395,7 +395,7 @@ class CosService:
             if dot <= 0:
                 continue  # 无扩展名，非书籍对象
             fmt = name[dot + 1 :].upper()
-            if fmt not in ("TXT", "PDF"):
+            if fmt not in ("TXT", "PDF", "EPUB"):
                 continue  # 仅收录书籍对象
             items.append(
                 {

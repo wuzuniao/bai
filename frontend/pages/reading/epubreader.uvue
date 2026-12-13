@@ -1,0 +1,308 @@
+<template>
+	<view class="epub-page">
+		<!-- 全屏 WebView：页内自绘顶栏/底栏/目录；App 端由原生注入 EPUB 字节，H5 端网页自读 IndexedDB -->
+		<web-view
+			id="epub-webview"
+			ref="webviewRef"
+			:src="webViewSrc"
+			:disable-user-select-menu="true"
+			@message="onWebMessage"
+			@error="onWebError"
+			@load="onWebLoad"
+		></web-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	/**
+	 * EPUB 原版阅读页（仅 App / H5；微信小程序由书架直接进 reader.uvue 文本模式）
+	 * --------------------------------------------------------------------------
+	 * - WebView 页内负责排版/目录/字号/主题；原生只做字节注入、进度落库、返回与失败兜底
+	 * - 网页→原生消息：安卓/iOS 走 web-view 注入的 window.__uniapp_x_ 代理；鸿蒙该代理不可用
+	 *   （hilog: native proxy object not found），改经 wz-webview-bridge 的 ArkWeb WebMessagePort 通道
+	 * - 失败（内存/解析/加载）提供「重试 / 以文本模式打开」两个出口，不自动切换
+	 * - 进度口径：目录下标（与文本模式共用）+ 百分比；CFI 仅本地保存用于同端精确恢复
+	 */
+
+	import type { LocalBook } from '@/utils/booksDefs.ts'
+	import { findBook, saveEpubProgress, createReadingClock } from '@/utils/books.uts'
+	import { epubChapterIndexForHref, saveEpubCfi } from '@/utils/epub.uts'
+	import { buildEpubReaderSrc, injectEpubBytes } from '@/utils/epubweb.uts'
+	import { t } from '@/utils/i18n'
+	import '@/utils/locales/epub.uts'
+	import '@/utils/locales/reader.uts'
+	import '@/utils/locales/bookshelf.uts'
+	// #ifdef APP-HARMONY
+	// 鸿蒙 web-view 的消息通道：注入式 __uniapp_x_ 代理在本机 runtime 不可用（原生查不到注册对象），
+	// 改用 ArkWeb WebMessagePort 双向通道（网页侧在 window message 里取 event.ports[0]）
+	import { bindWebMessagePort, closeWebMessagePort } from '@/uni_modules/wz-webview-bridge'
+	// #endif
+
+	const webViewSrc = ref('')
+	const bookId = ref(0)
+	const book = ref<LocalBook | null>(null)
+	// 平台边界：web-view 为内置元素，模板 ref 取元素实例（evalJS/reload 为原生能力）
+	const webviewRef = ref<any | null>(null)
+	const clock = createReadingClock('epub')
+	let injected = false
+
+	function backToShelf() : void {
+		uni.navigateBack()
+	}
+
+	function openTextMode() : void {
+		uni.redirectTo({
+			url: '/pages/reading/reader?bookId=' + bookId.value.toString()
+		})
+	}
+
+	function showOpenError(message : string) : void {
+		uni.showModal({
+			title: t('epub.openFail'),
+			content: message,
+			cancelText: t('epub.textFallback'),
+			confirmText: t('epub.retry'),
+			success: (res) => {
+				if (res.confirm) {
+					injected = false
+					// #ifdef WEB
+					const b = book.value
+					if (b != null) {
+						// H5 无 evalJS：换 src（加时间戳）重建 iframe，由网页重新读 IndexedDB
+						webViewSrc.value = buildEpubReaderSrc(b, 'h5') + '&_r=' + Date.now().toString()
+					}
+					// #endif
+					// #ifndef WEB
+					const wv = webviewRef.value
+					if (wv != null) {
+						wv.reload()
+					}
+					// #endif
+				} else {
+					openTextMode()
+				}
+			}
+		})
+	}
+
+	function injectBytes() : void {
+		if (injected) {
+			return
+		}
+		const b = book.value
+		if (b == null) {
+			return
+		}
+		if (b.path.length == 0) {
+			showOpenError(t('bookshelf.fileMissing'))
+			return
+		}
+		const wv = webviewRef.value
+		if (wv == null) {
+			return
+		}
+		injected = true
+		injectEpubBytes(wv, b.path).catch((e : any) : void => {
+			injected = false
+			showOpenError(e instanceof Error ? e.message : t('epub.openFail'))
+		})
+	}
+
+	function onWebError(e : any) : void {
+		const detail = e.detail
+		let msg = t('epub.openFail')
+		if (detail != null) {
+			const errMsg = detail['errMsg']
+			if (errMsg != null) {
+				msg = errMsg.toString()
+			}
+		}
+		showOpenError(msg)
+	}
+
+	function handleMessage(msg : UTSJSONObject) : void {
+		const type = msg.getString('type') ?? ''
+		if (type == 'ready') {
+			// #ifndef WEB
+			injectBytes()
+			// #endif
+			return
+		}
+		if (type == 'relocated') {
+			const b = book.value
+			if (b == null) {
+				return
+			}
+			const href = msg.getString('href') ?? ''
+			const cfi = msg.getString('cfi') ?? ''
+			const rawPercent = msg.getNumber('percent')
+			const idx = epubChapterIndexForHref(b.id, href)
+			const rawIndex = msg.getNumber('index') ?? -1
+			// href→目录映射缺失（历史书未存 href 表）时用网页回传的 spine 下标落库，保证下次可恢复到原位
+			const chapter = idx >= 0 ? idx : (rawIndex >= 0 ? Math.round(rawIndex) : b.lastChapter)
+			// 网页已按「章节序号 + 章内滚动比例」算出百分比（0 是书首的合法值）；仅旧版网页缺该字段时按目录下标兜底
+			let percent = rawPercent ?? -1
+			if (percent < 0 && chapter >= 0 && b.chapterCount > 0) {
+				percent = Math.round((chapter + 1) * 100 / b.chapterCount)
+			}
+			if (percent < 0) {
+				percent = 0
+			}
+			saveEpubProgress(b.id, chapter, percent)
+			if (chapter >= 0) {
+				b.lastChapter = chapter
+			}
+			b.lastPercent = Math.round(percent)
+			if (cfi.length > 0) {
+				saveEpubCfi(b.id, cfi)
+			}
+			clock.onActive(b.id)
+			return
+		}
+		if (type == 'back') {
+			backToShelf()
+			return
+		}
+		if (type == 'error') {
+			showOpenError(msg.getString('message') ?? t('epub.openFail'))
+			return
+		}
+		if (type == 'link') {
+			uni.showToast({ title: t('epub.externalLinkBlocked'), icon: 'none' })
+			return
+		}
+	}
+
+	// #ifdef APP-HARMONY
+	/** 建鸿蒙消息端口（每次网页加载都要重建：旧端口随页面上下文失效） */
+	function setupHarmonyBridge() : void {
+		const wv = webviewRef.value
+		if (wv == null) {
+			return
+		}
+		bindWebMessagePort(wv as UniElement, (payload : string) : void => {
+			try {
+				const msg = JSON.parse<UTSJSONObject>(payload)
+				if (msg != null) {
+					handleMessage(msg!)
+				}
+			} catch (e) {
+			}
+		})
+	}
+	// #endif
+
+	function onWebLoad(e : any) : void {
+		// #ifdef APP-HARMONY
+		// 只对主页面（reader.html）重建端口：EPUB 章节 iframe 的加载不能带走已有端口
+		const detail = e.detail
+		const loadedSrc = detail != null ? (detail['src'] ?? '') : ''
+		const srcText = loadedSrc.toString()
+		if (srcText.length == 0 || srcText.indexOf('reader.html') >= 0) {
+			setupHarmonyBridge()
+		}
+		// #endif
+		// #ifndef WEB
+		// App 端：优先等网页 ready 消息再注入；load 后延迟兜底（防 ready 消息丢失）
+		setTimeout(() : void => {
+			injectBytes()
+		}, 1200)
+		// #endif
+	}
+
+	function onWebMessage(e : any) : void {
+		const detail = e.detail
+		if (detail == null) {
+			return
+		}
+		const arr = detail['data'] as UTSJSONObject[]
+		if (arr == null || arr.length == 0) {
+			return
+		}
+		const msg = arr[arr.length - 1]
+		if (msg == null) {
+			return
+		}
+		handleMessage(msg)
+	}
+
+	/** H5：web-view 为 iframe，网页经 window.parent.postMessage 回传（App 走 @message） */
+	function onWindowMessage(evt : any) : void {
+		const data = evt.data
+		if (data == null || typeof data != 'object') {
+			return
+		}
+		// 跨窗口结构化克隆得到普通对象：经 JSON 往返转成 UTSJSONObject 再走统一处理
+		const msg = JSON.parse<UTSJSONObject>(JSON.stringify(data))
+		if (msg == null || msg.getString('type') == null) {
+			return
+		}
+		handleMessage(msg!)
+	}
+
+	onLoad((options : OnLoadOptions) : void => {
+		const raw = options['bookId']
+		const bid = raw != null ? parseInt(raw.toString()) : 0
+		if (bid == 0 || isNaN(bid)) {
+			uni.showToast({ title: t('reader.bookMissing'), icon: 'none' })
+			setTimeout(() : void => {
+				backToShelf()
+			}, 1200)
+			return
+		}
+		const b = findBook(bid)
+		if (b == null) {
+			uni.showToast({ title: t('reader.bookMissing'), icon: 'none' })
+			setTimeout(() : void => {
+				backToShelf()
+			}, 1200)
+			return
+		}
+		bookId.value = bid
+		book.value = b
+		// #ifdef WEB
+		webViewSrc.value = buildEpubReaderSrc(b, 'h5')
+		window.addEventListener('message', onWindowMessage)
+		// #endif
+		// #ifndef WEB
+		webViewSrc.value = buildEpubReaderSrc(b, 'app')
+		// #endif
+	})
+
+	onShow(() : void => {
+		const b = book.value
+		if (b != null) {
+			clock.onShown()
+			clock.onActive(b.id)
+		}
+	})
+
+	onHide(() : void => {
+		const b = book.value
+		if (b != null) {
+			clock.settle(b.id, false)
+		}
+	})
+
+	onUnload(() : void => {
+		// #ifdef APP-HARMONY
+		closeWebMessagePort()
+		// #endif
+		// #ifdef WEB
+		window.removeEventListener('message', onWindowMessage)
+		// #endif
+		const b = book.value
+		if (b != null) {
+			clock.settle(b.id, true)
+		}
+	})
+</script>
+
+<style>
+	.epub-page {
+		flex: 1;
+		width: 100%;
+		height: 100%;
+		background-color: $bai-canvas;
+	}
+</style>

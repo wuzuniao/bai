@@ -1,0 +1,63 @@
+{
+	"id": "wz-webview-bridge",
+	"displayName": "鸿蒙 web-view 消息通道",
+	"version": "1.0.0",
+	"description": "鸿蒙 web-view 双向消息通道（仅 App-Harmony）：web-view 注入的 window.__uniapp_x_ JS 代理在鸿蒙 runtime 不可用，改用 ArkWeb 官方 WebMessagePort 数据通道收发 JSON 字符串。",
+	"keywords": [
+		"web-view",
+		"WebMessagePort",
+		"鸿蒙"
+	],
+	"repository": "",
+	"engines": {
+		"HBuilderX": "^4.0",
+		"uni-app-x": "^4.87"
+	},
+	"dcloudext": {
+		"type": "uts",
+		"sale": {
+			"regular": {
+				"price": "0.00"
+			},
+			"sourcecode": {
+				"price": "0.00"
+			}
+		},
+		"contact": {
+			"qq": ""
+		},
+		"declaration": {
+			"ads": "无",
+			"data": "仅本机网页与原生页面通信，不采集不上传任何数据",
+			"permissions": "无"
+		},
+		"npmurl": "",
+		"darkmode": "√",
+		"i18n": "√",
+		"widescreen": "√"
+	},
+	"uni_modules": {
+		"dependencies": [],
+		"encrypt": [],
+		"platforms": {
+			"cloud": {
+				"tcb": "x",
+				"aliyun": "x",
+				"alipay": "x"
+			},
+			"client": {
+				"uni-app-x": {
+					"app": {
+						"android": "-",
+						"ios": "-",
+						"harmony": {
+							"extVersion": "1.0.0"
+						}
+					}
+				},
+				"web": "-",
+				"mp": "-"
+			}
+		}
+	}
+}

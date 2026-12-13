@@ -26,14 +26,17 @@ export function fetchBooks() : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/books', 'GET', null))
 }
 
-/** 导入登记（同用户同名书后端复用同一行并回填元数据；返回 data 含 id 与 created） */
-export function registerBook(title: string, format: string, size: number, chapterCount: number, hasPreface: boolean) : Promise<ApiResponse> {
+/** 导入登记（同用户「书名 + 格式」复用同一行并回填元数据；返回 data 含 id 与 created） */
+export function registerBook(title: string, format: string, size: number, chapterCount: number, hasPreface: boolean, author: string = '') : Promise<ApiResponse> {
 	const data = {} as UTSJSONObject
 	data['title'] = title
 	data['format'] = format
 	data['size'] = size
 	data['chapter_count'] = chapterCount
 	data['has_preface'] = hasPreface
+	if (author.length > 0) {
+		data['author'] = author
+	}
 	return request(apiOpts('/api/v1/books', 'POST', data))
 }
 

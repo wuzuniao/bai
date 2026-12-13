@@ -17,6 +17,13 @@ export type CatalogChapter = {
 	to: number
 }
 
+/** 章节标题拆分结果（raw=原始标题行，label=编号前缀，contentTitle=编号后标题） */
+export type CatalogTitleParts = {
+	raw: string
+	label: string
+	contentTitle: string
+}
+
 /** 书籍目录（章节条目 + 全文正文） */
 export type BookCatalog = {
 	/** 正文文件字节数（与 LocalBook.size 比对做缓存校验） */

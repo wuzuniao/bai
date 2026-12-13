@@ -19,11 +19,11 @@ from ..utils.timezone import TimezoneUtil
 
 
 class UserBook(Base):
-    """用户书籍元数据（同用户书名唯一，重导入同名书复用同一行）"""
+    """用户书籍元数据（同用户「书名 + 格式」唯一，重导入同书同格式复用同一行）"""
 
     __tablename__ = "user_books"
     __table_args__ = (
-        UniqueConstraint("user_id", "title", name="uk_ub_user_title"),
+        UniqueConstraint("user_id", "title", "format", name="uk_ub_user_title_format"),
         Index("idx_user_books_lastread", "user_id", "last_read_at"),
     )
 
@@ -33,12 +33,12 @@ class UserBook(Base):
     author: Mapped[str] = mapped_column(
         VARCHAR(100), nullable=False, default="", server_default="", comment="作者"
     )
-    format: Mapped[str] = mapped_column(VARCHAR(10), nullable=False, comment="TXT / PDF")
+    format: Mapped[str] = mapped_column(VARCHAR(10), nullable=False, comment="TXT / PDF / EPUB")
     size: Mapped[int] = mapped_column(
         BIGINT, nullable=False, default=0, server_default="0", comment="文件字节数"
     )
     chapter_count: Mapped[int] = mapped_column(
-        nullable=False, default=0, server_default="0", comment="章节数（PDF=页数）"
+        nullable=False, default=0, server_default="0", comment="章节数（PDF=页数；EPUB=spine 章数）"
     )
     has_preface: Mapped[bool] = mapped_column(
         TINYINT(1), nullable=False, default=False, server_default="0", comment="txt 序章存在性"
@@ -59,7 +59,7 @@ class UserBook(Base):
         nullable=False, default=0, server_default="0", comment="滚动位置 px"
     )
     last_percent: Mapped[int] = mapped_column(
-        nullable=False, default=0, server_default="0", comment="阅读百分比 0-100（仅 PDF）"
+        nullable=False, default=0, server_default="0", comment="阅读百分比 0-100（PDF / EPUB）"
     )
     pdf_ratio: Mapped[float] = mapped_column(
         DECIMAL(10, 4), nullable=False, default=0, server_default="0", comment="PDF 首页高/宽比"
@@ -196,7 +196,7 @@ class ReadingSession(Base):
         nullable=False,
         default="txt",
         server_default="txt",
-        comment="阅读器类型 txt / pdf",
+        comment="阅读器类型 txt / pdf / epub",
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, comment="会话起算时刻（客户端本地时刻）"

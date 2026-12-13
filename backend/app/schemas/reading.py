@@ -18,11 +18,11 @@ from ..core.sanitizer import SecuritySanitizer
 
 
 class BookCreate(BaseModel):
-    """导入登记（POST /books；同用户同名复用已有行，仅回填元数据）"""
+    """导入登记（POST /books；同用户「书名 + 格式」复用已有行，仅回填元数据）"""
 
     title: str = Field(min_length=1, max_length=200)
     author: str = Field(default="", max_length=100)
-    format: str = Field(description="TXT / PDF")
+    format: str = Field(description="TXT / PDF / EPUB")
     size: int = Field(default=0, ge=0, le=2**31)
     chapter_count: int = Field(default=0, ge=0, le=100000)
     has_preface: bool = False
@@ -31,8 +31,8 @@ class BookCreate(BaseModel):
     @classmethod
     def validate_format(cls, v: str) -> str:
         v = SecuritySanitizer.clean_text(v, max_length=10).upper()
-        if v not in ("TXT", "PDF"):
-            raise ValueError("format 仅支持 TXT / PDF")
+        if v not in ("TXT", "PDF", "EPUB"):
+            raise ValueError("format 仅支持 TXT / PDF / EPUB")
         return v
 
     @field_validator("title", mode="before")
@@ -152,8 +152,8 @@ class SessionItem(BaseModel):
     @classmethod
     def validate_source(cls, v: str) -> str:
         v = SecuritySanitizer.clean_text(v, max_length=10).lower()
-        if v not in ("txt", "pdf"):
-            raise ValueError("source 仅支持 txt / pdf")
+        if v not in ("txt", "pdf", "epub"):
+            raise ValueError("source 仅支持 txt / pdf / epub")
         return v
 
     @field_validator("started_at", "ended_at", mode="before")

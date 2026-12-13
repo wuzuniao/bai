@@ -1,0 +1,66 @@
+/**
+ * wz-webview-bridge — 鸿蒙 web-view 双向消息通道（仅 App-Harmony）
+ * --------------------------------------------------------------------------
+ * 背景：HBuilderX 5.39 的 uni-app x 鸿蒙运行时给 web-view 注入的 `window.__uniapp_x_`
+ *  JS 代理在本机实测不可用——网页调用能到达内核分发器，但原生侧查不到注册对象
+ *  （hilog: `native proxy object not found, name:__uniapp_x_`，同一条链上的
+ *  onContentHeightChange 注入脚本一起失效），网页的 postMessage 全部静默丢弃。
+ *  故改用 ArkWeb 官方「应用侧与前端页面数据通道」：createWebMessagePorts 建一对端口，
+ *  把其中一个随命名消息交给网页，双方用 JSON 字符串互发。
+ *
+ * 契约：
+ *   bindWebMessagePort(webView, onMessage) : boolean
+ *     - webView 传 web-view 元素（页面模板 ref，需 cast 为 UniElement），内部经
+ *       getHarmonyController<T>() 取原生 WebviewController
+ *     - 每次网页加载（含 reload）都要重新调用：旧端口随页面上下文销毁
+ *     - 网页侧在 window message 事件里取 event.ports[0] 作为通道，收端口后开始回传
+ *   closeWebMessagePort() : void 页面卸载/重建前释放原生端口
+ */
+import { webview } from '@kit.ArkWeb'
+
+/** 原生侧端口（与网页端持有的一个是同一对通道的两端） */
+let localPort : webview.WebMessagePort | null = null
+
+/** 建立消息端口并下发给网页；返回是否成功（失败时网页侧只剩排版能力，不阻断阅读） */
+export function bindWebMessagePort(webView : UniElement, onMessage : (payload : string) => void) : boolean {
+	closeWebMessagePort()
+	try {
+		if (webView == null) {
+			return false
+		}
+		const ctrl = webView.getHarmonyController<webview.WebviewController>()
+		if (ctrl == null) {
+			return false
+		}
+		const ports = ctrl.createWebMessagePorts(true)
+		if (ports.length < 2) {
+			return false
+		}
+		const port = ports[1]
+		localPort = port
+		port.onMessageEventExt((msg : webview.WebMessageExt) : void => {
+			if (msg.getType() == webview.WebMessageType.STRING) {
+				onMessage(msg.getString())
+			}
+		})
+		// 命名消息只用于把端口交给网页（网页取 event.ports[0]，不解析该字符串）
+		ctrl.postMessage('wz-webview-bridge', [ports[0]], '*')
+		return true
+	} catch (e) {
+		closeWebMessagePort()
+		return false
+	}
+}
+
+/** 释放原生端口（网页刷新/页面销毁时必须调用，否则旧端口一直占着通道） */
+export function closeWebMessagePort() : void {
+	const port = localPort
+	if (port == null) {
+		return
+	}
+	localPort = null
+	try {
+		port.close()
+	} catch (e) {
+	}
+}

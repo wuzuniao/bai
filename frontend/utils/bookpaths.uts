@@ -20,3 +20,8 @@ export function booksDir() : string {
 export function bookFilePath(bookId : number, format : string) : string {
 	return booksDir() + '/' + bookId.toString() + '.' + format.toLowerCase()
 }
+
+/** EPUB 派生纯文本路径（文本模式 / WebView 失败兜底阅读；原件 <id>.epub 保留用于云同步与原版渲染） */
+export function epubTextFilePath(bookId : number) : string {
+	return booksDir() + '/' + bookId.toString() + '.epub.txt'
+}

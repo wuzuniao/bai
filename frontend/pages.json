@@ -32,6 +32,13 @@
 			}
 		},
 		{
+			"path": "pages/reading/epubreader",
+			"style": {
+				"navigationStyle": "custom",
+				"navigationBarTitleText": "EPUB 阅读 - 无足鸟古诗词"
+			}
+		},
+		{
 			"path": "pages/reading/reward",
 			"style": {
 				"navigationStyle": "custom",

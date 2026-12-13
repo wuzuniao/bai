@@ -2,7 +2,7 @@
 // 缓存口径：目录结构只与正文文件相关（bookId + 文件字节数 + 章数校验），首次解析后写入本地存储，
 // 后续开书直接读缓存，不再对全书逐行跑正则扫描（13MB/1900 章实测扫描占开书耗时显著一段）。
 
-import type { CatalogChapter, BookCatalog } from './bookcatalogDefs.ts'
+import type { CatalogChapter, BookCatalog, CatalogTitleParts } from './bookcatalogDefs.ts'
 import { t } from './i18n'
 // 词典注册（序章标签）
 import './locales/bookparse.uts'
@@ -26,13 +26,6 @@ const RE_NUMBERED = /^第[0-9一二三四五六七八九十百千万零〇两]+\
 const RE_CHAPTER_EN = /^(Chapter|CHAPTER)\s*\d+/
 /** 常见特殊章（序章/楔子等，仅短行视为标题避免误判正文） */
 const RE_SPECIAL = /^(序章|楔子|引子|前言|序言|尾声|终章|后记|番外|外传|附录)/
-
-/** 标题行拆分结果（raw=原始行，label=编号前缀，contentTitle=编号后标题） */
-type ParsedTitleParts = {
-	raw : string
-	label : string
-	contentTitle : string
-}
 
 /** 序章标签（展示值：按当前语言取词） */
 function prefaceLabel() : string {
@@ -71,22 +64,22 @@ function isChapterLine(t : string) : boolean {
 	return RE_SPECIAL.test(t) && t.length <= 30
 }
 
-/** 从标题行拆分章节标签与大标题（无编号章标签=整行） */
-function splitChapterTitle(t : string) : ParsedTitleParts {
+/** 从标题行拆分章节标签与大标题（无编号章标签=整行；EPUB 目录标题复用同一口径） */
+export function splitChapterTitle(t : string) : CatalogTitleParts {
 	const m = RE_NUMBERED.exec(t)
 	if (m != null) {
 		// exec 结果元素可空，?? '' 兜底（正则命中时 m[0] 恒非空）
 		const label = m[0] ?? ''
 		const rest = t.substring(label.length).trim().replace(/^[\s．.、:：\-—～~]+/, '').trim()
-		return { raw: t, label: label, contentTitle: rest.length > 0 ? rest : label } as ParsedTitleParts
+		return { raw: t, label: label, contentTitle: rest.length > 0 ? rest : label } as CatalogTitleParts
 	}
 	const mc = RE_CHAPTER_EN.exec(t)
 	if (mc != null) {
 		const label2 = mc[0] ?? ''
 		const rest2 = t.substring(label2.length).trim().replace(/^[\s．.、:：\-—～~]+/, '').trim()
-		return { raw: t, label: label2, contentTitle: rest2.length > 0 ? rest2 : label2 } as ParsedTitleParts
+		return { raw: t, label: label2, contentTitle: rest2.length > 0 ? rest2 : label2 } as CatalogTitleParts
 	}
-	return { raw: t, label: t, contentTitle: t } as ParsedTitleParts
+	return { raw: t, label: t, contentTitle: t } as CatalogTitleParts
 }
 
 /** 行区间 [from, to) 内是否存在非空行 */
@@ -106,7 +99,7 @@ function hasBodyLine(lines : string[], from : number, to : number) : boolean {
  */
 export function scanChapterList(lines : string[], bookTitle : string) : CatalogChapter[] {
 	const startIdx : number[] = []
-	const starts : ParsedTitleParts[] = []
+	const starts : CatalogTitleParts[] = []
 	for (let i = 0; i < lines.length; i++) {
 		const t0 = lines[i].trim()
 		if (t0.length == 0 || !isChapterLine(t0)) {

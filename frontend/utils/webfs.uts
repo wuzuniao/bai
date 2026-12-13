@@ -167,7 +167,7 @@ export function webPickBooks() : Promise<WebPickedFile[]> {
 	return new Promise<WebPickedFile[]>((resolve, reject) => {
 		const input = document.createElement('input') as HTMLInputElement
 		input.type = 'file'
-		input.accept = '.txt,.pdf'
+		input.accept = '.txt,.pdf,.epub'
 		input.multiple = true
 		input.style.display = 'none'
 		document.body.appendChild(input)
