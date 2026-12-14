@@ -31,6 +31,30 @@ import { defineStore, PiniaStoreBase } from '@/uni_modules/x-pinia-s'
 import { reactive } from 'vue'
 // #endif
 
+/**
+ * 解析本地存储的 userInfo：现代码统一写 JSON 字符串；历史版本在 H5 上可能存成对象形态
+ * （getStorageSync 原样返回对象，转字符串得 "[object Object]"），此处先归一化为 JSON 再解析。
+ * 返回 null 表示脏数据，由调用方删除（token 独立存储，清理 userInfo 不影响登录态恢复）。
+ */
+function parseStoredUserInfo(stored : any) : UserInfo | null {
+	try {
+		let text = `${stored}`
+		if (!text.startsWith('{')) {
+			// 历史对象态：序列化回 JSON 字符串；普通脏字符串序列化后带引号仍不以 { 开头
+			text = JSON.stringify(stored)
+		}
+		if (text.startsWith('{')) {
+			const parsed = JSON.parse<UserInfo>(text)
+			if (parsed != null && parsed.id > 0) {
+				return parsed
+			}
+		}
+	} catch (e) {
+		// 非 JSON 内容按脏数据处理
+	}
+	return null
+}
+
 // #ifndef APP-ANDROID
 export const useUserStore = defineStore('user', () => {
 	// 用户信息（未登录为 null）
@@ -64,9 +88,12 @@ export const useUserStore = defineStore('user', () => {
 			restoreAuthFromCookie()
 			const stored = uni.getStorageSync('userInfo')
 			if (stored != null && stored != '') {
-				const parsed = JSON.parse<UserInfo>(stored as string)
-				if (parsed != null && parsed.id > 0) {
+				const parsed = parseStoredUserInfo(stored)
+				if (parsed != null) {
 					userInfo.value = parsed
+				} else {
+					// 历史对象态/损坏数据：清掉，避免每次启动解析报错
+					uni.removeStorageSync('userInfo')
 				}
 			}
 			const token = uni.getStorageSync('accessToken')
@@ -249,9 +276,12 @@ export class UserStore extends PiniaStoreBase {
 			restoreAuthFromCookie()
 			const stored = uni.getStorageSync('userInfo')
 			if (stored != null && stored != '') {
-				const parsed = JSON.parse<UserInfo>(stored as string)
-				if (parsed != null && parsed.id > 0) {
+				const parsed = parseStoredUserInfo(stored)
+				if (parsed != null) {
 					this.state.userInfo = parsed
+				} else {
+					// 历史对象态/损坏数据：清掉，避免每次启动解析报错
+					uni.removeStorageSync('userInfo')
 				}
 			}
 			const token = uni.getStorageSync('accessToken')
