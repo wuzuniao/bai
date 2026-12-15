@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, field_validator
 
 from ..core.sanitizer import SecuritySanitizer
+from .reading import BookFormats
 
 
 class CloudBookRequest(BaseModel):
@@ -25,6 +26,6 @@ class CloudBookRequest(BaseModel):
     @classmethod
     def validate_format(cls, v: str) -> str:
         v = SecuritySanitizer.clean_text(v, max_length=10).lower()
-        if v not in ("txt", "pdf", "epub", "md", "docx"):
-            raise ValueError("仅支持 txt / pdf / epub / md / docx 格式书籍同步")
+        if v not in [item.lower() for item in BookFormats.SUPPORTED]:
+            raise ValueError("仅支持 " + " / ".join(item.lower() for item in BookFormats.SUPPORTED) + " 格式书籍同步")
         return v

@@ -26,6 +26,8 @@ import { clearSavedLayouts } from './paginationcache.uts'
 import { clearEpubLocal } from './epubstore'
 import { clearMdLocal } from './mdstore'
 import { clearDocxLocal } from './docxstore'
+import { clearKindleLocal } from './kindlestore'
+import { isSupportedBookFormat } from './bookformats.uts'
 import { t, tf } from './i18n'
 // 词典注册（书籍数据层文案）
 import './locales/books.uts'
@@ -142,6 +144,7 @@ export function setBookFileLocal(bookId : number, path : string, size : number) 
 	clearBookCatalog(bookId)
 	// EPUB 派生文本/目录/href 映射按旧正文生成，正文换源后一并作废待重建
 	clearEpubLocal(bookId)
+	clearKindleLocal(bookId)
 	removeChapterFiles(bookId)
 	clearSavedLayouts(bookId)
 }
@@ -353,7 +356,7 @@ export function saveBookProgress(bookId : number, p : BookProgress) : void {
 	fields['last_page_index'] = p.pageIndex
 	fields['last_scroll_top'] = top
 	// EPUB 文本模式：按目录下标换算百分比，供书架展示与 WebView 模式跨端近似恢复
-	if (book.format == 'EPUB' && book.chapterCount > 0 && p.chapterId >= 0) {
+	if ((book.format == 'EPUB' || book.format == 'MOBI' || book.format == 'AZW3') && book.chapterCount > 0 && p.chapterId >= 0) {
 		const pct = Math.min(100, Math.max(1, Math.round((p.chapterId + 1) * 100 / book.chapterCount)))
 		book.lastPercent = pct
 		fields['last_percent'] = pct
@@ -457,7 +460,7 @@ export function updateBookReading(bookId : number, chapterId : number, percent :
 
 /** 删除书籍：本地正文与页图缓存清理；deleteCloud 且为云端书籍（id>0）时一并删云端（笔记/书签后端级联 + COS 对象文件，均幂等 best-effort）；缓存列表由调用方过滤后 saveBooks */
 export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
-	if (deleteCloud && book.id > 0 && (book.format == 'TXT' || book.format == 'PDF' || book.format == 'EPUB' || book.format == 'MD' || book.format == 'DOCX')) {
+	if (deleteCloud && book.id > 0 && isSupportedBookFormat(book.format)) {
 		// COS 对象文件同步清理（幂等；失败不影响业务库删除，后端仅告警）
 		syncQuiet(deleteCloudObject(book.title, book.format.toLowerCase()))
 	}
@@ -469,6 +472,8 @@ export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
 	clearMdLocal(book.id)
 	// DOCX 派生文本随书清理（原件由下方正文删除处理）
 	clearDocxLocal(book.id)
+	// MOBI / AZW3 派生文本与同端精确位置随书清理（原件由下方正文删除处理）
+	clearKindleLocal(book.id)
 	// 分章正文目录与分页排版缓存随书清理（可再生的加速产物，正文换代/删书后不得残留）
 	removeChapterFiles(book.id)
 	clearSavedLayouts(book.id)
@@ -614,12 +619,12 @@ export function discardSandboxFile(path : string) : void {
 	// #endif
 }
 
-/** 删除换格式残留的正文文件（txt/pdf/epub/md 互斥清理）：传入当前格式正文完整路径，删除对侧扩展名同名文件 */
+/** 删除换格式残留的正文文件（支持格式互斥清理）：传入当前格式正文完整路径，删除对侧扩展名同名文件 */
 export function discardCrossFormatFile(bodyPath : string, ext : string) : void {
 	const dot = bodyPath.lastIndexOf('.')
 	const base = dot >= 0 ? bodyPath.substring(0, dot) : bodyPath
 	// 同名不同格式已拆分为不同 id，此处仅清理历史残留（同 id 的其余格式文件）
-	const all = ['txt', 'pdf', 'epub', 'md']
+	const all = ['txt', 'pdf', 'epub', 'md', 'docx', 'mobi', 'azw3']
 	for (let i = 0; i < all.length; i++) {
 		if (all[i] != ext) {
 			discardSandboxFile(base + '.' + all[i])
@@ -631,6 +636,12 @@ export function discardCrossFormatFile(bodyPath : string, ext : string) : void {
 	}
 	if (ext != 'md') {
 		discardSandboxFile(base + '.md.txt')
+	}
+	if (ext != 'docx') {
+		discardSandboxFile(base + '.docx.txt')
+	}
+	if (ext != 'mobi' && ext != 'azw3') {
+		discardSandboxFile(base + '.kindle.txt')
 	}
 }
 
@@ -730,6 +741,9 @@ async function migratePendingBook(book : LocalBook, data : UTSJSONObject) : Prom
 		// DOCX 派生文本按 id 命名：迁 id 后清掉，首次开书由 ensureDocxText 重新生成
 		clearDocxLocal(book.id)
 		clearDocxLocal(newId)
+		// MOBI / AZW3 派生文本与同端精确位置按 id 命名：迁 id 后清掉，首次开书经 ensureKindleText 重新生成
+		clearKindleLocal(book.id)
+		clearKindleLocal(newId)
 		clearBookCatalog(book.id)
 		clearBookCatalog(newId)
 		// #ifndef WEB
@@ -967,7 +981,7 @@ function savePendingSessions(list : PendingSession[]) : void {
 /** 无操作超时阈值（超过则时长截断，下次操作重新起算） */
 const READING_IDLE_TIMEOUT_MS = 10 * 60 * 1000
 
-/** 创建阅读会话时钟（source 为流水来源标识：'txt'/'pdf'/'epub'/'md'） */
+/** 创建阅读会话时钟（source 为流水来源标识：'txt'/'pdf'/'epub'/'md'/'docx'/'mobi'/'azw3'） */
 export function createReadingClock(source : string) : ReadingClock {
 	let enterAt = 0
 	let lastActiveAt = 0

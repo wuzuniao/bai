@@ -1,0 +1,91 @@
+/**
+ * MOBI / AZW3 WebView 桥接（App 端把原件字节注入网页；H5 端网页自行读 IndexedDB）
+ * --------------------------------------------------------------------------
+ * - 初始进度（节下标/百分比/同端精确位置/书名/格式/安全区）经 URL query 传入，避免依赖 H5 端不支持的 evalJS
+ * - App 端字节注入：整读原件 → base64 → 分块 evalJS（每块 131072 字符，4 的倍数），
+ *   网页侧 window.__kindleChunk / __kindleDone 累积后交 foliate mobi.js 解析
+ * - 网页回传消息协议与 EPUB/DOCX/MD 阅读页一致（鸿蒙 WebMessagePort / __uniapp_x_ / parent.postMessage）
+ */
+import type { LocalBook } from './booksDefs.ts'
+import { readBookBytes } from './cloudsync.uts'
+import { loadKindlePos } from './kindlestore.uts'
+import { encodeQueryValue } from './utf8.uts'
+import { t } from './i18n'
+import './locales/kindle.uts'
+// #ifdef WEB
+import { staticAssetUrl } from './webasset'
+// #endif
+
+/** 单次 evalJS 注入的 base64 字符数（必须为 4 的倍数，保证网页端可逐块解码） */
+const INJECT_CHUNK_CHARS = 131072
+/** 每次让出事件循环前连续注入的块数 */
+const INJECT_BURST = 8
+
+/** 构建 MOBI / AZW3 WebView 阅读页地址（mode: app / h5；书名、进度、格式与系统安全区经 query 传入） */
+export function buildKindleReaderSrc(book : LocalBook, mode : string) : string {
+	const win = uni.getWindowInfo()
+	const insetTop = Math.round(win.statusBarHeight)
+	const insetBottom = Math.round(win.safeAreaInsets.bottom)
+	const pos = loadKindlePos(book.id)
+	let query = 'bookId=' + book.id.toString() + '&mode=' + mode
+		+ '&chapter=' + book.lastChapter.toString()
+		+ '&percent=' + book.lastPercent.toString()
+		+ '&title=' + encodeQueryValue(book.title)
+		+ '&fmt=' + book.format.toLowerCase()
+		+ '&insetTop=' + insetTop.toString()
+		+ '&insetBottom=' + insetBottom.toString()
+	if (pos.length > 0) {
+		query += '&pos=' + encodeQueryValue(pos)
+	}
+	// #ifdef WEB
+	return staticAssetUrl('kindle/reader.html?' + query)
+	// #endif
+	// #ifndef WEB
+	return '/static/kindle/reader.html?' + query
+	// #endif
+}
+
+/** App 端把原件字节注入 web-view 网页（window.__kindleChunk / __kindleDone 由 kindle/reader.html 提供） */
+export function injectKindleBytes(webview : UniWebViewElement, path : string) : Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		readBookBytes(path).then((buf : ArrayBuffer) : void => {
+			const base64 = uni.arrayBufferToBase64(buf)
+			const total = base64.length == 0 ? 0 : Math.ceil(base64.length / INJECT_CHUNK_CHARS)
+			if (total == 0) {
+				try {
+					webview.evalJS('window.__kindleDone()')
+					resolve()
+				} catch (e) {
+					reject(new Error(t('kindle.readFail')))
+				}
+				return
+			}
+			let index = 0
+			// 局部 function 声明（不能写成 const 箭头：Kotlin val 初始化期不可见，递归调用报找不到名称）
+			function step() : void {
+				try {
+					for (let n = 0; n < INJECT_BURST && index < total; n++) {
+						const start = index * INJECT_CHUNK_CHARS
+						const end = Math.min(start + INJECT_CHUNK_CHARS, base64.length)
+						const part = base64.substring(start, end)
+						webview.evalJS('window.__kindleChunk(' + JSON.stringify(part) + ')')
+						index += 1
+					}
+					if (index < total) {
+						setTimeout(() : void => {
+							step()
+						}, 0)
+						return
+					}
+					webview.evalJS('window.__kindleDone()')
+					resolve()
+				} catch (e) {
+					reject(new Error(t('kindle.openFail')))
+				}
+			}
+			step()
+		}, (e : Error | null) : void => {
+			reject(e != null ? e : new Error(t('kindle.readFail')))
+		})
+	})
+}

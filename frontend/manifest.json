@@ -17,13 +17,17 @@
         "setting" : {
             "urlCheck" : false
         },
-        /* DOCX 富文本 WebView 与 .doc 转换宿主仅 App/H5 使用；微信只走文本模式，
-         * 打包时忽略 static/docx，避免 mammoth/lit-doc 静态文件挤占小程序体积 */
+        /* DOCX 富文本 WebView、.doc 转换宿主与 MOBI/AZW3 富文本 WebView（含 vendor 解析库）仅 App/H5 使用；
+         * 微信只走文本模式，打包时忽略 static/docx 与 static/kindle，避免静态资源挤占小程序体积 */
         "packOptions" : {
             "ignore" : [
                 {
                     "type" : "folder",
                     "value" : "static/docx"
+                },
+                {
+                    "type" : "folder",
+                    "value" : "static/kindle"
                 }
             ]
         },

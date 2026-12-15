@@ -476,6 +476,7 @@
 	import { findBook, isBookDirty, loadBookProgress, saveBookProgress, updateBookReading, createReadingClock } from '@/utils/books.uts'
 	import { readTextFile, ensureMdText, ensureDocxText } from '@/utils/bookparse.uts'
 	import { ensureEpubText, isEpubFixedLayout } from '@/utils/epub.uts'
+	import { ensureKindleText } from '@/utils/kindleparse.uts'
 	import type { CatalogChapter } from '@/utils/bookcatalogDefs.ts'
 	import { loadBookCatalog, loadCachedCatalog, chapterTexts } from '@/utils/bookcatalog.uts'
 	import { chapterFilesReady, readChapterFile, splitBookToChapters } from '@/utils/bookchapters.uts'
@@ -5095,7 +5096,7 @@
 			try {
 				activeBookId = book.id
 				activeBookSize = book.size
-				// 派生文本模式（EPUB/MD）：先保障派生文本就绪（云恢复/离线迁 id 后首次打开现场生成）
+				// 派生文本模式（EPUB/MD/DOCX/MOBI/AZW3）：先保障派生文本就绪（云恢复/离线迁 id 后首次打开现场生成）
 				let derivedTextPath = ''
 				if (book.format == 'EPUB') {
 					try {
@@ -5130,6 +5131,16 @@
 					} catch (e) {
 						uni.hideLoading()
 						const msg = e instanceof Error ? e.message : t('bookparse.docxTextFail')
+						uni.showToast({ title: msg, icon: 'none', duration: 2500 })
+						uni.navigateBack()
+						return
+					}
+				} else if (book.format == 'MOBI' || book.format == 'AZW3') {
+					try {
+						derivedTextPath = await ensureKindleText(book)
+					} catch (e) {
+						uni.hideLoading()
+						const msg = e instanceof Error ? e.message : t('kindle.textFail')
 						uni.showToast({ title: msg, icon: 'none', duration: 2500 })
 						uni.navigateBack()
 						return

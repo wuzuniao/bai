@@ -23,6 +23,11 @@ import { parseMarkdownText, saveMdDerived } from './mdparse.uts'
 // DOCX 解析（标题切章 + 纯文本化；富文本页与文本模式共用章节口径）
 import type { DocxParseResult } from './docxDefs.ts'
 import { parseDocxFile, saveDocxDerived } from './docxparse.uts'
+// MOBI / AZW3 解析（纯文本化 + 分节目录；微信文本模式与 App/H5 失败兜底共用）
+import type { KindleParseResult } from './kindleparseDefs.ts'
+import { parseKindleFile, saveKindleDerived } from './kindleparse.uts'
+// 支持格式清单（前端唯一真源）
+import { isSupportedBookFormat } from './bookformats.uts'
 // 派生文本存在性检查（EPUB/MD 共用）
 import { derivedTextExists } from './derivedtext.uts'
 // 分章正文（仅 APP 端；目录缓存与正文换代时同步作废旧排版缓存）
@@ -522,14 +527,38 @@ async function persistDocxDerivedSafe(bookId : number, fileSize : number, parsed
 	}
 }
 
+/** MOBI / AZW3 派生数据落盘（派生文本 + 目录缓存 + 分章正文；失败不阻断导入，文本模式开书时经 ensureKindleText 重建） */
+async function persistKindleDerivedSafe(bookId : number, fileSize : number, parsed : KindleParseResult) : Promise<void> {
+	try {
+		await saveKindleDerived(bookId, fileSize, parsed)
+	} catch (e) {
+		console.warn('MOBI/AZW3 派生数据写入失败（开书时重建）', bookId, e)
+		return
+	}
+	// 正文换代（重导入同书同格式复用同一 id）：旧排版缓存作废；分章正文按派生文本重建
+	clearSavedLayouts(bookId)
+	try {
+		await splitBookToChapters(bookId, parsed.text, parsed.chapters)
+	} catch (e) {
+		console.warn('分章正文写入失败（下次开书按整文重建）', e)
+	}
+}
+
 /**
  * 导入一本书：复制落盘解析 → 登录态云端登记（后端按「书名+格式」分配/复用 id）/
  * 登记失败或未登录时本地负数 id 落地（离线可读，登录进入书架再重试登记）→ 以 id 命名入库
  */
 export async function importBook(fileName : string, tempPath : string, size : number) : Promise<void> {
 	const dot = fileName.lastIndexOf('.')
-	const ext = dot >= 0 ? fileName.substring(dot + 1).toLowerCase() : ''
-	if (ext != 'txt' && ext != 'pdf' && ext != 'epub' && ext != 'md' && ext != 'docx') {
+	let ext = dot >= 0 ? fileName.substring(dot + 1).toLowerCase() : ''
+	if (ext == 'kfx') {
+		throw new Error(t('kindle.kfxUnsupported'))
+	}
+	// 同族 .azw / .prc 归一按 MOBI 解析与登记（正文按 <id>.mobi 命名，与云端对象与恢复路径一致）
+	if (ext == 'azw' || ext == 'prc') {
+		ext = 'mobi'
+	}
+	if (ext != 'txt' && ext != 'pdf' && ext != 'epub' && ext != 'md' && ext != 'docx' && ext != 'mobi' && ext != 'azw3') {
 		throw new Error(t('bookparse.formatUnsupported'))
 	}
 	const bookTitle = titleFromFileName(fileName)
@@ -553,6 +582,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 	let mdParsed : MdParseResult | null = null
 	// DOCX 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
 	let docxParsed : DocxParseResult | null = null
+	// MOBI / AZW3 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let kindleParsed : KindleParseResult | null = null
 	let epubAuthor = ''
 	if (ext == 'txt') {
 		// txt：读文本（含编码识别）扫描目录
@@ -607,6 +638,19 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 		chapterCount = catalog.length
 		hasPreface = catalog.length > 0 && catalog[0].preface
 		epubAuthor = docxParsed!.meta.author
+	} else if (ext == 'mobi' || ext == 'azw3') {
+		// MOBI / AZW3：解析原件（PDB/MOBI/KF8）得到目录/全文/元数据；原件保留，派生文本与目录在登记拿到 id 后落盘
+		try {
+			kindleParsed = await parseKindleFile(workPath, bookTitle)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			throw e
+		}
+		catalog = kindleParsed!.chapters
+		bookText = kindleParsed!.text
+		chapterCount = catalog.length
+		hasPreface = catalog.length > 0 && catalog[0].preface
+		epubAuthor = kindleParsed!.meta.author
 	} else {
 		// PDF：原文件保留；各端尽力取页数（加密未解锁 / 端不支持时为 0，打开后回填）；损坏拒绝导入
 		const info = await getPdfInfo(workPath, '')
@@ -654,6 +698,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 				await persistMdDerivedSafe(pendingId, size, mdParsed!)
 			} else if (docxParsed != null) {
 				await persistDocxDerivedSafe(pendingId, size, docxParsed!)
+			} else if (kindleParsed != null) {
+				await persistKindleDerivedSafe(pendingId, size, kindleParsed!)
 			} else {
 				await persistCatalogAndChapters(pendingId, size, catalog, bookText)
 			}
@@ -673,6 +719,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 			await persistMdDerivedSafe(bookId, size, mdParsed!)
 		} else if (docxParsed != null) {
 			await persistDocxDerivedSafe(bookId, size, docxParsed!)
+		} else if (kindleParsed != null) {
+			await persistKindleDerivedSafe(bookId, size, kindleParsed!)
 		} else {
 			await persistCatalogAndChapters(bookId, size, catalog, bookText)
 		}
@@ -688,6 +736,8 @@ export async function importBook(fileName : string, tempPath : string, size : nu
 			await persistEpubDerivedSafe(pendingId, size, epubParsed!)
 		} else if (docxParsed != null) {
 			await persistDocxDerivedSafe(pendingId, size, docxParsed!)
+		} else if (kindleParsed != null) {
+			await persistKindleDerivedSafe(pendingId, size, kindleParsed!)
 		} else {
 			await persistCatalogAndChapters(pendingId, size, catalog, bookText)
 		}
@@ -760,7 +810,7 @@ export async function restoreBookFromCloud(title : string, format : string, size
 	}
 }
 
-/** 恢复建档主流程：下载 → 解析元数据（txt 章节数/序章，PDF 页数，EPUB 目录/文本）→ 登记业务库 → 以云端 id 命名入库 */
+/** 恢复建档主流程：下载 → 解析元数据（txt 章节数/序章，PDF 页数，EPUB 目录/文本，MOBI/AZW3 分节与正文）→ 登记业务库 → 以云端 id 命名入库 */
 async function restoreBookFromCloudInner(title : string, format : string, size : number) : Promise<boolean> {
 	const ext = format.toLowerCase()
 	const workPath = await downloadBytesToWork(title, format)
@@ -779,6 +829,8 @@ async function restoreBookFromCloudInner(title : string, format : string, size :
 	let mdParsed : MdParseResult | null = null
 	// DOCX 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
 	let docxParsed : DocxParseResult | null = null
+	// MOBI / AZW3 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let kindleParsed : KindleParseResult | null = null
 	let restoreAuthor = ''
 	if (ext == 'txt') {
 		try {
@@ -824,6 +876,17 @@ async function restoreBookFromCloudInner(title : string, format : string, size :
 		chapterCount = docxParsed!.chapters.length
 		hasPreface = chapterCount > 0 && docxParsed!.chapters[0].preface
 		restoreAuthor = docxParsed!.meta.author
+	} else if (ext == 'mobi' || ext == 'azw3') {
+		// MOBI / AZW3：解析原件目录/正文与元数据（派生文本随登记一起落盘；加密/损坏不恢复）
+		try {
+			kindleParsed = await parseKindleFile(workPath, title)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			return false
+		}
+		chapterCount = kindleParsed!.chapters.length
+		hasPreface = chapterCount > 0 && kindleParsed!.chapters[0].preface
+		restoreAuthor = kindleParsed!.meta.author
 	} else {
 		// PDF：各端尽力取页数（加密未解锁 / 端不支持为 0，打开后回填）；损坏不恢复
 		const info = await getPdfInfo(workPath, '')
@@ -871,6 +934,8 @@ async function restoreBookFromCloudInner(title : string, format : string, size :
 		await persistMdDerivedSafe(bookId, size, mdParsed!)
 	} else if (docxParsed != null) {
 		await persistDocxDerivedSafe(bookId, size, docxParsed!)
+	} else if (kindleParsed != null) {
+		await persistKindleDerivedSafe(bookId, size, kindleParsed!)
 	} else {
 		await persistCatalogAndChapters(bookId, size, catalog, bookText)
 	}
@@ -891,7 +956,7 @@ export async function runBookSync() : Promise<SyncResult> {
 			const obj = arr[i] as UTSJSONObject
 			const title = obj.getString('title') ?? ''
 			const format = (obj.getString('format') ?? '').toUpperCase()
-			if (title.length == 0 || (format != 'TXT' && format != 'PDF' && format != 'EPUB' && format != 'MD' && format != 'DOCX')) {
+			if (title.length == 0 || !isSupportedBookFormat(format)) {
 				continue
 			}
 			cloud.push({ title: title, format: format, size: obj.getNumber('size') ?? 0 } as CloudItem)
@@ -939,7 +1004,7 @@ export async function runBookSync() : Promise<SyncResult> {
 	}
 	for (let i = 0; i < books.length; i++) {
 		const book = books[i]
-		if (book.path.length == 0 || (book.format != 'TXT' && book.format != 'PDF' && book.format != 'EPUB' && book.format != 'MD' && book.format != 'DOCX')) {
+		if (book.path.length == 0 || !isSupportedBookFormat(book.format)) {
 			continue
 		}
 		if (cloudSet.has(sanitizeTitle(book.title) + '.' + book.format.toLowerCase())) {
@@ -976,7 +1041,7 @@ export async function restoreEmptyShelfFromCloud() : Promise<number> {
 		const obj = arr[i] as UTSJSONObject
 		const title = obj.getString('title') ?? ''
 		const format = (obj.getString('format') ?? '').toUpperCase()
-		if (title.length == 0 || (format != 'TXT' && format != 'PDF' && format != 'EPUB' && format != 'MD' && format != 'DOCX')) {
+		if (title.length == 0 || !isSupportedBookFormat(format)) {
 			continue
 		}
 		if (localKeys.has(sanitizeTitle(title) + '.' + format.toLowerCase())) {

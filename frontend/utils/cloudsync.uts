@@ -45,8 +45,14 @@ export function readBookBytes(path : string) : Promise<ArrayBuffer> {
 	// #ifndef WEB
 	return new Promise<ArrayBuffer>((resolve, reject) => {
 		try {
+			// #ifdef MP-WEIXIN || APP-HARMONY
+			// 微信端 readFileSync(path, null) 报 invalid encoding；鸿蒙端两参约定不适用：省略 encoding 得 ArrayBuffer
+			const buf = uni.getFileSystemManager().readFileSync(path) as ArrayBuffer
+			// #endif
+			// #ifndef MP-WEIXIN || APP-HARMONY
 			// vdom 的 readFileSync Kotlin 签名两个参数必填：encoding 传 null 语义为无编码（返回 ArrayBuffer）
 			const buf = uni.getFileSystemManager().readFileSync(path, null) as ArrayBuffer
+			// #endif
 			resolve(buf)
 		} catch (e) {
 			reject(e)

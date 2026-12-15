@@ -870,7 +870,7 @@
 	/** 按当前端唤起文件选择：微信小程序=聊天会话文件（wx.chooseMessageFile），App=系统文件选择器，
 	 * Web=系统文件选择器（IndexedDB 暂存字节）；选择后统一解析入库 */
 
-	/** 点击书籍进入阅读：txt 进文本阅读器，PDF 进原文件渲染页，EPUB 按端进原版 WebView / 文本模式；本设备无正文时先尝试从云端下载（会员），下载失败提示重试、云端无该书提示缺失、无权限提示重导 */
+	/** 点击书籍进入阅读：txt 进文本阅读器，PDF 进原文件渲染页，EPUB/DOCX/MD/MOBI/AZW3 按端进原版 WebView 或文本模式；本设备无正文时先尝试从云端下载（会员），下载失败提示重试、云端无该书提示缺失、无权限提示重导 */
 
 	// #ifdef MP-WEIXIN
 	/** 微信端 PDF 粗略时长统计（文档查看器返回触发书架 onShow 时结算） */
@@ -941,6 +941,21 @@
 			// #ifndef MP-WEIXIN
 			uni.navigateTo({
 				url: '/pages/reading/epubreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		if (book.format == 'MOBI' || book.format == 'AZW3') {
+			// #ifdef MP-WEIXIN
+			// 小程序无本地 HTML 承载：MOBI/AZW3 走派生文本模式
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/kindlereader?bookId=' + book.id
 			})
 			return
 			// #endif
@@ -1788,13 +1803,16 @@
 		color: $bai-ink;
 	}
 
-	/* 左下角导入格式水印（浅灰超大字，装饰性低对比；48rpx 保证 EPUB 四字符不溢出卡片内宽） */
+	/* 左下角导入格式水印（浅灰超大字，装饰性低对比；42rpx 保证 AZW3/EPUB 等四字符不溢出卡片内宽；
+	   强制单行防换行：App 端 lines 生效，小程序端 white-space 生效） */
 	.cover-plain-format {
-		font-size: 48rpx;
+		font-size: 42rpx;
 		line-height: 56rpx;
 		font-weight: 700;
 		letter-spacing: 1rpx;
 		color: $bai-pale;
+		lines: 1;
+		white-space: nowrap;
 	}
 
 	/* 图封面（中性灰底白字样式：mute #868685 为墨到白灰阶中值；圆角与其他书籍卡片一致 xl 24px，接入真实数据时替换为 image 封面） */
@@ -1810,15 +1828,17 @@
 		padding: 15rpx;
 	}
 
-	/* 右上角文件格式水印（与白封面左下角水印对应：同 48rpx/700/字距 1rpx，深底上弱白低对比） */
+	/* 右上角文件格式水印（与白封面左下角水印对应：同 42rpx/700/字距 1rpx，深底上弱白低对比） */
 	.cover-photo-format {
 		position: absolute;
 		right: 15rpx;
 		top: 15rpx;
-		font-size: 48rpx;
+		font-size: 42rpx;
 		line-height: 56rpx;
 		font-weight: 700;
 		letter-spacing: 1rpx;
+		lines: 1;
+		white-space: nowrap;
 		color: rgba($bai-on-primary, 0.3);
 	}
 

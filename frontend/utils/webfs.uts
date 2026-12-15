@@ -162,12 +162,12 @@ export async function webFsCopy(srcPath : string, destPath : string) : Promise<v
 	await webFsPut(destPath, data)
 }
 
-/** 弹起系统文件选择器（txt / PDF / EPUB / MD / DOCX / DOC）；取消返回空数组 */
+/** 弹起系统文件选择器（txt / PDF / EPUB / MD / DOCX / DOC / MOBI / AZW3 / AZW / PRC / KFX）；取消返回空数组 */
 export function webPickBooks() : Promise<WebPickedFile[]> {
 	return new Promise<WebPickedFile[]>((resolve, reject) => {
 		const input = document.createElement('input') as HTMLInputElement
 		input.type = 'file'
-		input.accept = '.txt,.pdf,.epub,.md,.docx,.doc'
+		input.accept = '.txt,.pdf,.epub,.md,.docx,.doc,.mobi,.azw3,.azw,.prc,.kfx'
 		input.multiple = true
 		input.style.display = 'none'
 		document.body.appendChild(input)

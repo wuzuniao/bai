@@ -32,6 +32,7 @@ import httpx
 
 from ..core.config import settings
 from ..core.exceptions import BusinessError
+from ..schemas.reading import BookFormats
 from ..utils.logger import logger
 
 
@@ -395,7 +396,7 @@ class CosService:
             if dot <= 0:
                 continue  # 无扩展名，非书籍对象
             fmt = name[dot + 1 :].upper()
-            if fmt not in ("TXT", "PDF", "EPUB", "MD", "DOCX"):
+            if fmt not in BookFormats.SUPPORTED:
                 continue  # 仅收录书籍对象
             items.append(
                 {

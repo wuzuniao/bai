@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:; frame-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob: data:; font-src 'self' blob: data:; script-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:;">
+<title>MOBI</title>
+<style>
+	:root {
+		--bg: #f4f4f2;
+		--fg: #0e0f0c;
+		--body: #454745;
+		--mute: #868685;
+		--bar: rgba(244, 244, 242, 0.96);
+		--line: rgba(0, 0, 0, 0.08);
+		--accent: #2b2b28;
+	}
+	body.dark {
+		--bg: #111;
+		--fg: #d8d8d8;
+		--body: #c8c8c8;
+		--mute: #9a9a9a;
+		--bar: rgba(17, 17, 17, 0.96);
+		--line: rgba(255, 255, 255, 0.12);
+		--accent: #9fb39e;
+	}
+	* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+	html, body { height: 100%; margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+	body { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif; overflow: hidden; }
+	#app { position: fixed; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
+	#topbar {
+		position: absolute; top: 0; left: 0; right: 0;
+		display: flex; align-items: center; gap: 8px;
+		padding: calc(max(env(safe-area-inset-top), var(--inset-top, 0px)) + 8px) 12px 8px 12px;
+		background: var(--bar); border-bottom: 1px solid var(--line); z-index: 20;
+		transition: transform 0.2s ease, opacity 0.2s ease;
+	}
+	#bottombar {
+		position: absolute; bottom: 0; left: 0; right: 0;
+		display: flex; align-items: center; justify-content: space-between; gap: 8px;
+		padding: 8px 12px calc(max(env(safe-area-inset-bottom), var(--inset-bottom, 0px)) + 8px) 12px;
+		background: var(--bar); border-top: 1px solid var(--line); z-index: 20;
+		transition: transform 0.2s ease, opacity 0.2s ease;
+	}
+	body.bars-hidden #topbar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+	body.bars-hidden #bottombar { transform: translateY(100%); opacity: 0; pointer-events: none; }
+	button {
+		background: transparent; border: 0; color: var(--fg); font-size: 15px;
+		padding: 8px 10px; border-radius: 8px; min-width: 40px;
+	}
+	button:active { background: rgba(128, 128, 128, 0.18); }
+	#backBtn {
+		width: 32px; height: 32px; min-width: 32px; padding: 0;
+		display: flex; align-items: center; justify-content: center;
+	}
+	#backBtn svg { width: 25px; height: 25px; display: block; }
+	#title {
+		flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+		font-size: 15px; font-weight: 600; text-align: center;
+	}
+	#viewer { flex: 1; position: relative; overflow: hidden; background: var(--bg); }
+	#contentFrame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
+	#progress { font-size: 13px; color: var(--fg); opacity: 0.72; min-width: 52px; text-align: center; }
+	#tocDrawer {
+		position: fixed; top: 0; bottom: 0; left: 0; width: 82%; max-width: 360px;
+		background: var(--bg); z-index: 40; transform: translateX(-102%);
+		transition: transform 0.22s ease; display: flex; flex-direction: column;
+		box-shadow: 8px 0 24px rgba(0, 0, 0, 0.18);
+	}
+	#tocDrawer.open { transform: translateX(0); }
+	#tocHead { flex: none; padding: calc(max(env(safe-area-inset-top), var(--inset-top, 0px)) + 14px) 16px 10px 16px; font-weight: 600; border-bottom: 1px solid var(--line); }
+	#tocList { flex: 1; overflow-y: auto; padding: 8px 0 24px 0; -webkit-overflow-scrolling: touch; }
+	.toc-item { display: block; width: 100%; text-align: left; padding: 11px 16px; font-size: 14px; line-height: 1.45; color: var(--fg); }
+	.toc-item.active { color: var(--accent); font-weight: 600; }
+	#mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.32); z-index: 30; display: none; }
+	#mask.open { display: block; }
+	#settings {
+		position: absolute; right: 12px; top: calc(max(env(safe-area-inset-top), var(--inset-top, 0px)) + 60px); z-index: 25; display: none;
+		background: var(--bar); border: 1px solid var(--line); border-radius: 12px;
+		padding: 10px; gap: 8px; align-items: center; box-shadow: 0 8px 24px rgba(0,0,0,0.16);
+	}
+	#settings.open { display: flex; }
+	#settings button { border: 1px solid var(--line); }
+	#fontSize { min-width: 22px; text-align: center; font-size: 13px; color: var(--fg); opacity: 0.72; font-variant-numeric: tabular-nums; }
+	#overlay {
+		position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center;
+		background: var(--bg); padding: 28px; text-align: center;
+	}
+	#overlay.open { display: flex; }
+	#overlayText { font-size: 15px; line-height: 1.7; max-width: 320px; word-break: break-word; }
+	#loading {
+		position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+		background: var(--bg); font-size: 15px; color: var(--fg); opacity: 0.9;
+	}
+	#loading.hide { display: none; }
+</style>
+</head>
+<body class="bars-hidden">
+<div id="app">
+	<div id="topbar">
+		<button id="backBtn" aria-label="back">
+			<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+				<path d="M15.9 12H8.1" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+				<path d="M12.3 15.9l-4.2-3.9 4.2-3.9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+			</svg>
+		</button>
+		<div id="title">MOBI</div>
+		<button id="tocBtn">目录</button>
+		<button id="settingsBtn">Aa</button>
+	</div>
+	<div id="viewer">
+		<iframe id="contentFrame" sandbox="allow-same-origin" scrolling="auto" title="content"></iframe>
+	</div>
+	<div id="settings">
+		<button id="fontMinus">A-</button>
+		<span id="fontSize">18</span>
+		<button id="fontPlus">A+</button>
+		<button id="themeBtn">浅色</button>
+	</div>
+	<div id="bottombar">
+		<button id="prevBtn">上一章</button>
+		<div id="progress">0%</div>
+		<button id="nextBtn">下一章</button>
+	</div>
+	<div id="mask"></div>
+	<div id="tocDrawer">
+		<div id="tocHead">目录</div>
+		<div id="tocList"></div>
+	</div>
+	<div id="loading">正在打开电子书...</div>
+	<div id="overlay"><div id="overlayText"></div></div>
+</div>
+<script src="vendor/fflate.js"></script>
+<script src="vendor/foliate-mobi.js"></script>
+<script>
+(function () {
+	'use strict';
+
+	var query = new URLSearchParams(window.location.search);
+	var bookId = query.get('bookId') || '';
+	var mode = query.get('mode') || 'h5';
+	var fmt = (query.get('fmt') || 'mobi').toLowerCase();
+	if (fmt !== 'azw3') { fmt = 'mobi'; }
+	var initChapter = parseInt(query.get('chapter') || '-1', 10);
+	var initPercent = parseInt(query.get('percent') || '0', 10);
+	var initPos = query.get('pos') || '';
+	var initTitle = query.get('title') || '';
+	var initInsetTop = parseInt(query.get('insetTop') || '0', 10);
+	var initInsetBottom = parseInt(query.get('insetBottom') || '0', 10);
+	if (isNaN(initChapter)) { initChapter = -1; }
+	if (isNaN(initPercent)) { initPercent = 0; }
+	if (isNaN(initInsetTop) || initInsetTop < 0) { initInsetTop = 0; }
+	if (isNaN(initInsetBottom) || initInsetBottom < 0) { initInsetBottom = 0; }
+
+	// 初始化位置：本地精确位置 pos（"节下标:节内比例"）优先；缺失时按 chapter/percent 近似
+	var initPosIndex = -1;
+	var initPosWithin = 0;
+	if (initPos.length > 0) {
+		var posParts = initPos.split(':');
+		if (posParts.length >= 2) {
+			var pi = parseInt(posParts[0], 10);
+			var pw = parseFloat(posParts[1]);
+			if (!isNaN(pi) && pi >= 0 && !isNaN(pw)) {
+				initPosIndex = pi;
+				initPosWithin = Math.min(1, Math.max(0, pw));
+			}
+		}
+	}
+
+	var book = null;
+	// 可渲染节（跳过 mobi.js 中无片段的占位节）：{ bookIndex, section }
+	var entries = [];
+	// 原始节下标 → 可渲染节（进度/目录统一下标）映射
+	var origToDense = {};
+	var currentDense = -1;
+	var frameLoaded = false;
+	var currentFrameDoc = null;
+	var pendingAnchor = null;
+	var pendingWithin = 0;
+	var loadSeq = 0;
+	var barsVisible = false;
+	var bridgePort = null;
+	var kindleChunks = [];
+	var kindleStarted = false;
+	var opened = false;
+	var lastRelocateAt = 0;
+	var relocateTimer = 0;
+	var pendingRelocate = null;
+	var scrollTick = false;
+
+	var loadingEl = document.getElementById('loading');
+	var overlayEl = document.getElementById('overlay');
+	var overlayTextEl = document.getElementById('overlayText');
+	var titleEl = document.getElementById('title');
+	var progressEl = document.getElementById('progress');
+	var frameEl = document.getElementById('contentFrame');
+	var tocDrawerEl = document.getElementById('tocDrawer');
+	var tocListEl = document.getElementById('tocList');
+	var maskEl = document.getElementById('mask');
+	var settingsEl = document.getElementById('settings');
+	var themeBtn = document.getElementById('themeBtn');
+	var fontSizeEl = document.getElementById('fontSize');
+
+	var fontSize = parseInt(window.localStorage.getItem('kindle_font_size') || '18', 10);
+	if (isNaN(fontSize) || fontSize < 12 || fontSize > 36) { fontSize = 18; }
+	var dark = window.localStorage.getItem('kindle_theme') === 'dark';
+
+	document.documentElement.style.setProperty('--inset-top', initInsetTop + 'px');
+	document.documentElement.style.setProperty('--inset-bottom', initInsetBottom + 'px');
+
+	// 鸿蒙：原生经 ArkWeb WebMessagePort 下发端口；其余端走 __uniapp_x_ / parent.postMessage
+	window.addEventListener('message', function (evt) {
+		try {
+			var ports = evt.ports;
+			if (!ports || ports.length == 0) { return; }
+			var port = ports[0];
+			if (port == null) { return; }
+			bridgePort = port;
+			if (typeof port.start === 'function') { port.start(); }
+			post({ type: 'ready' });
+		} catch (e) {}
+	});
+
+	function post(msg) {
+		try {
+			if (bridgePort != null && typeof bridgePort.postMessage === 'function') {
+				bridgePort.postMessage(JSON.stringify(msg));
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.__uniapp_x_ && typeof window.__uniapp_x_.postMessage === 'function') {
+				window.__uniapp_x_.postMessage(JSON.stringify({ data: msg }));
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.parent && window.parent !== window) {
+				window.parent.postMessage(msg, '*');
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.uni && window.uni.webView && typeof window.uni.webView.postMessage === 'function') {
+				window.uni.webView.postMessage({ data: msg });
+				return;
+			}
+		} catch (e) {}
+		try {
+			if (window.uni && typeof window.uni.postMessage === 'function') {
+				window.uni.postMessage({ data: msg });
+			}
+		} catch (e) {}
+	}
+
+	function setBarsVisible(visible) {
+		barsVisible = visible;
+		document.body.classList.toggle('bars-hidden', !visible);
+		if (!visible) { settingsEl.classList.remove('open'); }
+	}
+	function toggleBars() { setBarsVisible(!barsVisible); }
+
+	function showLoading(text) {
+		loadingEl.textContent = text || '正在打开电子书...';
+		loadingEl.classList.remove('hide');
+	}
+	function hideLoading() { loadingEl.classList.add('hide'); }
+	function showError(message, code) {
+		hideLoading();
+		var text = message || '电子书打开失败';
+		overlayTextEl.textContent = text;
+		overlayEl.classList.add('open');
+		post({ type: 'error', code: code || 'open', message: text });
+	}
+
+	function updateTitle(metaTitle) {
+		var name = initTitle.length > 0 ? initTitle : (metaTitle || '');
+		titleEl.textContent = name.length > 0 ? name : (fmt === 'azw3' ? 'AZW3' : 'MOBI');
+		document.title = titleEl.textContent;
+	}
+
+	// ==================== 主题 / 字号（注入内容 iframe，保留书内 CSS） ====================
+
+	function buildFrameCss() {
+		var fg = dark ? '#d8d8d8' : '#0e0f0c';
+		var css = 'html, body { background: transparent !important; }\n'
+			+ 'body { color: ' + fg + ' !important; font-size: ' + fontSize + 'px !important;'
+			+ ' margin: 0 !important; box-sizing: border-box !important;'
+			+ ' padding: ' + (initInsetTop + 16) + 'px 5% ' + (initInsetBottom + 28) + 'px 5% !important;'
+			+ ' word-wrap: break-word !important; overflow-wrap: break-word !important;'
+			+ ' -webkit-text-size-adjust: 100%; }\n'
+			+ 'img, svg, video, canvas { max-width: 100% !important; height: auto !important; }\n'
+			+ 'pre, table { max-width: 100% !important; overflow-x: auto !important; }\n';
+		if (dark) {
+			// 夜间模式：书内文字颜色覆盖为统一浅色，避免黑字落在深底上不可读
+			css += 'p, div, span, a, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, figcaption, dd, dt { color: inherit !important; }\n';
+		}
+		return css;
+	}
+
+	function injectFrameStyle(doc) {
+		if (!doc) { return; }
+		try {
+			var style = doc.getElementById('__kindle_reader_style');
+			if (!style) {
+				style = doc.createElement('style');
+				style.id = '__kindle_reader_style';
+				var head = doc.head || doc.documentElement;
+				if (head) { head.appendChild(style); } else { return; }
+			}
+			style.textContent = buildFrameCss();
+		} catch (e) {}
+	}
+
+	function applyTheme() {
+		document.body.classList.toggle('dark', dark);
+		themeBtn.textContent = dark ? '深色' : '浅色';
+		fontSizeEl.textContent = String(fontSize);
+		if (currentFrameDoc != null) { injectFrameStyle(currentFrameDoc); }
+	}
+
+	// ==================== 进度 ====================
+
+	function frameScrollInfo() {
+		var doc = currentFrameDoc;
+		if (doc == null) { return { within: 0, top: 0, max: 0 }; }
+		try {
+			var de = doc.documentElement;
+			var body = doc.body;
+			var scrollHeight = 0;
+			if (de && de.scrollHeight) { scrollHeight = Math.max(scrollHeight, de.scrollHeight); }
+			if (body && body.scrollHeight) { scrollHeight = Math.max(scrollHeight, body.scrollHeight); }
+			var win = frameEl.contentWindow;
+			var clientHeight = frameEl.clientHeight || (win ? win.innerHeight : 0) || 0;
+			var top = win ? (win.pageYOffset || (de ? de.scrollTop : 0) || 0) : 0;
+			var max = Math.max(0, scrollHeight - clientHeight);
+			var within = max > 0 ? Math.min(1, Math.max(0, top / max)) : 0;
+			return { within: within, top: top, max: max };
+		} catch (e) {
+			return { within: 0, top: 0, max: 0 };
+		}
+	}
+
+	function computeProgress() {
+		var total = entries.length;
+		if (total === 0) { return { index: 0, percent: 0, within: 0 }; }
+		var idx = currentDense < 0 ? 0 : currentDense;
+		var info = frameScrollInfo();
+		var within = info.within;
+		var pct = Math.round(((idx + within) / total) * 100);
+		if (idx === total - 1 && within >= 0.995) { pct = 100; }
+		if (pct < 0) { pct = 0; }
+		if (pct > 100) { pct = 100; }
+		return { index: idx, percent: pct, within: within };
+	}
+
+	function queueRelocate(payload) {
+		pendingRelocate = payload;
+		if (relocateTimer) { clearTimeout(relocateTimer); }
+		var wait = Date.now() - lastRelocateAt > 3000 ? 0 : 800;
+		relocateTimer = setTimeout(function () {
+			relocateTimer = 0;
+			lastRelocateAt = Date.now();
+			var payloadToSend = pendingRelocate;
+			pendingRelocate = null;
+			if (payloadToSend) { post(payloadToSend); }
+		}, wait);
+	}
+
+	function onScrolled() {
+		var p = computeProgress();
+		progressEl.textContent = p.percent + '%';
+		setActiveToc(p.index);
+		queueRelocate({
+			type: 'relocated',
+			index: p.index,
+			percent: p.percent,
+			pos: p.index + ':' + p.within.toFixed(4)
+		});
+	}
+
+	function onFrameScroll() {
+		if (scrollTick) { return; }
+		scrollTick = true;
+		window.requestAnimationFrame(function () {
+			scrollTick = false;
+			if (frameLoaded) { onScrolled(); }
+		});
+	}
+
+	// ==================== 目录 ====================
+
+	function setActiveToc(idx) {
+		var items = tocListEl.querySelectorAll('.toc-item');
+		for (var i = 0; i < items.length; i++) {
+			var target = parseInt(items[i].getAttribute('data-index') || '-1', 10);
+			items[i].classList.toggle('active', target === idx);
+		}
+	}
+
+	function openToc() {
+		tocDrawerEl.classList.add('open');
+		maskEl.classList.add('open');
+	}
+	function closeToc() {
+		tocDrawerEl.classList.remove('open');
+		maskEl.classList.remove('open');
+	}
+
+	function resolveTarget(href) {
+		try {
+			var res = book.resolveHref(href);
+			return Promise.resolve(res);
+		} catch (e) {
+			return Promise.reject(e);
+		}
+	}
+
+	function navigateHref(href) {
+		if (!book) { return; }
+		resolveTarget(href).then(function (res) {
+			if (!res || typeof res.index !== 'number') { return; }
+			var dense = origToDense[res.index];
+			if (dense == null || dense < 0 || dense >= entries.length) { return; }
+			if (dense === currentDense && frameLoaded && currentFrameDoc != null) {
+				try {
+					var el = res.anchor ? res.anchor(currentFrameDoc) : null;
+					if (el && typeof el.scrollIntoView === 'function') { el.scrollIntoView(); }
+				} catch (e) {}
+				return;
+			}
+			openSection(dense, res.anchor || null, 0);
+		}).catch(function (e) {
+			console.warn('目录跳转失败', e);
+		});
+	}
+
+	function renderTocItems(items, depth) {
+		if (!items || !items.length) { return; }
+		for (var i = 0; i < items.length; i++) {
+			var item = items[i];
+			var btn = document.createElement('button');
+			btn.className = 'toc-item';
+			btn.style.paddingLeft = (16 + depth * 16) + 'px';
+			btn.textContent = item.label || '';
+			if (item.href) {
+				(function (targetHref) {
+					btn.addEventListener('click', function () {
+						closeToc();
+						navigateHref(targetHref);
+					});
+				})(item.href);
+			} else {
+				var targetDense = typeof item.denseIndex === 'number' ? item.denseIndex : 0;
+				btn.setAttribute('data-index', String(targetDense));
+				(function (denseIdx) {
+					btn.addEventListener('click', function () {
+						closeToc();
+						openSection(denseIdx, null, 0);
+					});
+				})(targetDense);
+			}
+			tocListEl.appendChild(btn);
+			if (item.subitems && item.subitems.length) {
+				renderTocItems(item.subitems, depth + 1);
+			}
+		}
+	}
+
+	function buildToc() {
+		tocListEl.innerHTML = '';
+		var toc = book && book.toc ? book.toc : null;
+		if (toc && toc.length > 0) {
+			renderTocItems(toc, 0);
+			return;
+		}
+		// 无内嵌目录：按可渲染节生成兜底目录
+		if (entries.length === 1) {
+			renderTocItems([{ label: initTitle || '正文', denseIndex: 0 }], 0);
+			return;
+		}
+		var fallback = [];
+		for (var i = 0; i < entries.length; i++) {
+			fallback.push({ label: '第 ' + (i + 1) + ' 章', denseIndex: i });
+		}
+		renderTocItems(fallback, 0);
+	}
+
+	// ==================== 章节 iframe 承载（R1：保留原书 CSS/字体/图片） ====================
+
+	function installFrameHooks(doc) {
+		try {
+			var root = doc.documentElement;
+			var body = doc.body;
+			if (root) { root.style.webkitUserSelect = 'none'; root.style.userSelect = 'none'; }
+			if (body) { body.style.webkitUserSelect = 'none'; body.style.userSelect = 'none'; }
+		} catch (e) {}
+		try {
+			doc.addEventListener('click', function (e) {
+				var target = e.target;
+				var anchor = target && target.closest ? target.closest('a') : null;
+				if (anchor) {
+					var href = anchor.getAttribute('href') || '';
+					if (/^filepos:|^kindle:pos:/i.test(href)) {
+						e.preventDefault();
+						navigateHref(href);
+						return;
+					}
+					if (/^https?:|^\/\//i.test(href)) {
+						e.preventDefault();
+						post({ type: 'link', href: href });
+						return;
+					}
+					if (href.charAt(0) === '#') { return; }
+					if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^blob:/i.test(href)) {
+						e.preventDefault();
+						return;
+					}
+					return;
+				}
+				toggleBars();
+			}, true);
+			doc.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+		} catch (e) {}
+		try {
+			doc.addEventListener('scroll', onFrameScroll, { passive: true });
+		} catch (e) {}
+	}
+
+	// 取章节 HTML 文本（section.load() 返回的 blob URL 已完成资源替换；fetch 可读同源 blob）
+	function fetchSectionText(url) {
+		if (typeof window.fetch === 'function') {
+			return window.fetch(url).then(function (resp) { return resp.text(); });
+		}
+		return new Promise(function (resolve, reject) {
+			try {
+				var xhr = new XMLHttpRequest();
+				xhr.open('GET', url, true);
+				xhr.onload = function () { resolve(xhr.responseText || ''); };
+				xhr.onerror = function () { reject(new Error('章节内容读取失败')); };
+				xhr.send();
+			} catch (e) { reject(e); }
+		});
+	}
+
+	// 恢复锚点或节内比例（等一帧让布局生效，锚点走 scrollIntoView、节内比例换算为内容滚动位置）
+	function applyPendingPosition(doc) {
+		try {
+			if (pendingAnchor != null) {
+				var el = pendingAnchor(doc);
+				pendingAnchor = null;
+				if (el && typeof el.scrollIntoView === 'function') {
+					el.scrollIntoView();
+					pendingWithin = 0;
+					onScrolled();
+					return;
+				}
+			}
+			if (pendingWithin > 0) {
+				var info = frameScrollInfo();
+				if (info.max > 0 && frameEl.contentWindow) {
+					frameEl.contentWindow.scrollTo(0, Math.round(info.max * pendingWithin));
+				}
+			}
+		} catch (e) {}
+		pendingWithin = 0;
+		onScrolled();
+	}
+
+	/**
+	 * 展示一节：取 section.load() 的 blob URL → fetch HTML 文本 → 写入同源 blank iframe。
+	 * 不用 iframe.src=blob URL：App 本地 file:// 页面下 blob 文档与父页跨源，父页拿不到 contentDocument
+	 * （无法注入主题/挂监听）；blank iframe 继承父页源，配合 sandbox="allow-same-origin"（禁脚本）既可访问又隔离。
+	 */
+	function openSection(denseIdx, anchor, within) {
+		if (!book) { return; }
+		if (denseIdx < 0 || denseIdx >= entries.length) { return; }
+		var section = entries[denseIdx].section;
+		loadSeq += 1;
+		var seq = loadSeq;
+		showLoading('正在加载章节...');
+		Promise.resolve(section.load()).then(function (url) {
+			return fetchSectionText(url);
+		}).then(function (html) {
+			if (seq !== loadSeq || book == null) { return; }
+			currentDense = denseIdx;
+			pendingAnchor = anchor || null;
+			pendingWithin = within || 0;
+			frameLoaded = false;
+			currentFrameDoc = null;
+			var doc = null;
+			try { doc = frameEl.contentDocument; } catch (e) {}
+			if (doc == null) {
+				showError('章节内容加载失败');
+				return;
+			}
+			// 剥离脚本标签（沙箱已禁脚本，双重防护；其余样式/资源保持原书内容）
+			var cleaned = String(html || '').replace(/<script\b[\s\S]*?<\/script>/gi, '');
+			doc.open();
+			doc.write(cleaned);
+			doc.close();
+			var newDoc = null;
+			try { newDoc = frameEl.contentDocument; } catch (e) {}
+			if (newDoc == null) {
+				showError('章节内容加载失败');
+				return;
+			}
+			currentFrameDoc = newDoc;
+			frameLoaded = true;
+			injectFrameStyle(newDoc);
+			installFrameHooks(newDoc);
+			hideLoading();
+			progressEl.textContent = computeProgress().percent + '%';
+			setActiveToc(denseIdx);
+			onScrolled();
+			window.setTimeout(function () {
+				if (currentFrameDoc !== newDoc) { return; }
+				applyPendingPosition(newDoc);
+			}, 60);
+		}).catch(function (e) {
+			if (seq !== loadSeq) { return; }
+			showError('章节加载失败：' + (e && e.message ? e.message : ''));
+		});
+	}
+
+	// ==================== 解析与打开 ====================
+
+	// 打开前预检 DRM：直接读 PDB 记录 0（以及合订书 EXTH boundary 指向的 KF8 记录）的 PalmDOC encryption 字段，
+	// 避免加密内容先进入 mobi.js 解压/解析流程后只报出笼统的解析失败
+	function detectDrm(bytes) {
+		try {
+			var len = bytes.length;
+			if (len < 78) { return false; }
+			function u16(off) {
+				if (off < 0 || off + 1 >= len) { return 0; }
+				return (bytes[off] << 8) | bytes[off + 1];
+			}
+			function u32(off) {
+				if (off < 0 || off + 3 >= len) { return 0; }
+				return ((bytes[off] << 24) >>> 0) + (bytes[off + 1] << 16) + (bytes[off + 2] << 8) + bytes[off + 3];
+			}
+			var numRecords = u16(76);
+			if (numRecords <= 0) { return false; }
+			function recordRange(index) {
+				if (index < 0 || index >= numRecords) { return null; }
+				var off = u32(78 + index * 8);
+				var endOff = index + 1 < numRecords ? u32(78 + (index + 1) * 8) : len;
+				if (off <= 0 || off >= len || endOff <= off) { return null; }
+				return { start: off, end: Math.min(endOff, len) };
+			}
+			var rec0 = recordRange(0);
+			if (rec0 == null) { return false; }
+			// PalmDOC header encryption 位于记录 0 偏移 12（2 字节大端）
+			if (u16(rec0.start + 12) !== 0) { return true; }
+			// 合订 MOBI/KF8：EXTH boundary 指向 KF8 记录，检查其加密标志
+			var mobiLength = u32(rec0.start + 20);
+			var exthFlag = u32(rec0.start + 128);
+			if ((exthFlag & 64) !== 0 && mobiLength > 0) {
+				var exthStart = rec0.start + 16 + mobiLength;
+				if (exthStart + 12 <= rec0.end && u32(exthStart) === 0x45585448) { // 'EXTH'
+					var count = u32(exthStart + 8);
+					var pos = exthStart + 12;
+					for (var i = 0; i < count; i++) {
+						if (pos + 8 > rec0.end) { break; }
+						var type = u32(pos);
+						var recLen = u32(pos + 4);
+						if (recLen < 8) { break; }
+						if (type === 121 && recLen >= 12) {
+							var boundary = u32(pos + 8);
+							if (boundary < 0xffffffff) {
+								var recB = recordRange(boundary);
+								if (recB != null && u16(recB.start + 12) !== 0) { return true; }
+							}
+						}
+						pos += recLen;
+					}
+				}
+			}
+			return false;
+		} catch (e) {
+			return false;
+		}
+	}
+
+	function openBook(bytes) {
+		if (opened) { return; }
+		opened = true;
+		showLoading('正在解析电子书...');
+		try {
+			if (!window.FoliateMobi || !window.fflate) {
+				throw new Error('电子书解析组件未加载');
+			}
+			if (detectDrm(bytes)) {
+				showError('该文件受 DRM 保护，暂不支持导入', 'drm');
+				return;
+			}
+			var buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+			var file = new Blob([buffer]);
+			var isMobi = window.FoliateMobi.isMOBI;
+			var MOBICtor = window.FoliateMobi.MOBI;
+			Promise.resolve(isMobi(file)).then(function (ok) {
+				if (!ok) {
+					showError('不是有效的 MOBI / AZW3 文件', 'invalid');
+					return null;
+				}
+				var mobi = new MOBICtor({ unzlib: window.fflate.unzlibSync });
+				return mobi.open(file).then(function (openedBook) {
+					// 兜底：打开后再核验一次加密标志
+					try {
+						var enc = openedBook.mobi.headers.palmdoc.encryption;
+						if (enc !== 0) {
+							showError('该文件受 DRM 保护，暂不支持导入', 'drm');
+							return;
+						}
+					} catch (e) {}
+					book = openedBook;
+					entries = [];
+					origToDense = {};
+					var allSections = book.sections || [];
+					for (var i = 0; i < allSections.length; i++) {
+						var sec = allSections[i];
+						if (sec && typeof sec.load === 'function') {
+							origToDense[i] = entries.length;
+							entries.push({ bookIndex: i, section: sec });
+						}
+					}
+					if (entries.length === 0) {
+						showError('电子书内容为空', 'invalid');
+						return;
+					}
+					var metaTitle = '';
+					try {
+						if (book.metadata && book.metadata.title) {
+							metaTitle = String(book.metadata.title);
+						}
+					} catch (e) {}
+					updateTitle(metaTitle);
+					buildToc();
+					post({ type: 'ready' });
+					// 选择初始位置：本地精确 pos 优先，其次 chapter，再按 percent 估算
+					var targetIndex = -1;
+					var targetWithin = 0;
+					if (initPosIndex >= 0 && initPosIndex < entries.length) {
+						targetIndex = initPosIndex;
+						targetWithin = initPosWithin;
+					} else if (initChapter >= 0 && initChapter < entries.length) {
+						targetIndex = initChapter;
+					} else if (initPercent > 0) {
+						var gp = (initPercent / 100) * entries.length;
+						targetIndex = Math.floor(gp);
+						if (targetIndex >= entries.length) { targetIndex = entries.length - 1; }
+						targetWithin = Math.min(1, Math.max(0, gp - targetIndex));
+					}
+					if (targetIndex < 0) { targetIndex = 0; }
+					openSection(targetIndex, null, targetWithin);
+				});
+			}).catch(function (e) {
+				var msg = e && e.message ? e.message : '';
+				if (msg.indexOf('Missing MOBI header') >= 0 || msg.indexOf('Invalid') >= 0 || msg.indexOf('Record index') >= 0) {
+					showError('文件解析失败，可能不是有效的 MOBI / AZW3 文件', 'invalid');
+				} else {
+					showError('电子书打开失败：' + msg, 'open');
+				}
+			});
+		} catch (e) {
+			showError('电子书打开失败：' + (e && e.message ? e.message : ''), 'open');
+		}
+	}
+
+	function loadFromIndexedDb() {
+		return new Promise(function (resolve, reject) {
+			var req = window.indexedDB.open('bai_webfs', 1);
+			req.onupgradeneeded = function () {
+				var db = req.result;
+				if (!db.objectStoreNames.contains('files')) {
+					db.createObjectStore('files');
+				}
+			};
+			req.onerror = function () { reject(req.error || new Error('indexedDB open failed')); };
+			req.onsuccess = function () {
+				var db = req.result;
+				try {
+					var tx = db.transaction('files', 'readonly');
+					var getReq = tx.objectStore('files').get('webbooks/' + bookId + '.' + fmt);
+					getReq.onsuccess = function () {
+						if (getReq.result == null) {
+							reject(new Error('电子书文件缺失'));
+						} else {
+							resolve(getReq.result);
+						}
+					};
+					getReq.onerror = function () { reject(getReq.error || new Error('read failed')); };
+				} catch (e) {
+					reject(e);
+				}
+			};
+		});
+	}
+
+	function decodeBase64(b64) {
+		var bin = window.atob(b64);
+		var bytes = new Uint8Array(bin.length);
+		for (var i = 0; i < bin.length; i++) {
+			bytes[i] = bin.charCodeAt(i);
+		}
+		return bytes;
+	}
+
+	// App 端注入协议（原生 kindleweb.injectKindleBytes 分块调用）
+	window.__kindleChunk = function (b64) {
+		if (kindleStarted) { return; }
+		kindleChunks.push(b64 || '');
+	};
+	window.__kindleDone = function () {
+		if (kindleStarted) { return; }
+		kindleStarted = true;
+		var b64 = kindleChunks.join('');
+		kindleChunks = [];
+		try {
+			openBook(decodeBase64(b64));
+		} catch (e) {
+			showError('电子书读取失败：' + (e && e.message ? e.message : ''), 'open');
+		}
+	};
+
+	document.getElementById('backBtn').addEventListener('click', function () {
+		post({ type: 'back' });
+	});
+	document.getElementById('tocBtn').addEventListener('click', function () {
+		settingsEl.classList.remove('open');
+		openToc();
+	});
+	document.getElementById('settingsBtn').addEventListener('click', function () {
+		settingsEl.classList.toggle('open');
+	});
+	document.getElementById('fontMinus').addEventListener('click', function () {
+		fontSize = Math.max(12, fontSize - 2);
+		window.localStorage.setItem('kindle_font_size', String(fontSize));
+		applyTheme();
+	});
+	document.getElementById('fontPlus').addEventListener('click', function () {
+		fontSize = Math.min(36, fontSize + 2);
+		window.localStorage.setItem('kindle_font_size', String(fontSize));
+		applyTheme();
+	});
+	themeBtn.addEventListener('click', function () {
+		dark = !dark;
+		window.localStorage.setItem('kindle_theme', dark ? 'dark' : 'light');
+		applyTheme();
+	});
+	document.getElementById('prevBtn').addEventListener('click', function () {
+		if (currentDense > 0) { openSection(currentDense - 1, null, 0); }
+	});
+	document.getElementById('nextBtn').addEventListener('click', function () {
+		if (currentDense >= 0 && currentDense + 1 < entries.length) { openSection(currentDense + 1, null, 0); }
+	});
+	maskEl.addEventListener('click', function () {
+		closeToc();
+		settingsEl.classList.remove('open');
+	});
+	document.addEventListener('click', function (e) {
+		if (!settingsEl.contains(e.target) && e.target.id !== 'settingsBtn') {
+			settingsEl.classList.remove('open');
+		}
+	}, true);
+	document.getElementById('viewer').addEventListener('click', function () {
+		toggleBars();
+	});
+	// 内容 iframe 的 window 在多次 document.write 间保持不变：滚动监听只挂一次（doc 级监听随每节文档重建）
+	try {
+		frameEl.contentWindow.addEventListener('scroll', onFrameScroll, { passive: true });
+	} catch (e) {}
+
+	window.addEventListener('pagehide', function () {
+		try {
+			if (book && typeof book.destroy === 'function') { book.destroy(); }
+		} catch (e) {}
+	});
+
+	updateTitle('');
+	progressEl.textContent = (initPercent > 0 ? initPercent : 0) + '%';
+	applyTheme();
+
+	if (mode === 'h5') {
+		if (!bookId) {
+			showError('缺少书籍参数', 'invalid');
+		} else {
+			loadFromIndexedDb().then(function (buf) {
+				openBook(new Uint8Array(buf));
+			}).catch(function (e) {
+				showError('电子书文件读取失败：' + (e && e.message ? e.message : ''), 'open');
+			});
+		}
+	} else {
+		showLoading('等待书籍数据...');
+		post({ type: 'ready' });
+	}
+})();
+</script>
+</body>
+</html>

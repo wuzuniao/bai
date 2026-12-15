@@ -35,3 +35,8 @@ export function mdTextFilePath(bookId : number) : string {
 export function docxTextFilePath(bookId : number) : string {
 	return booksDir() + '/' + bookId.toString() + '.docx.txt'
 }
+
+/** MOBI / AZW3 派生纯文本路径（微信文本模式 / 富文本页失败兜底；原件 <id>.mobi / <id>.azw3 保留用于云同步与富文本阅读） */
+export function kindleTextFilePath(bookId : number) : string {
+	return booksDir() + '/' + bookId.toString() + '.kindle.txt'
+}

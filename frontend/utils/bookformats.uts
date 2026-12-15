@@ -1,0 +1,16 @@
+/**
+ * 支持导入 / 云同步的书籍格式（大写，前端唯一真源；与后端 backend/app/schemas/reading.py 的
+ * BookFormats.SUPPORTED 双份同步维护，改动须同步两端）
+ * 注：.azw / .prc 在导入时归一为 MOBI，.kfx 明确拒绝，故不在本清单内。
+ */
+const SUPPORTED_FORMATS : string[] = ['TXT', 'PDF', 'EPUB', 'MD', 'DOCX', 'MOBI', 'AZW3']
+
+/** 是否为支持的书架格式（用于云端同步清单过滤与删书清理判断） */
+export function isSupportedBookFormat(format : string) : boolean {
+	for (let i = 0; i < SUPPORTED_FORMATS.length; i++) {
+		if (SUPPORTED_FORMATS[i] == format) {
+			return true
+		}
+	}
+	return false
+}

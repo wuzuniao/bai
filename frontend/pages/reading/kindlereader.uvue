@@ -1,0 +1,316 @@
+<template>
+	<view class="kindle-page">
+		<!-- 全屏 WebView：页内自绘顶栏/底栏/目录；App 端由原生注入电子书字节，H5 端网页自读 IndexedDB -->
+		<web-view
+			id="kindle-webview"
+			ref="webviewRef"
+			:src="webViewSrc"
+			:disable-user-select-menu="true"
+			@message="onWebMessage"
+			@error="onWebError"
+			@load="onWebLoad"
+		></web-view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	/**
+	 * MOBI / AZW3 原版阅读页（仅 App / H5；微信小程序由书架直接进 reader.uvue 文本模式）
+	 * --------------------------------------------------------------------------
+	 * - WebView 页内负责解析与排版（foliate-js mobi.js 解析，按节 iframe 承载保留原书 CSS/图片/字体）；
+	 *   原生只做字节注入、进度落库、返回与失败兜底（无「文本模式」常驻切换，仅打开失败时提供兜底出口）
+	 * - 网页→原生消息：安卓/iOS 走 web-view 注入的 window.__uniapp_x_ 代理；鸿蒙该代理不可用，
+	 *   改经 wz-webview-bridge 的 ArkWeb WebMessagePort 通道（只对主页面 reader.html 重建端口）
+	 * - 进度口径：可渲染节下标（与文本模式目录下标按同一分节规则对齐）+ 百分比；
+	 *   同端精确位置（节下标 + 节内滚动比例）另存本地存储经 query 回传
+	 */
+
+	import type { LocalBook, ReadingClock } from '@/utils/booksDefs.ts'
+	import { findBook, saveWebReaderProgress, createReadingClock } from '@/utils/books.uts'
+	import { saveKindlePos } from '@/utils/kindlestore.uts'
+	import { buildKindleReaderSrc, injectKindleBytes } from '@/utils/kindleweb.uts'
+	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
+	import { t } from '@/utils/i18n'
+	import '@/utils/locales/kindle.uts'
+	import '@/utils/locales/reader.uts'
+	import '@/utils/locales/bookshelf.uts'
+	// #ifdef APP-HARMONY
+	// 鸿蒙 web-view 的消息通道：注入式 __uniapp_x_ 代理在本机 runtime 不可用（原生查不到注册对象），
+	// 改用 ArkWeb WebMessagePort 双向通道（网页侧在 window message 里取 event.ports[0]）
+	import { bindWebMessagePort, closeWebMessagePort } from '@/uni_modules/wz-webview-bridge'
+	// #endif
+
+	const webViewSrc = ref('')
+	const bookId = ref(0)
+	const book = ref<LocalBook | null>(null)
+	// web-view 为内置元素，模板 ref 取元素实例（evalJS/reload 为原生能力，须用 UniWebViewElement 类型静态调用）
+	const webviewRef = ref<UniWebViewElement | null>(null)
+	let clock : ReadingClock | null = null
+	let injected = false
+
+	/** 回书架一级页（网页控制栏返回 / 缺书兜底共用） */
+	function backToShelf() : void {
+		goRootTab(TAB_ROUTE_BOOKSHELF)
+	}
+
+	function openTextMode() : void {
+		uni.redirectTo({
+			url: '/pages/reading/reader?bookId=' + bookId.value.toString()
+		})
+	}
+
+	function showOpenError(code : string, message : string) : void {
+		let text = message
+		if (code == 'drm') {
+			text = t('kindle.drm')
+		} else if (code == 'invalid') {
+			text = t('kindle.invalid')
+		} else if (text.length == 0) {
+			text = t('kindle.openFail')
+		}
+		uni.showModal({
+			title: t('kindle.openFail'),
+			content: text,
+			cancelText: t('kindle.textFallback'),
+			confirmText: t('kindle.retry'),
+			success: (res) => {
+				if (res.confirm) {
+					injected = false
+					// #ifdef WEB
+					const b = book.value
+					if (b != null) {
+						// H5 无 evalJS：换 src（加时间戳）重建 iframe，由网页重新读 IndexedDB
+						webViewSrc.value = buildKindleReaderSrc(b, 'h5') + '&_r=' + Date.now().toString()
+					}
+					// #endif
+					// #ifndef WEB
+					const wv = webviewRef.value
+					if (wv != null) {
+						wv.reload()
+					}
+					// #endif
+				} else {
+					openTextMode()
+				}
+			}
+		})
+	}
+
+	function injectBytes() : void {
+		if (injected) {
+			return
+		}
+		const b = book.value
+		if (b == null) {
+			return
+		}
+		if (b.path.length == 0) {
+			showOpenError('open', t('bookshelf.fileMissing'))
+			return
+		}
+		const wv = webviewRef.value
+		if (wv == null) {
+			return
+		}
+		injected = true
+		injectKindleBytes(wv, b.path).catch((e) => {
+			injected = false
+			showOpenError('open', e instanceof Error ? e.message : t('kindle.openFail'))
+		})
+	}
+
+	function onWebError(e : any) : void {
+		// 模板 $event 为 Any，按 web-view 错误事件收窄（原生 detail.errMsg 为统一错误描述）
+		const detail : UniWebViewErrorEventDetail | null = (e as UniWebViewErrorEvent).detail
+		let msg = ''
+		if (detail != null && detail.errMsg.length > 0) {
+			msg = detail.errMsg
+		}
+		showOpenError('open', msg)
+	}
+
+	function handleMessage(msg : UTSJSONObject) : void {
+		const type = msg.getString('type') ?? ''
+		if (type == 'ready') {
+			// #ifndef WEB
+			injectBytes()
+			// #endif
+			return
+		}
+		if (type == 'relocated') {
+			const b = book.value
+			if (b == null) {
+				return
+			}
+			const rawIndex = msg.getNumber('index') ?? -1
+			const rawPercent = msg.getNumber('percent') ?? -1
+			const pos = msg.getString('pos') ?? ''
+			const chapter = rawIndex >= 0 ? Math.round(rawIndex) : b.lastChapter
+			let percent = rawPercent >= 0 ? Math.round(rawPercent) : 0
+			if (percent < 0) {
+				percent = 0
+			}
+			saveWebReaderProgress(b.id, chapter, percent)
+			if (chapter >= 0) {
+				b.lastChapter = chapter
+			}
+			b.lastPercent = percent
+			if (pos.length > 0) {
+				saveKindlePos(b.id, pos)
+			}
+			const c = clock
+			if (c != null) {
+				c.onActive(b.id)
+			}
+			return
+		}
+		if (type == 'back') {
+			backToShelf()
+			return
+		}
+		if (type == 'error') {
+			showOpenError(msg.getString('code') ?? 'open', msg.getString('message') ?? '')
+			return
+		}
+		if (type == 'link') {
+			uni.showToast({ title: t('kindle.externalLinkBlocked'), icon: 'none' })
+			return
+		}
+	}
+
+	// #ifdef APP-HARMONY
+	/** 建鸿蒙消息端口（每次主页面加载都要重建：旧端口随页面上下文失效） */
+	function setupHarmonyBridge() : void {
+		const wv = webviewRef.value
+		if (wv == null) {
+			return
+		}
+		bindWebMessagePort(wv as UniElement, (payload : string) : void => {
+			try {
+				const msg = JSON.parse<UTSJSONObject>(payload)
+				if (msg != null) {
+					handleMessage(msg!)
+				}
+			} catch (e) {
+			}
+		})
+	}
+	// #endif
+
+	function onWebLoad(e : any) : void {
+		// #ifdef APP-HARMONY
+		// 只对主页面（reader.html）重建端口：正文节 iframe 的加载不能带走已有端口
+		const detail : UniWebViewLoadEventDetail | null = (e as UniWebViewLoadEvent).detail
+		const srcText = detail != null ? detail.src : ''
+		if (srcText.length == 0 || srcText.indexOf('reader.html') >= 0) {
+			setupHarmonyBridge()
+		}
+		// #endif
+		// #ifndef WEB
+		// App 端：优先等网页 ready 消息再注入；load 后延迟兜底（防 ready 消息丢失）
+		setTimeout(() : void => {
+			injectBytes()
+		}, 1200)
+		// #endif
+	}
+
+	function onWebMessage(e : any) : void {
+		// 模板 $event 为 Any，按 web-view 消息事件收窄（4.13+ detail.data 为 UTSJSONObject 数组）
+		const detail : UniWebViewMessageEventDetail | null = (e as UniWebViewMessageEvent).detail
+		if (detail == null) {
+			return
+		}
+		const arr : UTSJSONObject[] | null = detail.data
+		if (arr == null || arr.length == 0) {
+			return
+		}
+		const msg = arr[arr.length - 1]
+		handleMessage(msg)
+	}
+
+	// #ifdef WEB
+	/** H5：web-view 为 iframe，网页经 window.parent.postMessage 回传（App 走 @message） */
+	function onWindowMessage(evt : any) : void {
+		const data = evt.data
+		if (data == null || typeof data != 'object') {
+			return
+		}
+		// 跨窗口结构化克隆得到普通对象：经 JSON 往返转成 UTSJSONObject 再走统一处理
+		const msg = JSON.parse<UTSJSONObject>(JSON.stringify(data))
+		if (msg == null || msg.getString('type') == null) {
+			return
+		}
+		handleMessage(msg!)
+	}
+	// #endif
+
+	onLoad((options : OnLoadOptions) : void => {
+		const raw = options['bookId']
+		const bid = raw != null ? parseInt(raw.toString()) : 0
+		if (bid == 0 || isNaN(bid)) {
+			uni.showToast({ title: t('reader.bookMissing'), icon: 'none' })
+			setTimeout(() : void => {
+				backToShelf()
+			}, 1200)
+			return
+		}
+		const b = findBook(bid)
+		if (b == null) {
+			uni.showToast({ title: t('reader.bookMissing'), icon: 'none' })
+			setTimeout(() : void => {
+				backToShelf()
+			}, 1200)
+			return
+		}
+		bookId.value = bid
+		book.value = b
+		clock = createReadingClock(b.format == 'AZW3' ? 'azw3' : 'mobi')
+		// #ifdef WEB
+		webViewSrc.value = buildKindleReaderSrc(b, 'h5')
+		window.addEventListener('message', onWindowMessage)
+		// #endif
+		// #ifndef WEB
+		webViewSrc.value = buildKindleReaderSrc(b, 'app')
+		// #endif
+	})
+
+	onShow(() : void => {
+		const b = book.value
+		const c = clock
+		if (b != null && c != null) {
+			c.onShown()
+			c.onActive(b.id)
+		}
+	})
+
+	onHide(() : void => {
+		const b = book.value
+		const c = clock
+		if (b != null && c != null) {
+			c.settle(b.id, false)
+		}
+	})
+
+	onUnload(() : void => {
+		// #ifdef APP-HARMONY
+		closeWebMessagePort()
+		// #endif
+		// #ifdef WEB
+		window.removeEventListener('message', onWindowMessage)
+		// #endif
+		const b = book.value
+		const c = clock
+		if (b != null && c != null) {
+			c.settle(b.id, true)
+		}
+	})
+</script>
+
+<style lang="scss">
+	.kindle-page {
+		flex: 1;
+		width: 100%;
+		height: 100%;
+		background-color: $bai-canvas;
+	}
+</style>

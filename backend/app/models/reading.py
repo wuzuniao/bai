@@ -33,12 +33,17 @@ class UserBook(Base):
     author: Mapped[str] = mapped_column(
         VARCHAR(100), nullable=False, default="", server_default="", comment="作者"
     )
-    format: Mapped[str] = mapped_column(VARCHAR(10), nullable=False, comment="TXT / PDF / EPUB / MD / DOCX")
+    format: Mapped[str] = mapped_column(
+        VARCHAR(10), nullable=False, comment="TXT / PDF / EPUB / MD / DOCX / MOBI / AZW3"
+    )
     size: Mapped[int] = mapped_column(
         BIGINT, nullable=False, default=0, server_default="0", comment="文件字节数"
     )
     chapter_count: Mapped[int] = mapped_column(
-        nullable=False, default=0, server_default="0", comment="章节数（PDF=页数；EPUB=spine 章数）"
+        nullable=False,
+        default=0,
+        server_default="0",
+        comment="章节数（PDF=页数；EPUB=spine 章数；MOBI/AZW3=解析分节章数）",
     )
     has_preface: Mapped[bool] = mapped_column(
         TINYINT(1), nullable=False, default=False, server_default="0", comment="txt 序章存在性"
@@ -59,7 +64,7 @@ class UserBook(Base):
         nullable=False, default=0, server_default="0", comment="滚动位置 px"
     )
     last_percent: Mapped[int] = mapped_column(
-        nullable=False, default=0, server_default="0", comment="阅读百分比 0-100（PDF / EPUB）"
+        nullable=False, default=0, server_default="0", comment="阅读百分比 0-100（PDF / EPUB / MOBI / AZW3）"
     )
     pdf_ratio: Mapped[float] = mapped_column(
         DECIMAL(10, 4), nullable=False, default=0, server_default="0", comment="PDF 首页高/宽比"
@@ -196,7 +201,7 @@ class ReadingSession(Base):
         nullable=False,
         default="txt",
         server_default="txt",
-        comment="阅读器类型 txt / pdf / epub / md",
+        comment="阅读器类型 txt / pdf / epub / md / docx / mobi / azw3",
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, comment="会话起算时刻（客户端本地时刻）"

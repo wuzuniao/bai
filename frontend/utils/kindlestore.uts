@@ -1,0 +1,58 @@
+/**
+ * MOBI / AZW3 本地派生数据存储键与清理（轻量模块）
+ * --------------------------------------------------------------------------
+ * 独立成文件的原因与 epubstore.uts 相同：books.uts 被全站页面引用，若直接从 kindleparse.uts
+ * 引入清理逻辑，会把整份电子书解析器打进主包；此处只保留存储键与文件清理，不引入解析逻辑。
+ */
+import { kindleTextFilePath } from './bookpaths.uts'
+// #ifdef WEB
+import { webFsDelete } from './webfs'
+// #endif
+
+/** 同端精确位置存储键前缀（"可渲染节下标:节内滚动比例"，富文本页与文本模式共用） */
+export const KINDLE_POS_PREFIX = 'kindle_pos_'
+
+/** 保存同端精确位置（富文本页进度回传时落盘；非空） */
+export function saveKindlePos(bookId : number, pos : string) : void {
+	if (pos.length == 0) {
+		return
+	}
+	try {
+		uni.setStorageSync(KINDLE_POS_PREFIX + bookId, pos)
+	} catch (e) {
+		// 忽略
+	}
+}
+
+/** 读取同端精确位置（不存在返回空串） */
+export function loadKindlePos(bookId : number) : string {
+	try {
+		const stored = uni.getStorageSync(KINDLE_POS_PREFIX + bookId)
+		if (typeof stored != 'string' || (stored as string).length == 0) {
+			return ''
+		}
+		return stored as string
+	} catch (e) {
+		return ''
+	}
+}
+
+/** 清理 MOBI / AZW3 派生数据（删书 / 换正文 / 迁 id 时调用；原件由调用方另行处理） */
+export function clearKindleLocal(bookId : number) : void {
+	try {
+		uni.removeStorageSync(KINDLE_POS_PREFIX + bookId)
+	} catch (e) {
+		// 忽略
+	}
+	const path = kindleTextFilePath(bookId)
+	// #ifdef WEB
+	webFsDelete(path)
+	// #endif
+	// #ifndef WEB
+	try {
+		uni.getFileSystemManager().unlinkSync(path)
+	} catch (e) {
+		// 文件不存在属正常
+	}
+	// #endif
+}

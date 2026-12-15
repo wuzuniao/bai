@@ -54,6 +54,14 @@
 				"navigationBarTitleText": "Word 阅读 - 无足鸟古诗词"
 			}
 		},
+		// MOBI / AZW3 原版阅读页同样依赖本地 web-view：微信端不注册，书架直接进 reader 文本模式
+		{
+			"path": "pages/reading/kindlereader",
+			"style": {
+				"navigationStyle": "custom",
+				"navigationBarTitleText": "电子书阅读 - 无足鸟古诗词"
+			}
+		},
 		// #endif
 		{
 			"path": "pages/reading/reward",
