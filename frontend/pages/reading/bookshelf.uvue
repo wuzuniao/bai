@@ -243,7 +243,7 @@
 	import { hasAccessToken } from '@/utils/request.uts'
 	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, canvasStyleOf, initWindowMetrics, syncWindowMetrics, navRowHeightPx } from '@/utils/layout.uts'
 	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/pages/reading/utils/rewards.uts'
-	import { fetchActivitySummary, claimReadingReward } from '@/api/activity.uts'
+	import { fetchActivitySummary, claimReadingReward } from '@/pages/reading/api/activity.uts'
 	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t, tf } from '@/utils/i18n.uts'
 

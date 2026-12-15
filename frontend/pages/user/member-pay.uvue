@@ -168,7 +168,8 @@
 	 *   （#0e0f0c 页底 / #2f3131 卡底 + #e2e2e2 描边 / #acf67c 亮绿强调，不随 bai 主题令牌更换）
 	 */
 	// #ifdef WEB
-	import { fetchActivitySummary } from '@/api/activity.uts'
+	// 活动 API 随阅读分包放置（微信端 member-pay 页面不注册，仅 WEB 走本引用，无跨分包运行）
+	import { fetchActivitySummary } from '@/pages/reading/api/activity.uts'
 	import { purchaseMembership } from './api/membership.uts'
 	import { forceRefreshToken } from '@/utils/request.uts'
 	import { useUserStore } from '@/stores/user.uts'

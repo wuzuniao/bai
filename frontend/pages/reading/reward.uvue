@@ -127,7 +127,7 @@
 	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	import { hasAccessToken } from '@/utils/request.uts'
-	import { fetchActivitySummary, postCheckin, postCheckinMakeup, claimReadingReward } from '@/api/activity.uts'
+	import { fetchActivitySummary, postCheckin, postCheckinMakeup, claimReadingReward } from '@/pages/reading/api/activity.uts'
 	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/pages/reading/utils/rewards.uts'
 	import { useUserStore, hasMembershipRole } from '@/stores/user.uts'
 	// i18n：本页 v-for 变量名 t 与取词函数冲突，取词函数别名 tr
