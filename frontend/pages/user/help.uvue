@@ -4,20 +4,50 @@
 				<view class="help-page__list">
 					<view class="help-page__card">
 						<text class="help-page__card-title">{{ t('help.faqProfileTitle') }}</text>
-						<text class="help-page__card-text">{{ t('help.faqProfileText') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqProfileText1') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqProfileText2') }}</text>
 					</view>
 					<view class="help-page__card">
 						<text class="help-page__card-title">{{ t('help.faqFormatTitle') }}</text>
-						<text class="help-page__card-text">{{ t('help.faqFormatText') }}</text>
+						<view class="help-page__table">
+							<view class="help-page__table-row">
+								<text class="help-page__table-cell help-page__table-cell--format help-page__table-cell--head">{{ t('help.faqFormatHeaderFormat') }}</text>
+								<text class="help-page__table-cell help-page__table-cell--head">{{ t('help.faqFormatHeaderWeixin') }}</text>
+								<text class="help-page__table-cell help-page__table-cell--head">{{ t('help.faqFormatHeaderH5') }}</text>
+								<text class="help-page__table-cell help-page__table-cell--head">{{ t('help.faqFormatHeaderAndroid') }}</text>
+								<text class="help-page__table-cell help-page__table-cell--head">{{ t('help.faqFormatHeaderHarmony') }}</text>
+							</view>
+							<view v-for="(row, ri) in formatRows" :key="ri" class="help-page__table-row">
+								<text class="help-page__table-cell help-page__table-cell--format">{{ row.format }}</text>
+								<text class="help-page__table-cell">{{ row.weixin }}</text>
+								<text class="help-page__table-cell">{{ row.h5 }}</text>
+								<text class="help-page__table-cell">{{ row.android }}</text>
+								<text class="help-page__table-cell">{{ row.harmony }}</text>
+							</view>
+						</view>
+						<text class="help-page__note">{{ t('help.faqFormatText1') }}</text>
+						<text class="help-page__note">{{ t('help.faqFormatText2') }}</text>
+						<text class="help-page__note">{{ t('help.faqFormatText3') }}</text>
+						<text class="help-page__note">{{ t('help.faqFormatIosNote') }}</text>
+					</view>
+					<view class="help-page__card">
+						<text class="help-page__card-title">{{ t('help.faqFontTitle') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqFontText1') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqFontText2') }}</text>
 					</view>
 					<view class="help-page__card">
 						<text class="help-page__card-title">{{ t('help.faqSyncTitle') }}</text>
-						<text class="help-page__card-text">{{ t('help.faqSyncText') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqSyncText1') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqSyncText2') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqSyncText3') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqSyncText4') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqSyncText5') }}</text>
 					</view>
 					<view class="help-page__card">
 						<text class="help-page__card-title">{{ t('help.faqMemberTitle') }}</text>
 						<text class="help-page__card-text">{{ t('help.faqMemberText1') }}</text>
 						<text class="help-page__card-text">{{ t('help.faqMemberText2') }}</text>
+						<text class="help-page__card-text">{{ t('help.faqMemberText3') }}</text>
 						<view class="help-page__link-row">
 							<text class="help-page__card-text">{{ t('help.faqMemberLinkLabel') }}</text>
 							<text class="help-page__card-link" @click="openMemberPayUrl">{{ MEMBER_PAY_URL }}</text>
@@ -36,6 +66,31 @@
 
 	/** 会员兑换 H5 端地址（本项目会员支付页 pages/user/member-pay 的生产 H5 URL；App/小程序端无法直接打开外部 H5，故展示浏览器地址） */
 	const MEMBER_PAY_URL = 'https://bai.wuzuniao.com/h5/pages/user/member-pay'
+
+	/** 书籍格式支持表单行 */
+	type FormatRow = {
+		format: string
+		weixin: string
+		h5: string
+		android: string
+		harmony: string
+	}
+
+	/** 各端格式支持表（与 utils/bookformats.uts 及各端阅读入口保持一致；文案随语言切换） */
+	const formatRows = computed(() : FormatRow[] => {
+		const support = t('help.faqFormatCellSupport')
+		const plain = t('help.faqFormatCellPlain')
+		const pdfExternal = t('help.faqFormatCellPdfExternal')
+		return [
+			{ format: 'TXT', weixin: support, h5: support, android: support, harmony: support } as FormatRow,
+			{ format: 'PDF', weixin: pdfExternal, h5: support, android: support, harmony: support } as FormatRow,
+			{ format: 'EPUB', weixin: plain, h5: support, android: support, harmony: support } as FormatRow,
+			{ format: 'MD', weixin: plain, h5: support, android: support, harmony: support } as FormatRow,
+			{ format: 'DOCX', weixin: plain, h5: support, android: support, harmony: support } as FormatRow,
+			{ format: 'MOBI', weixin: plain, h5: support, android: support, harmony: support } as FormatRow,
+			{ format: 'AZW3', weixin: plain, h5: support, android: support, harmony: support } as FormatRow
+		]
+	})
 
 	/** 打开会员兑换地址：Web 端新标签打开，App/小程序端复制到剪贴板 */
 	function openMemberPayUrl() : void {
@@ -96,6 +151,53 @@
 		color: $bai-body;
 		font-size: 32rpx;
 		line-height: 52rpx;
+		font-weight: 400;
+	}
+
+	/* ===== 书籍格式支持表 ===== */
+	.help-page__table {
+		margin-top: 16rpx;
+		flex-direction: column;
+	}
+
+	.help-page__table-row {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 16rpx;
+		padding-bottom: 16rpx;
+		border-top: 1px solid $bai-pale;
+	}
+
+	.help-page__table-cell {
+		flex: 1;
+		text-align: center;
+		color: $bai-body;
+		font-size: 22rpx;
+		line-height: 34rpx;
+		font-weight: 400;
+	}
+
+	.help-page__table-cell--head {
+		color: $bai-mute;
+		font-size: 20rpx;
+		line-height: 30rpx;
+		font-weight: $bai-font-weight-strong;
+	}
+
+	/* 首列用 flex-basis 固宽：flex:1 的 basis 0% 会吞掉 width（H5 实测五列被均分致 MOBI/AZW3 裁切） */
+	.help-page__table-cell--format {
+		flex: 0 0 170rpx;
+		width: 170rpx;
+		text-align: left;
+		color: $bai-ink;
+		font-weight: $bai-font-weight-strong;
+	}
+
+	.help-page__note {
+		margin-top: 16rpx;
+		color: $bai-mute;
+		font-size: 26rpx;
+		line-height: 42rpx;
 		font-weight: 400;
 	}
 
