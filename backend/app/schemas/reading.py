@@ -137,9 +137,12 @@ class BookmarksReplace(BaseModel):
 
 
 class MinutesReport(BaseModel):
-    """阅读时长上报（单次结算分钟数，服务端按东八区今日累加）"""
+    """阅读时长上报（单次结算分钟数，服务端按东八区按日累加；跨零点会话以 0 点截断分日计入）"""
 
     minutes: int = Field(ge=1, le=1440)
+    # 会话起算时刻（客户端本地时刻，格式 YYYY-MM-DD HH:mm:ss）：早于今日 0 点的部分
+    # 由服务层切分计入起算日；缺省（旧客户端）整段计入今日
+    started_at: str | None = Field(default=None, description="会话起算时刻 YYYY-MM-DD HH:mm:ss")
 
 
 class SessionItem(BaseModel):
@@ -151,8 +154,9 @@ class SessionItem(BaseModel):
     ended_at: str
     # 单条上限=单日物理上限（24h）：onHide 结算决定了真实单会话远小于一天（防流水注水）
     minutes: int = Field(ge=1, le=1440)
-    # 离线补传条目为 True（未经过 /reading/minutes 上报链路，服务层按起算日聚合进时长统计）；
-    # 在线直传条目为 False（时长已由 /reading/minutes 计入，聚合会双计）
+    # 离线补传条目为 True（未经过 /reading/minutes 上报链路，服务层按起止时刻以 0 点
+    # 截断分日聚合进时长统计）；在线直传条目为 False（时长已由 /reading/minutes 计入，
+    # 聚合会双计）
     aggregate_minutes: bool = False
 
     @field_validator("source", mode="before")

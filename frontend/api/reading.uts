@@ -114,10 +114,12 @@ export function replaceBookmarks(bookId: number, items: UTSJSONObject[]) : Promi
 
 // ==================== 阅读时长 ====================
 
-/** 单次阅读结算上报（分钟数累加至今日；返回 data 今日与累计分钟数） */
-export function reportMinutes(mins: number) : Promise<ApiResponse> {
+/** 单次阅读结算上报（mins 为整段分钟数，startedAt 为会话起算时刻 YYYY-MM-DD HH:mm:ss；
+ *  跨零点会话由服务端以 0 点截断分日入账；返回 data 今日与累计分钟数） */
+export function reportMinutes(mins: number, startedAt: string) : Promise<ApiResponse> {
 	const data = {} as UTSJSONObject
 	data['minutes'] = mins
+	data['started_at'] = startedAt
 	return request(apiOpts('/api/v1/reading/minutes', 'POST', data))
 }
 

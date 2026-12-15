@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,10 +32,18 @@ async def report_minutes(
     user_id: int = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """单次阅读结算上报（分钟数累加至今日，按日封顶 1440 并经节奏校验）；随后自动发放已达成的阅读档位奖励，发放时顺带自动签到"""
-    stats = await svc.add_minutes(db, user_id, data.minutes)
+    """单次阅读结算上报（跨零点会话以 0 点截断分日入账，按日封顶 1440 并经节奏校验）；
+    随后自动发放今日已达成的阅读档位奖励（发放时顺带自动签到），今日之外的历史日增量
+    回溯发放当日档位奖励（不含签到，签到保持今日口径）"""
+    started = (
+        datetime.strptime(data.started_at, "%Y-%m-%d %H:%M:%S") if data.started_at else None
+    )
+    stats, credited = await svc.add_minutes(db, user_id, data.minutes, started)
     auto = await reward_svc.auto_claim_reached(db, user_id, stats["today_minutes"])
-    return response_service.ok({**stats, **auto})
+    claimed = list(auto["claimed"])
+    for day, mins in sorted(credited.items()):
+        claimed.extend(await reward_svc.auto_claim_for_day(db, user_id, day, mins))
+    return response_service.ok({**stats, "claimed": claimed, "checkin": auto["checkin"]})
 
 
 @router.post("/sessions")

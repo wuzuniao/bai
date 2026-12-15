@@ -562,32 +562,114 @@ class ReadingService:
         )
         return int(today_row.scalar_one_or_none() or 0), await self._total_minutes(db, user_id)
 
-    async def add_minutes(self, db: AsyncSession, user_id: int, minutes: int) -> dict[str, int]:
+    async def add_minutes(
+        self, db: AsyncSession, user_id: int, minutes: int, started_at: datetime | None = None
+    ) -> tuple[dict[str, int], dict[date, int]]:
         """
-        单次阅读结算累加（按东八区今日），返回累加后的今日与总分钟数
-        - 按日封顶：当日累计不超过 DAILY_MINUTES_CAP（24h 物理上限），超出截断
-        - 节奏校验：受理增量经 _pacing_accepted 约束，超出截断记告警；锚点随每次
-          上报刷新（含被截断的尝试），批量快速上报自限
+        单次阅读结算累加（跨零点会话以 0 点截断分日计入），
+        返回 (今日与总分钟数, 历史日增量——供路由层回溯结算当日档位奖励)
+        - 分日切分：起算时刻早于今日 0 点的部分计入起算日等历史日（各日之和恒等于整段
+          分钟数），今日只累计 0 点后的部分——书架「今日已读」与档位奖励均以分日口径为准
+        - 节奏校验：整段增量统一经 _pacing_accepted 约束（诚实上报的会话总长不超过距
+          上次上报的间隔，历史段同样受锚点约束），超出截断记告警；锚点随每次上报刷新
+          （含被截断的尝试），批量快速上报自限
+        - 按日封顶：各日累计不超过 DAILY_MINUTES_CAP（24h 物理上限），超出截断
         """
         today = TimezoneUtil.today()
         now = TimezoneUtil.now()
-        row = await self._get_or_create_today_stat(db, user_id, today)
-        anchor = await self._report_anchor(db, user_id, row, today)
-        accepted = self._pacing_accepted(minutes, anchor, now)
-        if accepted < minutes:
+        parts = {today: minutes}
+        if started_at is not None and started_at.date() < today:
+            parts = self._split_minutes_by_day(minutes, started_at, None, today)
+        # 锚点按今日行现状只读计算（随后才加锁写入；期间被他次上报刷新仅致容差略宽，可接受）
+        probe = (
+            await db.execute(
+                select(ReadingDailyStat).where(
+                    ReadingDailyStat.user_id == user_id, ReadingDailyStat.stat_date == today
+                )
+            )
+        ).scalar_one_or_none()
+        anchor = await self._report_anchor(db, user_id, probe, today)
+        total = sum(parts.values())
+        accepted = self._pacing_accepted(total, anchor, now)
+        if accepted < total:
             logger.warning(
                 f"阅读时长上报触发节奏截断：user_id={user_id} "
-                f"上报 {minutes} 分钟、受理 {accepted} 分钟"
+                f"上报 {total} 分钟、受理 {accepted} 分钟"
             )
-        accepted = max(min(accepted, self.DAILY_MINUTES_CAP - row.minutes), 0)
-        row.minutes += accepted
-        row.last_report_at = now
+        # 受理额度今日优先分配（历史段为回溯补账，截断时让位；诚实上报不受影响）
+        today_grant = min(parts.get(today, 0), accepted)
+        left = accepted - today_grant
+        grants: dict[date, int] = {}
+        for day in sorted(d for d in parts if d != today):
+            grant = min(parts[day], left)
+            left -= grant
+            if grant > 0:
+                grants[day] = grant
+        credited: dict[date, int] = {}
+        # 升序加锁写入（今日行最后）——与 add_sessions 的加锁顺序一致，防两链路并发交叉死锁
+        for day in sorted(grants):
+            granted = await self._add_history_day_minutes(db, user_id, day, grants[day])
+            if granted > 0:
+                credited[day] = granted
+        today_row = await self._get_or_create_today_stat(db, user_id, today)
+        today_grant = max(min(today_grant, self.DAILY_MINUTES_CAP - today_row.minutes), 0)
+        today_row.minutes += today_grant
+        today_row.last_report_at = now
         await db.commit()
         # 当日分钟数直接取内存中的统计行（expire_on_commit=False，提交后属性仍有效），仅累计值需再查
         return {
-            "today_minutes": row.minutes,
+            "today_minutes": today_row.minutes,
             "total_minutes": await self._total_minutes(db, user_id),
-        }
+        }, credited
+
+    @staticmethod
+    def _split_minutes_by_day(
+        minutes: int, started: datetime, ended: datetime | None, today: date
+    ) -> dict[date, int]:
+        """
+        会话分钟数按自然日切分（0 点截断）：0 点前的部分按日 floor 计入各历史日，
+        余数并入末段（与整段 floor 口径一致，各日之和恒等于整段分钟数）
+        - ended 为 None（/minutes 上报未传结束时刻）按持续至今日处理；整段实际早于
+          今日 0 点结束时，历史日切分量被 remaining 钳制，自然全部归属实际结束日
+        - 末段日期超过今日（客户端时钟超前）并入今日，避免产生未来日统计行
+        """
+        parts: dict[date, int] = {}
+        last_day = min(ended.date(), today) if ended is not None else today
+        remaining = minutes
+        day = started.date()
+        seg_start = started
+        while day < last_day and remaining > 0:
+            boundary = datetime.combine(day + timedelta(days=1), dtime.min)
+            seg = min(int((boundary - seg_start).total_seconds() // 60), remaining)
+            if seg > 0:
+                parts[day] = parts.get(day, 0) + seg
+                remaining -= seg
+            seg_start = boundary
+            day += timedelta(days=1)
+        if remaining > 0:
+            parts[last_day] = parts.get(last_day, 0) + remaining
+        return parts
+
+    async def _add_history_day_minutes(
+        self, db: AsyncSession, user_id: int, day: date, minutes: int
+    ) -> int:
+        """历史日统计行累加（仅按日封顶，不做节奏校验——整段增量已在 add_minutes 统一约束；
+        离线补传链路的历史日与奖励无关），返回实际入账分钟数；行加锁防并发丢更新"""
+        if minutes <= 0:
+            return 0
+        result = await db.execute(
+            select(ReadingDailyStat)
+            .where(ReadingDailyStat.user_id == user_id, ReadingDailyStat.stat_date == day)
+            .with_for_update()
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            row = ReadingDailyStat(user_id=user_id, stat_date=day, minutes=0)
+            db.add(row)
+        target = min(row.minutes + minutes, self.DAILY_MINUTES_CAP)
+        granted = target - row.minutes
+        row.minutes = target
+        return granted
 
     async def _get_or_create_today_stat(
         self, db: AsyncSession, user_id: int, today: date
@@ -650,8 +732,9 @@ class ReadingService:
         - 书籍不存在/非本人的条目跳过（离线期负数本地 id 未及迁移等场景），返回实际落库条数；
           起算日早于今日 SESSION_MAX_AGE_DAYS 天的条目视为无效跳过（防历史注水）
         - 先集合查询合法书籍 id+title 防 N+1；title 落库为书名快照，删书后按书统计仍能展示
-        - aggregate_minutes=True 的条目（离线补传，未经过分钟上报链路）按起算日（东八区，客户端
-          本地时刻即东八区）聚合进 daily_stats；False 条目时长已由 /reading/minutes 计入不重复聚合
+        - aggregate_minutes=True 的条目（离线补传，未经过分钟上报链路）按起止时刻以 0 点
+          截断分日聚合进 daily_stats（东八区，客户端本地时刻即东八区）；False 条目时长已由
+          /reading/minutes 计入不重复聚合
         - 聚合按日封顶 DAILY_MINUTES_CAP；今日部分额外经节奏校验（档位奖励只看今日分钟数，
           防经补传通道绕过 /minutes 的节奏限制），历史日仅封顶不校节奏（与奖励无关）
         """
@@ -675,6 +758,7 @@ class ReadingService:
                     f"book_id={item.book_id} started_at={item.started_at}"
                 )
                 continue
+            ended = datetime.strptime(item.ended_at, "%Y-%m-%d %H:%M:%S")
             db.add(
                 ReadingSession(
                     user_id=user_id,
@@ -682,13 +766,16 @@ class ReadingService:
                     book_title=title_map[item.book_id],
                     source=item.source,
                     started_at=started,
-                    ended_at=datetime.strptime(item.ended_at, "%Y-%m-%d %H:%M:%S"),
+                    ended_at=ended,
                     minutes=item.minutes,
                 )
             )
             if item.aggregate_minutes:
-                day = started.date()
-                day_minutes[day] = day_minutes.get(day, 0) + item.minutes
+                # 跨零点会话按 0 点截断分日聚合（与 /minutes 分日口径一致），余数并入末段
+                for day, mins in self._split_minutes_by_day(
+                    item.minutes, started, ended, today
+                ).items():
+                    day_minutes[day] = day_minutes.get(day, 0) + mins
             accepted += 1
         if accepted > 0:
             now = TimezoneUtil.now()

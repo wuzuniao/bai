@@ -504,11 +504,13 @@ class RewardService:
         user_id: int,
         tier_minutes: int,
         today_minutes: int | None = None,
+        day: date | None = None,
     ) -> dict[str, Any]:
         """
         领取阅读档位奖励（须当日已读达标且未领过；唯一约束兜底并发重复领取）
         - today_minutes：调用方已持有当日分钟数时传入以免重查（自动发放链路），
           手动领取端点不传由本方法自查
+        - day：结算日期（跨零点回溯发放历史日档位用），缺省今日
         返回领取额、档位状态与最新余额
         """
         tier = next((t for t in self.READING_TIERS if t[0] == tier_minutes), None)
@@ -516,11 +518,11 @@ class RewardService:
             raise BusinessError("领取档位不存在")
         base, bonus = tier[1], tier[2]
 
-        today = TimezoneUtil.today()
+        settle_day = day if day is not None else TimezoneUtil.today()
         exists = await db.execute(
             select(ReadingRewardClaim.id).where(
                 ReadingRewardClaim.user_id == user_id,
-                ReadingRewardClaim.claim_date == today,
+                ReadingRewardClaim.claim_date == settle_day,
                 ReadingRewardClaim.tier_minutes == tier_minutes,
             )
         )
@@ -530,7 +532,8 @@ class RewardService:
         if today_minutes is None:
             minutes_row = await db.execute(
                 select(ReadingDailyStat.minutes).where(
-                    ReadingDailyStat.user_id == user_id, ReadingDailyStat.stat_date == today
+                    ReadingDailyStat.user_id == user_id,
+                    ReadingDailyStat.stat_date == settle_day,
                 )
             )
             today_minutes = int(minutes_row.scalar_one_or_none() or 0)
@@ -539,7 +542,7 @@ class RewardService:
 
         reward = base + bonus
         record = ReadingRewardClaim(
-            user_id=user_id, claim_date=today, tier_minutes=tier_minutes, reward=reward
+            user_id=user_id, claim_date=settle_day, tier_minutes=tier_minutes, reward=reward
         )
         db.add(record)
         try:
@@ -562,7 +565,8 @@ class RewardService:
             "tier_minutes": tier_minutes,
             "reward": reward,
             "balance": balance,
-            "today_gained": await self._today_gained_copper(db, user_id, today),
+            # 今日已获铜币恒按日历今日口径（与结算日无关）
+            "today_gained": await self._today_gained_copper(db, user_id, TimezoneUtil.today()),
         }
 
     async def auto_claim_reached(
@@ -571,55 +575,68 @@ class RewardService:
         """
         自动领取今日已达成且未领取的全部阅读档位奖励（时长上报确认后调用，无需手动领取），
         发生自动发放时顺带自动签到（当日已签到则静默跳过）
-        - today_minutes：调用方（/reading/minutes）刚更新过当日统计行时传入以免重查，未传时自查；
-          低于最低档直接返回，不再查领取记录
-        - 可领档位批量发放（领取记录 + 铜币流水一次提交，见 _issue_reading_rewards）；
-          自动签到仍独立提交（已签到抛业务异常静默跳过，不影响已发放的档位）
+        - today_minutes：调用方（/reading/minutes）刚更新过当日统计行时传入以免重查，未传时自查
         - 返回 {"claimed": 本次实际发放清单, "checkin": 本次自动签到结果}，供前端提示到账；
           checkin 为 None 表示未发生发放或当日已签到
         """
-        today = TimezoneUtil.today()
-        if today_minutes is None:
-            minutes_row = await db.execute(
-                select(ReadingDailyStat.minutes).where(
-                    ReadingDailyStat.user_id == user_id, ReadingDailyStat.stat_date == today
-                )
-            )
-            today_minutes = int(minutes_row.scalar_one_or_none() or 0)
-        if today_minutes < self.READING_TIERS[0][0]:
-            return {"claimed": [], "checkin": None}
-        claimed_rows = await db.execute(
-            select(ReadingRewardClaim.tier_minutes).where(
-                ReadingRewardClaim.user_id == user_id, ReadingRewardClaim.claim_date == today
-            )
+        issued = await self._claim_reached_for_day(
+            db, user_id, TimezoneUtil.today(), today_minutes
         )
-        claimed_minutes = set(claimed_rows.scalars().all())
-        claimable = [
-            (tier_minutes, base, bonus)
-            for tier_minutes, base, bonus in self.READING_TIERS
-            if today_minutes >= tier_minutes and tier_minutes not in claimed_minutes
-        ]
-        issued = (
-            await self._issue_reading_rewards(db, user_id, claimable, today, today_minutes)
-            if claimable
-            else []
-        )
-        # 发生自动发放时顺带自动签到（每日首次即 5 分钟档达成）；已签到抛业务异常静默跳过
         checkin_result: dict[str, Any] | None = None
         if issued:
+            # 发生自动发放时顺带自动签到（每日首次即 5 分钟档达成）；已签到抛业务异常静默跳过
             try:
                 checkin_result = await self.checkin(db, user_id)
             except BusinessError:
                 pass
         return {"claimed": issued, "checkin": checkin_result}
 
+    async def auto_claim_for_day(
+        self, db: AsyncSession, user_id: int, day: date, day_minutes: int | None = None
+    ) -> list[dict[str, int]]:
+        """
+        自动领取指定日期已达成且未领取的全部阅读档位奖励（跨零点回溯结算用）。
+        与 auto_claim_reached 的差异：不触发自动签到——签到仅当日口径，历史日入账不补签
+        （补签为会员权益，自动补签会绕过其每月限额）
+        """
+        return await self._claim_reached_for_day(db, user_id, day, day_minutes)
+
+    async def _claim_reached_for_day(
+        self, db: AsyncSession, user_id: int, day: date, day_minutes: int | None
+    ) -> list[dict[str, int]]:
+        """档位自动发放按日核心：低于最低档直接返回不再查领取记录；
+        可领档位批量发放（领取记录 + 铜币流水一次提交，见 _issue_reading_rewards）"""
+        if day_minutes is None:
+            minutes_row = await db.execute(
+                select(ReadingDailyStat.minutes).where(
+                    ReadingDailyStat.user_id == user_id, ReadingDailyStat.stat_date == day
+                )
+            )
+            day_minutes = int(minutes_row.scalar_one_or_none() or 0)
+        if day_minutes < self.READING_TIERS[0][0]:
+            return []
+        claimed_rows = await db.execute(
+            select(ReadingRewardClaim.tier_minutes).where(
+                ReadingRewardClaim.user_id == user_id, ReadingRewardClaim.claim_date == day
+            )
+        )
+        claimed_minutes = set(claimed_rows.scalars().all())
+        claimable = [
+            (tier_minutes, base, bonus)
+            for tier_minutes, base, bonus in self.READING_TIERS
+            if day_minutes >= tier_minutes and tier_minutes not in claimed_minutes
+        ]
+        if not claimable:
+            return []
+        return await self._issue_reading_rewards(db, user_id, claimable, day, day_minutes)
+
     async def _issue_reading_rewards(
         self,
         db: AsyncSession,
         user_id: int,
         claimable: list[tuple[int, int, int]],
-        today: date,
-        today_minutes: int,
+        day: date,
+        day_minutes: int,
     ) -> list[dict[str, int]]:
         """
         批量发放阅读档位奖励：全部领取记录 + 铜币入账单事务一次提交（免逐档提交与逐档锁账户）
@@ -629,7 +646,7 @@ class RewardService:
         """
         records = [
             ReadingRewardClaim(
-                user_id=user_id, claim_date=today, tier_minutes=tier_minutes, reward=base + bonus
+                user_id=user_id, claim_date=day, tier_minutes=tier_minutes, reward=base + bonus
             )
             for tier_minutes, base, bonus in claimable
         ]
@@ -643,7 +660,7 @@ class RewardService:
             for tier_minutes, _base, _bonus in claimable:
                 try:
                     result = await self.claim_reading_reward(
-                        db, user_id, tier_minutes, today_minutes
+                        db, user_id, tier_minutes, day_minutes, day
                     )
                 except BusinessError:
                     continue  # 已领取（并发）/未达标（统计滞后）等业务异常，跳过待下次

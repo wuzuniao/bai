@@ -857,17 +857,19 @@ export function getTotalMinutes() : number {
 	return loadStats().total
 }
 
-/** 累计今日阅读分钟数（由 addReadingSession 统一入口调用）：本地镜像即写 + 云端上报按响应回正（未登录仅记本地） */
-function addTodayMinutes(mins : number) : void {
+/** 累计阅读分钟数（由 addReadingSession 统一入口调用）：本地镜像即写 + 云端上报按响应回正（未登录仅记本地）。
+ *  todayPart 为归属今日的部分（跨零点会话按 0 点截断，历史段不进今日镜像），mins 为整段分钟数
+ *  （云端按 started_at 以 0 点截断分日入账，响应回正后与本地一致） */
+function addTodayMinutes(todayPart : number, mins : number, startedMs : number) : void {
 	if (mins <= 0) {
 		return
 	}
 	const cur = loadStats()
-	saveStats(cur.today + mins, cur.total + mins)
+	saveStats(cur.today + todayPart, cur.total + mins)
 	if (!hasAccessToken()) {
 		return
 	}
-	reportMinutes(mins).then((res) => {
+	reportMinutes(mins, cnFormatMs(startedMs)).then((res) => {
 		// 以服务端累计回正（多端同日累加不重不漏）
 		if (res.code == 0 && res.data != null) {
 			saveStats(res.data!.getNumber('today_minutes') ?? 0, res.data!.getNumber('total_minutes') ?? 0)
@@ -927,6 +929,21 @@ function cnFormatMs(ms: number) : string {
 	const d = new Date(ms)
 	const p = (n: number) : string => (n < 10 ? '0' + n : '' + n)
 	return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+}
+
+/** 会话中归属「今天」的分钟数（0 点截断口径）：起算时刻早于今日 0 点的部分归属历史日，
+ *  不计入今日镜像展示与今日档位结算；与云端 _split_minutes_by_day 的余数并入末段口径一致
+ *  （末段即今日段）。会话整体早于今日 0 点结束（后台停留过夜后的截断结算）返回 0 */
+function todayPortionMinutes(startedMs : number, endedMs : number, mins : number) : number {
+	const now = new Date()
+	const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+	if (endedMs <= dayStart) {
+		return 0
+	}
+	if (startedMs >= dayStart) {
+		return mins
+	}
+	return Math.max(mins - Math.floor((dayStart - startedMs) / 60000), 0)
 }
 
 function loadPendingSessions() : PendingSession[] {
@@ -1012,6 +1029,8 @@ export function createReadingClock(source : string) : ReadingClock {
 }
 
 /** 阅读会话入账（reader/pdfreader 结算统一入口）：返回本次入账分钟数（0=不足 1 分钟丢弃）。
+ *  本地镜像与云端分钟上报均按 0 点截断分日：今日只累计 0 点后的部分，整段分钟数经
+ *  started_at 交云端分日入账（含 0 点前的历史段）。
  *  quiet=false 正常链路：本地镜像 + 云端分钟上报 + 流水本地暂存在线即传（失败保留待补传）；
  *  quiet=true 卸载期安静结算（H5 关标签/刷新时页面级 onUnload 不触发）：异步请求不可靠，仅写
  *  本地镜像与流水队列（offline=true），时长经下次进入书架的补传聚合入每日统计（防双计防丢失） */
@@ -1020,11 +1039,13 @@ export function addReadingSession(bookId : number, source : string, startedMs : 
 	if (mins <= 0) {
 		return 0
 	}
+	// 跨零点截断：本地「今日」只累计 0 点后的部分，历史段归属起算日（云端按 started_at 同口径分日入账）
+	const todayPart = todayPortionMinutes(startedMs, endedMs, mins)
 	if (quiet) {
 		const cur = loadStats()
-		saveStats(cur.today + mins, cur.total + mins)
+		saveStats(cur.today + todayPart, cur.total + mins)
 	} else {
-		addTodayMinutes(mins)
+		addTodayMinutes(todayPart, mins, startedMs)
 	}
 	const list = loadPendingSessions()
 	list.push({
