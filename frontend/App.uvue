@@ -1,7 +1,7 @@
 <script setup lang="uts">
 	import { fetchPreferences, syncQuiet } from '@/api/reading.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
-	import { applyCloudPreferences } from '@/utils/books.uts'
+	import { applyCloudPreferences } from '@/utils/readerTypes.uts'
 	import { hasAccessToken } from '@/utils/request.uts'
 	import { initLocale, t } from '@/utils/i18n.uts'
 	// #ifdef APP-HARMONY

@@ -25,15 +25,15 @@
 	 *   同端精确位置（节下标 + 节内滚动比例）另存本地存储经 query 回传
 	 */
 
-	import type { LocalBook, ReadingClock } from '@/utils/booksDefs.ts'
-	import { findBook, saveWebReaderProgress, createReadingClock } from '@/utils/books.uts'
-	import { saveKindlePos } from '@/utils/kindlestore.uts'
-	import { buildKindleReaderSrc, injectKindleBytes } from '@/utils/kindleweb.uts'
+	import type { LocalBook, ReadingClock } from '@/pages/reading/utils/booksDefs.ts'
+	import { findBook, saveWebReaderProgress, createReadingClock } from '@/pages/reading/utils/books.uts'
+	import { saveKindlePos } from '@/pages/reading/utils/kindlestore.uts'
+	import { buildKindleReaderSrc, injectKindleBytes } from '@/pages/reading/utils/kindleweb.uts'
 	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n'
-	import '@/utils/locales/kindle.uts'
-	import '@/utils/locales/reader.uts'
-	import '@/utils/locales/bookshelf.uts'
+	import '@/pages/reading/utils/locales/kindle.uts'
+	import '@/pages/reading/utils/locales/reader.uts'
+	import '@/pages/reading/utils/locales/bookshelf.uts'
 	// #ifdef APP-HARMONY
 	// 鸿蒙 web-view 的消息通道：注入式 __uniapp_x_ 代理在本机 runtime 不可用（原生查不到注册对象），
 	// 改用 ArkWeb WebMessagePort 双向通道（网页侧在 window message 里取 event.ports[0]）

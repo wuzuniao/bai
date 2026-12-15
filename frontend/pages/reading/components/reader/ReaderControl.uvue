@@ -1,0 +1,416 @@
+<template>
+	<view class="control-root">
+		<!-- 顶部导航菜单（Stitch: 返回/书名，呼出态从顶部滑入；内容行与小程序胶囊同行；v-show 硬显隐——:class 切换 transform/opacity 在微信端实测未生效）。
+		     宽屏（超内容列宽）：顶栏视觉满窗口宽（topBarStyle：布局宽=窗口宽/缩放比 + scale），
+		     内部 rpx 设计尺寸随之收口到设计列宽，无需逐个换算 -->
+		<view
+			v-show="visible && !settingsOpen"
+			class="menu-top"
+			:style="'background-color:' + theme.menuTopBg + ';padding-top:' + navTopLayout + 'px;' + topBarStyle"
+		>
+			<view class="menu-top-inner" :style="'height:' + navHeight + 'px'">
+				<view class="menu-top-left">
+					<view class="round-btn" @click="onBack">
+						<image class="round-btn-icon" :src="themeIcon('arrow-back')" />
+					</view>
+					<view class="title-col">
+						<text class="book-name" :style="'color:' + theme.titleColor">{{ bookTitle }}</text>
+						<text class="chapter-name" :style="'color:' + theme.mutedColor">{{ activeChapterTitle }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<!-- 底部控制面板（Stitch: 设置面板 + 三项导航，呼出态从底部滑入；抽屉打开时保持显示，三控制项不随子项变化；v-show 硬显隐——:class 切换 transform/opacity 在微信端实测未生效；听书球独立悬浮于本面板外，见模板末尾；无投影——与正文的区分靠面板底色） -->
+		<view
+			v-show="visible || drawerOpen"
+			class="menu-bottom"
+			:style="'background-color:' + theme.menuBottomBg + ';' + bottomBarStyle"
+		>
+			<!-- 目录抽屉（子组件化：页签/排序/目录/想法列表自管理，书签真源在其内嵌 BookmarkPanel；
+			     常挂载 v-show 控制显隐——书签增删 ref 转发链常可用） -->
+			<DrawerPanel
+				ref="drawerPanelRef"
+				v-show="drawerOpen"
+				:open="drawerOpen"
+				:drawer-height="drawerPanelHeight"
+				:theme="theme"
+				:night="nightMode"
+				:book-id="bookId"
+				:chapters="chapters"
+				:active-chapter-id="activeChapterId"
+				:notes="notes"
+				@select-chapter="onSelectChapter"
+				@go-note="onGoNote"
+				@go-bookmark="onGoBookmark"
+				@changed="onBookmarksChanged"
+				/>
+			<!-- 设置面板（子组件化：字号/字体/背景/翻页/日夜真源与持久化内聚；
+			     常挂载 v-show 控制显隐——日夜切换 ref 调用常可用） -->
+			<SettingsPanel
+				ref="settingsPanelRef"
+				v-show="settingsOpen"
+				:open="settingsOpen"
+				@change="onSettingsChange"
+				/>
+			<!-- 底部三项导航（Stitch: 目录/夜间/设置） -->
+			<view class="bottom-nav">
+				<view class="bottom-nav-btn" @click="onToggleDrawer">
+					<image class="bottom-nav-icon" :src="themeIcon('reader-catalog')" />
+					<text class="bottom-nav-text" :style="'color:' + theme.titleColor">{{ t('readercomp.navCatalog') }}</text>
+				</view>
+				<view class="bottom-nav-btn" @click="toggleNightMode">
+					<image class="bottom-nav-icon" :src="nightMode ? '/static/icons/reader-sun.svg' : themeIcon('reader-moon')" />
+					<text class="bottom-nav-text" :style="'color:' + theme.titleColor">{{ nightMode ? t('readercomp.navTheme') : t('readercomp.themeNight') }}</text>
+				</view>
+				<view class="bottom-nav-btn" @click="onToggleSettings">
+					<image class="bottom-nav-icon" :src="themeIcon('reader-settings')" />
+					<text class="bottom-nav-text" :style="'color:' + theme.titleColor">{{ t('readercomp.navSettings') }}</text>
+				</view>
+			</view>
+		</view>
+		<!-- 听书悬浮球（Stitch: 纯色底圆，无描边阴影；独立 fixed 悬浮于底部控制栏上方一点，不随面板卡片——
+		     呼出态且设置/抽屉未展开时显示；底色/文字色随日夜主题反相） -->
+		<view
+			v-if="visible && !settingsOpen && !drawerOpen"
+			class="listen-btn"
+			:style="'background-color:' + theme.listenBallBg + ';' + listenBtnStyle"
+			@click="onListen"
+		>
+			<text class="listen-text" :style="'color:' + theme.listenBallText + ';' + listenTextStyle">{{ t('readercomp.listen') }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import type { ReaderTheme } from '@/utils/themeDefs.ts'
+	import { readerThemeOf, readerThemeIcon } from '@/utils/theme.uts'
+	import type { Chapter, NoteRecord, Bookmark, ReaderSettings } from '@/utils/readerTypesDefs.ts'
+	import { loadSettings, spacedChapterTitle } from '@/utils/readerTypes.uts'
+	import { t } from '@/utils/i18n.uts'
+	import { navRowHeightPx, contentColumnScale, canvasLayoutW, columnRpxToPx } from '@/utils/layout.uts'
+	// 词典注册（阅读器组件文案）
+	import '@/pages/reading/utils/locales/readercomp.uts'
+	import '@/utils/locales/common.uts'
+	import DrawerPanel from '@/pages/reading/components/reader/DrawerPanel.uvue'
+	import SettingsPanel from '@/pages/reading/components/reader/SettingsPanel.uvue'
+
+	/**
+	 * ReaderControl —— 阅读页上下控制框（框架层，可复用组件）
+	 * --------------------------------------------------------------
+	 * 职责：单击正文呼出的顶部导航菜单（返回/书名）与底部控制面板的
+	 * 容器框架（呼出/隐藏滑移、尺寸避让）+ 听书悬浮球 + 目录/夜间/设置
+	 * 三项导航 + 主题派生渲染 + 子组件事件与 ref 的逐层转发。
+	 * 设置真源在 SettingsPanel 子组件（字号/字体/背景/翻页/日夜的调节、
+	 * 持久化与提示内聚）：面板 change 事件经本组件更新主题镜像并上行页面；
+	 * 三项导航的日夜切换经 ref 调面板 setTheme（真源唯一写入口）。
+	 * 书签真源在抽屉内嵌的 BookmarkPanel 子组件：宿主下拉/上推手势落定
+	 * 经本组件 ref 调 addBookmark/removeBookmark（转发 DrawerPanel→BookmarkPanel），
+	 * 变更经 bookmarksChanged 事件通知页面重读（旗帜渲染）。
+	 * 目录点击/书签跳转/想法卡片跳转经事件上行（导航与正文渲染耦合宿主）。
+	 */
+	const props = defineProps<{
+		/** 菜单呼出态（单击正文空白切换） */
+		visible: boolean
+		/** 设置面板展开（展开时隐藏顶栏与听书球） */
+		settingsOpen: boolean
+		/** 目录抽屉打开（抽屉打开时底栏保持显示） */
+		drawerOpen: boolean
+		/** 顶部导航书名 */
+		bookTitle: string
+		/** 当前书籍云端 id（书签面板按其变化重载缓存；0=未锁定） */
+		bookId: number
+		/** 目录章节列表（正序全量；当前章高亮由 activeChapterId 驱动） */
+		chapters: Chapter[]
+		/** 当前阅读章节 id（目录高亮） */
+		activeChapterId: number
+		/** 想法/划线记录卡片列表（宿主按划线/想法本地存储派生） */
+		notes: NoteRecord[]
+		/** 顶栏内容行高（px）：宿主按实测页宽换算后下行（基座 windowWidth 可能恒为 0，宿主实测值更可靠；0=组件自算） */
+		navRowPx: number
+	}>()
+
+	/** 当前章标题（由目录列表与当前章 id 派生，顶栏书名下方展示；未命中为空串不占位） */
+	const activeChapterTitle = computed(() : string => {
+		for (let i = 0; i < props.chapters.length; i++) {
+			if (props.chapters[i].id == props.activeChapterId) {
+				return spacedChapterTitle(props.chapters[i].title)
+			}
+		}
+		return ''
+	})
+
+	const emit = defineEmits(['back', 'toggleDrawer', 'toggleSettings', 'listen', 'selectChapter', 'goBookmark', 'goNote', 'change', 'bookmarksChanged'])
+
+	/** ===== 子组件引用（真源在子组件，本组件只做转发与镜像派生）。
+	 *  vdom 模式下自定义 Expose 类型 ref 会在运行时 cast 失败（项目规范 3.4），
+	 *  统一用内置 ComponentPublicInstance + $callMethod（方法名为字符串，子组件改名须同步调用点） ===== */
+	const drawerPanelRef = ref<ComponentPublicInstance | null>(null)
+	const settingsPanelRef = ref<ComponentPublicInstance | null>(null)
+
+	/** ===== 设置镜像（真源在 SettingsPanel：面板 change 上行同步，用于主题派生渲染） ===== */
+	const settingsMirror = ref<ReaderSettings>(loadSettings())
+
+	/** 主题（成组解析自 utils/theme.uts：正文/浮层/遮罩/控件色） */
+	const theme = computed<ReaderTheme>(() : ReaderTheme => {
+		return readerThemeOf(settingsMirror.value.theme)
+	})
+	const nightMode = computed(() : boolean => {
+		return settingsMirror.value.theme == 'night'
+	})
+
+	/** 主题图标路径：夜间使用 -light 白色变体 */
+	function themeIcon(name : string) : string {
+		return readerThemeIcon(name, nightMode.value)
+	}
+
+	/** 顶部导航内容行（px）：与小程序胶囊同行对齐（状态栏高度起；行高优先取宿主实测值 navRowPx，
+	 *  基座 windowWidth 恒为 0 时组件自算的 navRowHeightPx 会退化为 40px 下限，rpx 书名/章名会被裁剪）。
+	 *  口径为「布局 px」= 窗口 rpx 基准：宽屏时上下控制栏整体按列宽缩放（见 topBarStyle），
+	 *  内部 rpx 与布局 px 一并被缩回设计尺寸 */
+	const navTop = ref(44)
+	const navHeight = computed(() : number => {
+		return props.navRowPx > 0 ? props.navRowPx : navRowHeightPx()
+	})
+	/** ===== 宽屏收口：上下控制栏「满宽显示 + 内部尺寸自缩放」 =====
+	 *  控制栏内的尺寸全是 rpx 设计值（含目录抽屉/设置面板/底部三项导航，共数十处），宽屏下按窗口宽
+	 *  无钳制放大（鸿蒙三屏实测图标/字号达手机 3 倍）。这里改在容器上做一次 scale：布局宽取
+	 *  窗口宽 / 缩放比，缩放后视觉宽恒为满窗口宽、内部 rpx 设计尺寸（含负 margin、1px 描边）
+	 *  自动收口到设计列宽口径，无需逐个换算。
+	 *  注意：fixed 子层会脱离祖先 transform，故控制栏自身即被缩放元素（fixed + 自身 transform）。 */
+	const colK = computed(() : number => contentColumnScale())
+	/** 控制栏布局宽（px）：视觉宽 = 布局宽 × 缩放比 = 满窗口宽 */
+	const barLayoutW = computed(() : number => {
+		const k = colK.value
+		const w = canvasLayoutW()
+		if (w <= 0) {
+			return 0
+		}
+		return k < 1 && k > 0 ? w / k : w
+	})
+	/** 顶栏/底栏内联定位样式（窄屏 k=1 时不写 transform，宽度即窗口宽，与改造前一致） */
+	function barBoxStyle(originY : string) : string {
+		const k = colK.value
+		if (barLayoutW.value <= 0) {
+			return 'left:0;right:0'
+		}
+		let s = 'left:0;width:' + barLayoutW.value + 'px'
+		if (k < 1) {
+			s = s + ';transform:scale(' + k + ');transform-origin:0% ' + originY
+		}
+		return s
+	}
+	const topBarStyle = computed(() : string => barBoxStyle('0%'))
+	const bottomBarStyle = computed(() : string => barBoxStyle('100%'))
+	/** 状态栏内边距（布局 px）：状态栏高度是视口口径，须除以缩放比才能在缩放后保持视觉高度 */
+	const navTopLayout = computed(() : number => {
+		const k = colK.value
+		return k < 1 ? navTop.value / k : navTop.value
+	})
+	/** 听书球（fixed 独立于控制栏自缩放）尺寸内联：rpx 设计值经列宽口径收口 */
+	const listenBtnStyle = computed(() : string => 'right:' + columnRpxToPx(38) + 'px;bottom:' + columnRpxToPx(190) + 'px;width:' + columnRpxToPx(123) + 'px;height:' + columnRpxToPx(123) + 'px')
+	const listenTextStyle = computed(() : string => 'font-size:' + columnRpxToPx(54) + 'px')
+	/** 目录抽屉高度（px，布局口径）：视觉恒为页面高度的三分之二（缩放比 <1 时须除以缩放比） */
+	const drawerPanelHeight = ref(500)
+	const winInfo = uni.getWindowInfo()
+	if (winInfo.statusBarHeight > 0) {
+		navTop.value = winInfo.statusBarHeight
+	}
+	/** 抽屉高度按内容列口径换算：视觉恒为页面高度的三分之二（宽屏收口；窄屏 k=1 与改造前一致） */
+	const colKInit = contentColumnScale()
+	drawerPanelHeight.value = Math.floor(winInfo.windowHeight * 2 / 3 / (colKInit > 0 ? colKInit : 1))
+
+	/** ===== 交互事件上行（导航类耦合宿主正文） ===== */
+	function onBack() : void {
+		emit('back')
+	}
+
+	function onToggleDrawer() : void {
+		emit('toggleDrawer')
+	}
+
+	function onToggleSettings() : void {
+		emit('toggleSettings')
+	}
+
+	function onListen() : void {
+		emit('listen')
+	}
+
+	/** 日/夜切换（三项导航）：真源在设置面板，经 ref 调用（面板 change 上行后本组件镜像与页面渲染同步） */
+	function toggleNightMode() : void {
+		settingsPanelRef.value?.$callMethod('setTheme', nightMode.value ? 'light' : 'night')
+	}
+
+	/** ===== 子组件事件转发（镜像同步 + 上行页面） ===== */
+	function onSettingsChange(s : ReaderSettings) : void {
+		settingsMirror.value = s
+		emit('change', s)
+	}
+
+	function onSelectChapter(id : number) : void {
+		emit('selectChapter', id)
+	}
+
+	function onGoNote(r : NoteRecord) : void {
+		emit('goNote', r)
+	}
+
+	function onGoBookmark(bm : Bookmark) : void {
+		emit('goBookmark', bm)
+	}
+
+	function onBookmarksChanged() : void {
+		emit('bookmarksChanged')
+	}
+
+	/** 书签增删转发（宿主下拉/上推手势落定经 ref 调用，逐层下传书签真源组件） */
+	function addBookmark(chapterId : number, pageIndex : number) : void {
+		drawerPanelRef.value?.$callMethod('addBookmark', chapterId, pageIndex)
+	}
+
+	function removeBookmark(chapterId : number, pageIndex : number) : void {
+		drawerPanelRef.value?.$callMethod('removeBookmark', chapterId, pageIndex)
+	}
+
+	defineExpose({
+		addBookmark,
+		removeBookmark
+	})
+</script>
+
+<style lang="scss">
+	/* 组件根：零尺寸占位（不设 flex 参与宿主 flex 流挤压正文）；子浮层用 fixed 定位——
+	   uvue 框架给所有 view 注入 position:relative，absolute 会相对本 0×0 容器定位导致不可见，fixed 相对视口不受影响 */
+	.control-root {
+		width: 0;
+		height: 0;
+	}
+
+	/* 顶部导航菜单（Stitch: 底部圆角 16px；fixed 相对视口，top 即页面顶；
+	   宽度/缩放比由 topBarStyle 内联下发（视觉满窗口宽，内部尺寸按列宽口径收口）；无底边框——与正文的区分靠面板底色） */
+	.menu-top {
+		position: fixed;
+		top: 0;
+		/* 内容行高与顶部内边距由内联绑定（状态栏起 40px 行，与胶囊垂直居中对齐） */
+		padding-left: 38rpx;
+		padding-right: 38rpx;
+		padding-bottom: 27rpx;
+		border-bottom-left-radius: $bai-rounded-lg;
+		border-bottom-right-radius: $bai-rounded-lg;
+		z-index: 40;
+	}
+
+	.menu-top-inner {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.menu-top-left {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	/* 返回按钮与其他子页统一：图标 80rpx */
+	.round-btn {
+		width: 80rpx;
+		height: 80rpx;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.round-btn-icon {
+		width: 80rpx;
+		height: 80rpx;
+	}
+
+	/* 书名+章节名同列（纵向排列，随 menu-top-left 垂直居中；flex:1 约束宽度使长文本省略生效） */
+	.title-col {
+		/* App 原生端 gap 不生效（规范 3.4）：返回按钮与书名列间距改 margin */
+		margin-left: 23rpx;
+		flex: 1;
+		flex-direction: column;
+	}
+
+	.book-name {
+		font-size: 29rpx;
+		/* 行高 1.25em：行高小于字形高度时 App 原生端会裁掉字形（项目规范 3.3） */
+		line-height: 37rpx;
+		font-weight: $bai-font-weight-strong;
+		lines: 1;
+		text-overflow: ellipsis;
+	}
+
+	.chapter-name {
+		margin-top: 4rpx;
+		font-size: 21rpx;
+		line-height: 27rpx;
+		lines: 1;
+		text-overflow: ellipsis;
+	}
+
+	/* 底部控制面板（令牌: 顶部圆角 xl 24px；fixed 相对视口，bottom 即页面底；
+	   宽度/缩放比由 bottomBarStyle 内联下发（视觉满窗口宽，缩放锚点为底边）；
+	   目录抽屉/设置面板随本容器一并被缩放，其内部 rpx 设计尺寸自动收口） */
+	.menu-bottom {
+		position: fixed;
+		bottom: 0;
+		border-top-left-radius: $bai-rounded-xl;
+		border-top-right-radius: $bai-rounded-xl;
+		z-index: 30;
+		/* 无投影：与正文的区分靠面板底色（日间/纸张纯白、夜间提亮一档）；显隐用 v-show 硬切（:class 过渡在微信端实测不生效，故无动画样式） */
+	}
+
+	/* 听书悬浮球（Stitch: 纯色底圆，无描边无阴影；fixed 相对视口独立悬浮——0×0 组件根下 absolute
+	   会失效（浮层一律 fixed，规范 3.4-17）；偏移/尺寸/字号由 listenBtnStyle 按列宽口径内联下发
+	   （bottom = 三项导航高约 150rpx + 间距 40rpx）；底色/文字色随日夜主题内联绑定反相 */
+	.listen-btn {
+		position: fixed;
+		border-radius: $bai-rounded-pill;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	/* 「听」字用宋体栈（思源宋体优先、回落标准宋体）：App 端 font-family 不支持逗号回退栈、
+	   只接受系统已有的单个字体名（官方文档），故单写单个族名——Android/iOS 用 serif
+	   （系统衬线，Android=Noto Serif CJK 即思源宋体字形）；鸿蒙端 serif 泛型名与
+	   Noto Serif CJK 家族名均不解析（回落黑体），由 App.uvue onLaunch 注册的 appSerif 提供
+	   （与首页诗词卡片正文同源）；其余端走令牌 $bai-font-serif 的完整回退链 */
+	.listen-text {
+		font-weight: 900;
+		/* #ifdef APP-HARMONY */
+		font-family: appSerif;
+		/* #endif */
+		/* #ifdef APP-ANDROID || APP-IOS */
+		font-family: serif;
+		/* #endif */
+		/* #ifndef APP */
+		font-family: $bai-font-serif;
+		/* #endif */
+	}
+
+	/* 底部三项导航（Stitch: 三等分，图标 20px + 文字 11px） */
+	.bottom-nav {
+		flex-direction: row;
+		padding: 23rpx 46rpx 54rpx 46rpx;
+	}
+
+	.bottom-nav-btn {
+		flex: 1;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.bottom-nav-icon {
+		width: 38rpx;
+		height: 38rpx;
+	}
+
+	.bottom-nav-text {
+		/* App 原生端 gap 不生效（规范 3.4）：图标与文字间距改 margin */
+		margin-top: 8rpx;
+		font-size: 21rpx;
+	}
+</style>

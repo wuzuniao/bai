@@ -1,0 +1,287 @@
+/**
+ * .doc（Word 97-2003 二进制）→ .docx 客户端转换
+ * --------------------------------------------------------------------------
+ * - H5：逻辑层按需加载 static/docx/vendor/lit-doc.min.js（IIFE），转换后写 IndexedDB 临时键
+ * - APP（Android / Harmony / iOS）：书架页内隐藏 web-view（static/docx/convert.html）执行转换；
+ *   原生注入 .doc base64 分块，网页回传 .docx base64 分块，原生落盘临时文件（不新增转换页面）
+ * - 微信：逻辑层主线程调用打包进小程序的 lit-doc（无 Worker；失败由调用方按“请另存为 .docx”提示）
+ * - 转换成功即由调用方按 DOCX 导入并删除原 .doc；本模块不保留原文件
+ */
+import type { DocConvertResult } from './docconvertDefs.ts'
+import { booksDir } from './bookpaths.uts'
+import { t } from '@/utils/i18n'
+import './locales/docx.uts'
+// #ifndef WEB
+import { readBookBytes, writeBookBytes } from './cloudsync.uts'
+// #endif
+// #ifdef WEB
+import { webFsGet, webFsPut, webFsCopy, webFsDelete } from './webfs'
+import { staticAssetUrl } from './webasset'
+// #endif
+// #ifdef MP-WEIXIN
+import { convertDocBytesMp } from './docconvertMp'
+// #endif
+
+// ==================== H5：静态 vendor 按需加载 ====================
+// #ifdef WEB
+let litDocLib : any | null = null
+let litDocLoading : Promise<any> | null = null
+
+/** 按需加载 lit-doc IIFE（UMD 全局名 LitDoc） */
+function loadLitDoc() : Promise<any> {
+	const cached = litDocLib
+	if (cached != null) {
+		return Promise.resolve(cached)
+	}
+	const pending = litDocLoading
+	if (pending != null) {
+		return pending
+	}
+	litDocLoading = new Promise<any>((resolve, reject) => {
+		const script = document.createElement('script')
+		script.src = staticAssetUrl('docx/vendor/lit-doc.min.js')
+		script.onload = () => {
+			const lib = (window as any)['LitDoc']
+			if (lib == null) {
+				reject(new Error(t('docx.convertUnsupported')))
+				return
+			}
+			litDocLib = lib
+			resolve(lib)
+		}
+		script.onerror = () => {
+			reject(new Error(t('docx.convertUnsupported')))
+		}
+		document.head.appendChild(script)
+	})
+	return litDocLoading
+}
+// #endif
+
+// ==================== APP：书架隐藏 web-view 宿主 ====================
+// #ifdef APP
+let hostWebview : UniWebViewElement | null = null
+let hostReady = false
+let pendingResolve : ((res : DocConvertResult) => void) | null = null
+let pendingReject : ((err : Error) => void) | null = null
+let docxChunks : string[] = []
+
+/** 书架页登记/注销转换 WebView 元素（新宿主一律从“未就绪”开始，等其 load 后再置 ready） */
+export function setDocConvertHost(webview : UniWebViewElement | null) : void {
+	hostWebview = webview
+	hostReady = false
+}
+
+/** 转换页 load 完成（网页也会 post ready；双保险） */
+export function setDocConvertHostReady(ready : boolean) : void {
+	hostReady = ready
+}
+
+/** 等待转换页 ready（页面首帧加载慢时轮询，最多 10s） */
+function waitHostReady() : Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		let tries = 0
+		function check() : void {
+			if (hostWebview != null && hostReady) {
+				resolve()
+				return
+			}
+			tries += 1
+			if (tries > 100) {
+				reject(new Error(t('docx.convertUnsupported')))
+				return
+			}
+			setTimeout(() : void => {
+				check()
+			}, 100)
+		}
+		check()
+	})
+}
+
+/** 重置挂起状态 */
+function resetPending() : void {
+	pendingResolve = null
+	pendingReject = null
+	docxChunks = []
+}
+
+/** 网页回传消息（书架 @message / 鸿蒙端口统一入口） */
+export function handleDocConvertMessage(msg : UTSJSONObject) : void {
+	const type = msg.getString('type') ?? ''
+	if (type == 'ready') {
+		hostReady = true
+		return
+	}
+	if (type == 'chunk') {
+		if (pendingResolve == null) {
+			return
+		}
+		docxChunks.push(msg.getString('data') ?? '')
+		return
+	}
+	if (type == 'error') {
+		const fn = pendingReject
+		const message = msg.getString('message') ?? t('docx.convertFail')
+		resetPending()
+		if (fn != null) {
+			fn(new Error(message))
+		}
+		return
+	}
+	if (type == 'done') {
+		if (pendingResolve == null) {
+			return
+		}
+		const b64 = docxChunks.join('')
+		docxChunks = []
+		const resolveFn = pendingResolve
+		const rejectFn = pendingReject
+		try {
+			const buf = uni.base64ToArrayBuffer(b64)
+			const path = booksDir() + '/_docconvert_' + Date.now().toString() + '.docx'
+			writeBookBytes(path, buf).then(() : void => {
+				if (resolveFn != null) {
+					resolveFn({ path: path, size: buf.byteLength } as DocConvertResult)
+				}
+			}, (e : Error | null) : void => {
+				if (rejectFn != null) {
+					rejectFn(e != null ? e : new Error(t('docx.convertFail')))
+				}
+			})
+		} catch (e) {
+			if (rejectFn != null) {
+				rejectFn(new Error(t('docx.convertFail')))
+			}
+		}
+		pendingResolve = null
+		pendingReject = null
+		return
+	}
+}
+
+/** 网页加载/执行错误（web-view @error） */
+export function handleDocConvertError(message : string) : void {
+	const fn = pendingReject
+	resetPending()
+	if (fn != null) {
+		fn(new Error(message.length > 0 ? message : t('docx.convertFail')))
+	}
+}
+// #endif
+
+// #ifndef APP
+// 非 App 端无隐藏 WebView 宿主：保留同名空实现，供书架页无条件 import（H5/微信走逻辑层转换）
+export function setDocConvertHost(_webview : UniWebViewElement | null) : void {
+}
+export function setDocConvertHostReady(_ready : boolean) : void {
+}
+export function handleDocConvertMessage(_msg : UTSJSONObject) : void {
+}
+export function handleDocConvertError(_message : string) : void {
+}
+// #endif
+
+/** .doc → .docx：返回转换后的临时路径与字节数；失败抛错（调用方提示另存为 .docx） */
+export async function convertDocToDocx(sourcePath : string) : Promise<DocConvertResult> {
+	// #ifdef WEB
+	const lib = await loadLitDoc()
+	// 文件选择暂存是 webpick:// 内存引用，webFsGet 只认 IndexedDB 键：
+	// 先经 webFsCopy 消费暂存（与导入管线 copyToSandbox 同口径），再读临时键
+	const tempSource = booksDir() + '/_docconvert_src_' + Date.now().toString() + '.doc'
+	try {
+		await webFsCopy(sourcePath, tempSource)
+	} catch (e) {
+		throw new Error(t('docx.readFail'))
+	}
+	const raw = await webFsGet(tempSource)
+	await webFsDelete(tempSource)
+	if (raw == null) {
+		throw new Error(t('docx.readFail'))
+	}
+	const res = await lib.convertDocToDocx(new Uint8Array(raw))
+	const docx = res.docx as Uint8Array
+	const path = booksDir() + '/_docconvert_' + Date.now().toString() + '.docx'
+	await webFsPut(path, docx.buffer.slice(docx.byteOffset, docx.byteOffset + docx.byteLength))
+	return { path: path, size: docx.byteLength } as DocConvertResult
+	// #endif
+
+	// #ifdef MP-WEIXIN
+	try {
+		const rawMp = await readBookBytes(sourcePath)
+		const docxMp = await convertDocBytesMp(new Uint8Array(rawMp))
+		const pathMp = booksDir() + '/_docconvert_' + Date.now().toString() + '.docx'
+		await writeBookBytes(pathMp, docxMp)
+		return { path: pathMp, size: docxMp.byteLength } as DocConvertResult
+	} catch (e) {
+		throw new Error(t('docx.convertFail'))
+	}
+	// #endif
+
+	// #ifdef APP
+	// 按需挂载的转换 WebView 可能尚未 load：先等宿主登记 + 网页 ready，再取引用
+	await waitHostReady()
+	const wv = hostWebview
+	if (wv == null) {
+		throw new Error(t('docx.convertUnsupported'))
+	}
+	const rawApp = await readBookBytes(sourcePath)
+	const base64 = uni.arrayBufferToBase64(rawApp)
+	return new Promise<DocConvertResult>((resolve, reject) => {
+		docxChunks = []
+		pendingResolve = (res : DocConvertResult) : void => {
+			resolve(res)
+		}
+		pendingReject = (err : Error) : void => {
+			reject(err)
+		}
+		try {
+			let pos = 0
+			// 局部 function 声明（Kotlin val 初始化期不可见，递归不能写成 const 箭头）
+			function step() : void {
+				try {
+					for (let n = 0; n < 8 && pos < base64.length; n++) {
+						const part = base64.substring(pos, Math.min(pos + 131072, base64.length))
+						wv.evalJS('window.__docChunk(' + JSON.stringify(part) + ')')
+						pos += 131072
+					}
+					if (pos < base64.length) {
+						setTimeout(() : void => {
+							step()
+						}, 0)
+						return
+					}
+					wv.evalJS('window.__docDone()')
+				} catch (e) {
+					const fn = pendingReject
+					resetPending()
+					if (fn != null) {
+						fn(new Error(t('docx.convertFail')))
+					}
+				}
+			}
+			step()
+		} catch (e) {
+			resetPending()
+			reject(new Error(t('docx.convertFail')))
+		}
+	})
+	// #endif
+}
+
+/** 清理转换临时文件（导入完成后调用；失败忽略） */
+export function cleanupDocConvertTemp(path : string) : void {
+	if (path.length == 0) {
+		return
+	}
+	// #ifdef WEB
+	webFsDelete(path)
+	// #endif
+	// #ifndef WEB
+	try {
+		uni.getFileSystemManager().unlinkSync(path)
+	} catch (e) {
+		// 文件不存在属正常
+	}
+	// #endif
+}

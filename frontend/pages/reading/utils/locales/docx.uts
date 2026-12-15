@@ -1,0 +1,33 @@
+/**
+ * DOCX 阅读与转换词典段（pages/reading/utils/docxweb.uts / pages/reading/utils/docconvert.uts / pages/reading/docxreader.uvue）
+ * 模块载入时注册进 i18n 全局词典
+ */
+import { registerDict } from '@/utils/i18n'
+
+const zh = new Map<string, string>([
+	['docx.openFail', 'Word 文档打开失败'],
+	['docx.readFail', 'Word 文档读取失败'],
+	['docx.retry', '重试'],
+	['docx.textFallback', '以文本模式打开'],
+	['docx.externalLinkBlocked', '已拦截外部链接'],
+	['docx.converting', '正在转换旧版文档...'],
+	['docx.convertFail', '旧版 Word 文档转换失败，请另存为 .docx 后重试'],
+	['docx.convertUnsupported', '当前端暂不支持转换 .doc，请使用 App 或另存为 .docx'],
+	['docx.empty', 'Word 文档内容为空'],
+	['docx.renderFail', 'Word 文档渲染失败'],
+])
+
+const en = new Map<string, string>([
+	['docx.openFail', 'Failed to open the Word document'],
+	['docx.readFail', 'Failed to read the Word document'],
+	['docx.retry', 'Retry'],
+	['docx.textFallback', 'Open in text mode'],
+	['docx.externalLinkBlocked', 'External links are blocked'],
+	['docx.converting', 'Converting legacy document...'],
+	['docx.convertFail', 'Failed to convert the legacy Word document; save it as .docx and retry'],
+	['docx.convertUnsupported', 'This platform cannot convert .doc yet; use the app or save as .docx'],
+	['docx.empty', 'The Word document is empty'],
+	['docx.renderFail', 'Failed to render the Word document'],
+])
+
+registerDict(zh, en)

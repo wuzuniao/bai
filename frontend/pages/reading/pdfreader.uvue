@@ -83,15 +83,15 @@
 
 <script setup lang="uts">
 	import { mpCapsuleRect, initWindowMetrics, syncWindowMetrics, columnRpxToPx, winBottomInset } from '@/utils/layout.uts'
-	import { findBook, loadPdfProgress, savePdfProgress, updateBookReading, createReadingClock, applyPdfPageCount } from '@/utils/books.uts'
-	import type { PdfProgress } from '@/utils/booksDefs.ts'
-	import { getPdfInfo } from '@/utils/pdfrender.uts'
+	import { findBook, loadPdfProgress, savePdfProgress, updateBookReading, createReadingClock, applyPdfPageCount } from '@/pages/reading/utils/books.uts'
+	import type { PdfProgress } from '@/pages/reading/utils/booksDefs.ts'
+	import { getPdfInfo } from '@/pages/reading/utils/pdfrender.uts'
 	import { t, tf } from '@/utils/i18n.uts'
 	import { TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	// 词典注册（reader/pdfreader 页文案）
-	import '@/utils/locales/reader.uts'
+	import '@/pages/reading/utils/locales/reader.uts'
 	import '@/utils/locales/common.uts'
-	import '@/utils/locales/pdfrender.uts'
+	import '@/pages/reading/utils/locales/pdfrender.uts'
 	// #ifdef APP-ANDROID
 	import ViewGroup from 'android.view.ViewGroup'
 	import { attachPdfView as attachAndroidPdf, setPdfPageListener as setAndroidPageListener, setPdfTapListener as setAndroidTapListener, detachPdfView as detachAndroidPdf } from '@/uni_modules/wz-pdf-view'
@@ -104,8 +104,8 @@
 	import { openPdfSession as harmonyOpenSession, renderPdfPage, closePdfSession as harmonyCloseSession } from '@/uni_modules/wz-pdf-view'
 	// #endif
 	// #ifdef WEB
-	import type { WebPdfHandle } from '@/utils/pdfrenderDefs.ts'
-	import { webPdfOpen } from '@/utils/pdfweb.uts'
+	import type { WebPdfHandle } from '@/pages/reading/utils/pdfrenderDefs.ts'
+	import { webPdfOpen } from '@/pages/reading/utils/pdfweb.uts'
 	// #endif
 
 	/** Web 端页图项（其余端不渲染，仅模板存在） */

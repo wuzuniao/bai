@@ -98,7 +98,7 @@
 			     #sel-anchor-* 供气泡实测），跨组件 createSelectorQuery 在微信端失效（见 SelectionPopover 协议），
 			     正文渲染必须留在宿主 -->
 			<view v-else class="page-stack">
-				<!-- 当前页层（id 供 App 原生翻页引擎取原生视图，改名须同步 utils/flipengine.uts） -->
+				<!-- 当前页层（id 供 App 原生翻页引擎取原生视图，改名须同步 pages/reading/utils/flipengine.uts） -->
 				<view id="flip-layer-current" class="page-layer" :class="flipSettling ? 'page-layer-settle' : ''" :style="'background-color:' + readerBg + ';' + currentLayerStyle">
 					<view class="content-inner" :style="contentPadStyle + ';padding-top:' + contentTopPx + 'px;padding-bottom:' + contentBottomPx + 'px'">
 						<view v-if="pageIndex == 0" class="chapter-header" :style="chapterHeaderStyle">
@@ -472,26 +472,26 @@
 
 	import { READER_THEME_LIGHT, readerThemeOf, readerThemeIcon } from '@/utils/theme.uts'
 	import { useUserStore, avatarSrcOf } from '@/stores/user.uts'
-	import type { LocalBook, BookProgress } from '@/utils/booksDefs.ts'
-	import { findBook, isBookDirty, loadBookProgress, saveBookProgress, updateBookReading, createReadingClock } from '@/utils/books.uts'
-	import { readTextFile, ensureMdText, ensureDocxText } from '@/utils/bookparse.uts'
-	import { ensureEpubText, isEpubFixedLayout } from '@/utils/epub.uts'
-	import { ensureKindleText } from '@/utils/kindleparse.uts'
-	import type { CatalogChapter } from '@/utils/bookcatalogDefs.ts'
-	import { loadBookCatalog, loadCachedCatalog, chapterTexts } from '@/utils/bookcatalog.uts'
-	import { chapterFilesReady, readChapterFile, splitBookToChapters } from '@/utils/bookchapters.uts'
+	import type { LocalBook, BookProgress } from '@/pages/reading/utils/booksDefs.ts'
+	import { findBook, isBookDirty, loadBookProgress, saveBookProgress, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
+	import { readTextFile, ensureMdText, ensureDocxText } from '@/pages/reading/utils/bookparse.uts'
+	import { ensureEpubText, isEpubFixedLayout } from '@/pages/reading/utils/epub.uts'
+	import { ensureKindleText } from '@/pages/reading/utils/kindleparse.uts'
+	import type { CatalogChapter } from '@/pages/reading/utils/bookcatalogDefs.ts'
+	import { loadBookCatalog, loadCachedCatalog, chapterTexts } from '@/pages/reading/utils/bookcatalog.uts'
+	import { chapterFilesReady, readChapterFile, splitBookToChapters } from '@/pages/reading/utils/bookchapters.uts'
 	// #ifdef APP-ANDROID
 	// 分页排版缓存落盘（仅引擎初排端有该缓存）
-	import { layoutSignature, saveLayout } from '@/utils/paginationcache.uts'
+	import { layoutSignature, saveLayout } from '@/pages/reading/utils/paginationcache.uts'
 	// #endif
 	import type { Chapter, Paragraph, Bookmark, Thought, UnderlineEntry, NoteRecord, ShareQuoteCtx, SelSpan, SpanSeg, TextMetrics, ParaRect, ParaBand, ParaGeom, CharProbePara, ReaderSettings } from '@/utils/readerTypesDefs.ts'
 	import { fontOptionOf, loadStoredFontKey, setActiveBookId, loadUnderlines, loadThoughts, underlineAt, underlineRangesIn, loadBookmarks, loadSettings, defaultPageTurn, fallbackPageTurn, buildNoteRecords, buildShareQuoteCtx, fetchNotesToCache, fetchBookmarksToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, buildSpanSegs } from '@/utils/readerTypes.uts'
-	import type { PageSlice, ParaLineLayout } from '@/utils/paginationDefs.ts'
-	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx, fitParaLineEndsToRows } from '@/utils/pagination.uts'
+	import type { PageSlice, ParaLineLayout } from '@/pages/reading/utils/paginationDefs.ts'
+	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx, fitParaLineEndsToRows } from '@/pages/reading/utils/pagination.uts'
 	// #ifdef APP-ANDROID
-	import { buildParaLayout } from '@/utils/textlayout.uts'
+	import { buildParaLayout } from '@/pages/reading/utils/textlayout.uts'
 	// #endif
-	import { flipCurrentLayerStyle, flipPrevLayerStyle, flipNextLayerStyle, flipCoverNextOpacity, flipCoverCurrentOpacity } from '@/utils/flipstyle.uts'
+	import { flipCurrentLayerStyle, flipPrevLayerStyle, flipNextLayerStyle, flipCoverNextOpacity, flipCoverCurrentOpacity } from '@/pages/reading/utils/flipstyle.uts'
 	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, navRowHeightPx, canvasLayoutW, canvasLayoutH, CONTENT_CAP_PX, contentColumnScale } from '@/utils/layout.uts'
 	// #ifdef APP-HARMONY
 	// 鸿蒙原生排版测量（系统文本引擎直读行断点，替代 ±1 字的估算）
@@ -499,26 +499,26 @@
 	// #endif
 	// #ifdef APP-ANDROID
 	// 原生翻页引擎（仅 Android：原生视图位移/补间 + Canvas 卷曲；其他端仍走 CSS 实现）
-	import { flipNativeBegin, flipNativeCancel, flipNativeFollow, flipNativeSettle, flipNativeReset, flipNativeDispose } from '@/utils/flipengine.uts'
+	import { flipNativeBegin, flipNativeCancel, flipNativeFollow, flipNativeSettle, flipNativeReset, flipNativeDispose } from '@/pages/reading/utils/flipengine.uts'
 	// #endif
 	// #ifdef APP-IOS || APP-HARMONY
 	// 仿真卷曲画布引擎（iOS/鸿蒙：截取页层位图后按同一套卷曲几何重投影到 canvas 卷筒）
-	import { flipCanvasPrewarm, flipCanvasFrame, flipCanvasSettle, flipCanvasReset, flipCanvasDispose } from '@/utils/flipcanvas.uts'
+	import { flipCanvasPrewarm, flipCanvasFrame, flipCanvasSettle, flipCanvasReset, flipCanvasDispose } from '@/pages/reading/utils/flipcanvas.uts'
 	// #endif
 	// #ifdef MP-WEIXIN
 	import { buildShareAppContent } from '@/utils/shareCover.uts'
 	// #endif
 	import SelectionPopover from '@/components/selection/SelectionPopover.uvue'
-	import ReaderControl from '@/components/reader/ReaderControl.uvue'
-	import ReaderFooterBar from '@/components/reader/ReaderFooterBar.uvue'
+	import ReaderControl from '@/pages/reading/components/reader/ReaderControl.uvue'
+	import ReaderFooterBar from '@/pages/reading/components/reader/ReaderFooterBar.uvue'
 	import ReaderToast from '@/components/reader/ReaderToast.uvue'
 	import { t } from '@/utils/i18n.uts'
 	// #ifdef WEB
 	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	// #endif
 	// 词典注册（reader 页文案 + 公共段 + 阅读器组件段）
-	import '@/utils/locales/reader.uts'
-	import '@/utils/locales/readercomp.uts'
+	import '@/pages/reading/utils/locales/reader.uts'
+	import '@/pages/reading/utils/locales/readercomp.uts'
 	import '@/utils/locales/common.uts'
 
 	/** ==================== §2 类型定义与组件引用约定 ==================== */
@@ -865,7 +865,7 @@
 
 	/** ==================== §12 翻页动画状态 ==================== */
 	/** flipOffset=跟手位移（px）；flipDir=+1 下一页 / -1 上一页；flipSettling=补间中。 */
-	/** 样式几何在 utils/flipstyle.uts；Android 原生引擎与 iOS/鸿蒙画布见 utils/flip*.uts。 */
+	/** 样式几何在 pages/reading/utils/flipstyle.uts；Android 原生引擎与 iOS/鸿蒙画布见 pages/reading/utils/flip*.uts。 */
 
 	const flipActive = ref(false)
 	/** 跟手位移（px，0 至页宽/页高） */
@@ -873,7 +873,7 @@
 	const flipSettling = ref(false)
 	/** 翻页方向：1 下一页 / -1 上一页 */
 	const flipDir = ref(0)
-	/** iOS/鸿蒙仿真卷曲画布是否已接管本帧（true 时页层不再滑入滑出，卷筒由 utils/flipcanvas.uts 绘制） */
+	/** iOS/鸿蒙仿真卷曲画布是否已接管本帧（true 时页层不再滑入滑出，卷筒由 pages/reading/utils/flipcanvas.uts 绘制） */
 	const curlCanvasOn = ref(false)
 	/** 左右滑动翻页手势（Stitch 设置面板"翻页"模式：左滑下一章、右滑上一章，水平位移阈值避免与纵向滚动冲突） */
 	let touchStartX = 0
@@ -3522,7 +3522,7 @@
 	/** iOS/鸿蒙画布快照随「章/页/字号/模式/底色」作废并 250ms 防抖重预热。 */
 
 	const pageTurn = ref(defaultPageTurn())
-	/** 当前页层样式（几何规则见 utils/flipstyle.uts，随翻页模式/方向/位移变化） */
+	/** 当前页层样式（几何规则见 pages/reading/utils/flipstyle.uts，随翻页模式/方向/位移变化） */
 	const currentLayerStyle = computed(() : string => flipCurrentLayerStyle(pageTurn.value, flipDir.value, flipOffset.value, flipActive.value, flipSettling.value, curlCanvasOn.value))
 	/**
 	 * 仿真卷曲画布的显隐位移：画布原生 Canvas 节点即使外层 pointer-events:none 仍参与命中测试

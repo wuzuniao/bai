@@ -20,17 +20,17 @@
 	 * - WebView 页内负责 DOCX 渲染（mammoth）/目录/字号/主题；原生只做字节注入、进度落库、返回与失败兜底
 	 * - 网页→原生消息：安卓/iOS 走 web-view 注入的 window.__uniapp_x_ 代理；鸿蒙该代理不可用
 	 *   （hilog: native proxy object not found），改经 wz-webview-bridge 的 ArkWeb WebMessagePort 通道
-	 * - 进度口径：目录下标 + 百分比（与文本模式共用 lastChapter/lastPercent；章节口径见 utils/docxparse.uts）
+	 * - 进度口径：目录下标 + 百分比（与文本模式共用 lastChapter/lastPercent；章节口径见 pages/reading/utils/docxparse.uts）
 	 * - 失败（读取/渲染/加载）提供「重试 / 以文本模式打开」两个出口，不自动切换
 	 */
-	import type { LocalBook } from '@/utils/booksDefs.ts'
-	import { findBook, saveWebReaderProgress, createReadingClock } from '@/utils/books.uts'
-	import { buildDocxReaderSrc, injectDocxBytes } from '@/utils/docxweb.uts'
+	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
+	import { findBook, saveWebReaderProgress, createReadingClock } from '@/pages/reading/utils/books.uts'
+	import { buildDocxReaderSrc, injectDocxBytes } from '@/pages/reading/utils/docxweb.uts'
 	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n'
-	import '@/utils/locales/docx.uts'
-	import '@/utils/locales/reader.uts'
-	import '@/utils/locales/bookshelf.uts'
+	import '@/pages/reading/utils/locales/docx.uts'
+	import '@/pages/reading/utils/locales/reader.uts'
+	import '@/pages/reading/utils/locales/bookshelf.uts'
 	// #ifdef APP-HARMONY
 	// 鸿蒙 web-view 的消息通道：注入式 __uniapp_x_ 代理在本机 runtime 不可用（原生查不到注册对象），
 	// 改用 ArkWeb WebMessagePort 双向通道（网页侧在 window message 里取 event.ports[0]）

@@ -6,79 +6,84 @@
 				"navigationStyle": "custom",
 				"navigationBarTitleText": "首页 - 无足鸟古诗词"
 			}
-		},
-		{
-			"path": "pages/reading/bookshelf",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "书架 - 无足鸟古诗词"
-			}
-		},
-		{
-			"path": "pages/reading/reader",
-			"style": {
-				"navigationStyle": "custom",
-				// #ifdef APP
-				"swipeBackAsBackPress": true,
-				// #endif
-				"navigationBarTitleText": "阅读 - 无足鸟古诗词"
-			}
-		},
-		{
-			"path": "pages/reading/pdfreader",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "PDF 阅读 - 无足鸟古诗词"
-			}
-		},
-		{
-			"path": "pages/reading/epubreader",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "EPUB 阅读 - 无足鸟古诗词"
-			}
-		},
-		{
-			"path": "pages/reading/mdreader",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "Markdown 阅读 - 无足鸟古诗词"
-			}
-		},
-		// #ifndef MP-WEIXIN
-		// DOCX 富文本页依赖本地 web-view：微信端不注册，书架直接进 reader 文本模式
-		{
-			"path": "pages/reading/docxreader",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "Word 阅读 - 无足鸟古诗词"
-			}
-		},
-		// MOBI / AZW3 原版阅读页同样依赖本地 web-view：微信端不注册，书架直接进 reader 文本模式
-		{
-			"path": "pages/reading/kindlereader",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "电子书阅读 - 无足鸟古诗词"
-			}
-		},
-		// #endif
-		{
-			"path": "pages/reading/reward",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "活动 - 无足鸟古诗词"
-			}
-		},
-		{
-			"path": "pages/reading/stats",
-			"style": {
-				"navigationStyle": "custom",
-				"navigationBarTitleText": "阅读时间统计 - 无足鸟古诗词"
-			}
 		}
 	],
 	"subPackages": [
+		{
+			"root": "pages/reading",
+			"pages": [
+				{
+					"path": "bookshelf",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "书架 - 无足鸟古诗词"
+					}
+				},
+				{
+					"path": "reader",
+					"style": {
+						"navigationStyle": "custom",
+						// #ifdef APP
+						"swipeBackAsBackPress": true,
+						// #endif
+						"navigationBarTitleText": "阅读 - 无足鸟古诗词"
+					}
+				},
+				{
+					"path": "pdfreader",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "PDF 阅读 - 无足鸟古诗词"
+					}
+				},
+				{
+					"path": "epubreader",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "EPUB 阅读 - 无足鸟古诗词"
+					}
+				},
+				{
+					"path": "mdreader",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "Markdown 阅读 - 无足鸟古诗词"
+					}
+				},
+				// #ifndef MP-WEIXIN
+				// DOCX 富文本页依赖本地 web-view：微信端不注册，书架直接进 reader 文本模式
+				{
+					"path": "docxreader",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "Word 阅读 - 无足鸟古诗词"
+					}
+				},
+				// MOBI / AZW3 原版阅读页同样依赖本地 web-view：微信端不注册，书架直接进 reader 文本模式
+				{
+					"path": "kindlereader",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "电子书阅读 - 无足鸟古诗词"
+					}
+				},
+				// #endif
+				{
+					"path": "reward",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "活动 - 无足鸟古诗词"
+					}
+				},
+				{
+					"path": "stats",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "阅读时间统计 - 无足鸟古诗词"
+					}
+				}
+			]
+		},
 		{
 			"root": "pages/user",
 			"pages": [
@@ -172,7 +177,7 @@
 	"preloadRule": {
 		"pages/index/index": {
 			"network": "all",
-			"packages": ["pages/user"]
+			"packages": ["pages/user", "pages/reading"]
 		}
 	},
 	"globalStyle": {

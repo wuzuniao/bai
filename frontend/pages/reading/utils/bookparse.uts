@@ -1,0 +1,1055 @@
+// 书籍导入管线：文件编码识别 → 章节解析 → 沙盒落盘入库
+// 端差异收口：文件选择由调用方（书架页）按端条件编译完成，本文件只处理已选中的本地文件
+
+import { applyRegisteredBook, nextPendingBookId, applyPendingImport, loadBooks, setBookFileLocal, discardSandboxFile, discardCrossFormatFile } from './books'
+import type { LocalBook } from './booksDefs.ts'
+import { registerBook } from '@/api/reading.uts'
+import { fetchDownloadUrl, fetchUploadUrl, fetchCloudObjects } from '../api/cos.uts'
+import { sanitizeTitle, readBookBytes, writeBookBytes, cosPut, cosGetBytesOrNull, isCloudMissingError, CLOUD_MISSING_ERR, downloadBook } from './cloudsync.uts'
+import { booksDir, mdTextFilePath, docxTextFilePath } from './bookpaths.uts'
+import { hasAccessToken } from '@/utils/request.uts'
+import { t } from '@/utils/i18n'
+// 词典注册（导入管线文案）
+import './locales/bookparse.uts'
+// 目录解析与本地缓存（与阅读页共用同一份章节扫描逻辑）
+import type { CatalogChapter } from './bookcatalogDefs.ts'
+import { scanCatalogFromText, saveCatalogForBook, loadCachedCatalog } from './bookcatalog.uts'
+// EPUB 解析（原件 + 派生文本 + 目录/href 映射）
+import type { EpubParseResult } from './epubDefs.ts'
+import { parseEpubFile, saveEpubDerived } from './epub'
+// MD 解析（纯文本化 + 标题切章；富文本页与文本模式共用章节口径）
+import type { MdParseResult } from './mdparseDefs.ts'
+import { parseMarkdownText, saveMdDerived } from './mdparse.uts'
+// DOCX 解析（标题切章 + 纯文本化；富文本页与文本模式共用章节口径）
+import type { DocxParseResult } from './docxDefs.ts'
+import { parseDocxFile, saveDocxDerived } from './docxparse.uts'
+// MOBI / AZW3 解析（纯文本化 + 分节目录；微信文本模式与 App/H5 失败兜底共用）
+import type { KindleParseResult } from './kindleparseDefs.ts'
+import { parseKindleFile, saveKindleDerived } from './kindleparse.uts'
+// 支持格式清单（前端唯一真源）
+import { isSupportedBookFormat } from './bookformats.uts'
+// 派生文本存在性检查（EPUB/MD 共用）
+import { derivedTextExists } from './derivedtext.uts'
+// 分章正文（仅 APP 端；目录缓存与正文换代时同步作废旧排版缓存）
+import { splitBookToChapters } from './bookchapters.uts'
+import { clearSavedLayouts } from './paginationcache.uts'
+// #ifdef MP-WEIXIN || APP-HARMONY
+import { decodeGbkBytes } from './gbk'
+// #endif
+import { getPdfInfo } from './pdfrender'
+// #ifdef APP-ANDROID
+import Charset from 'java.nio.charset.Charset'
+// #endif
+// #ifdef WEB
+import { webFsCopy, webReadTextFile } from './webfs'
+// #endif
+
+// 共享类型抽离到 bookparse.ts：UTS 编译器对 type-only 导入会改写为 *.ts 路径（HBuilderX 5.33），
+// 类型留在 .uts 会报“未导出”。本文件导入供内部使用并再导出给调用方。
+import type { SyncResult } from './bookparseDefs.ts'
+
+/** 分块读取块大小（字节）：大文件分块读规避整读的内存峰值（uni-app x 官方建议单次读取不超过 16M） */
+const READ_CHUNK_BYTES = 1024 * 1024
+
+/** 采样检测字符串中是否存在 UTF-8 解码替换符（出现即视为非 UTF-8 编码，大概率 GBK） */
+function looksMisencoded(text : string) : boolean {
+	const sampleLen = text.length < 20000 ? text.length : 20000
+	let bad = 0
+	for (let i = 0; i < sampleLen; i++) {
+		if ((text.charCodeAt(i) ?? 0) == 0xFFFD) {
+			bad++
+			if (bad > 5) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// #ifdef MP-WEIXIN
+/**
+ * latin1 解码的块尾探测串中，被切断多字节字符占用的字节数（0..3）：
+ * latin1 每字节映射为一字符，charCodeAt 即原始字节值；utf-8 续字节为 10xxxxxx，
+ * 从块尾向前找字符首字节并按其高位判定字符总长，总长超过块内实际占用即被切断
+ */
+function incompleteTailBytes(tail : string) : number {
+	for (let i = tail.length - 1; i >= 0; i--) {
+		const b = tail.charCodeAt(i) ?? 0
+		if ((b & 0xC0) != 0x80) {
+			const charLen = b >= 0xF0 ? 4 : (b >= 0xE0 ? 3 : (b >= 0xC0 ? 2 : 1))
+			const used = tail.length - i
+			return charLen > used ? used : 0
+		}
+	}
+	return tail.length
+}
+
+/** 微信端分块读取 GBK 文本：latin1 逐块读字节（每字符=一字节），GBK 双字节跨块时块尾截 1 字节配对，块内码表解码 */
+function readGbkChunkedMp(path : string) : Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		const fs = uni.getFileSystemManager()
+		let size = 0
+		try {
+			size = fs.statSync(path).size
+		} catch (e) {
+			reject(new Error(t('bookparse.readFail')))
+			return
+		}
+		if (size == 0) {
+			resolve('')
+			return
+		}
+		let pos = 0
+		const parts : string[] = []
+		while (pos < size) {
+			let len = Math.min(READ_CHUNK_BYTES, size - pos)
+			// 非末块：块尾字节是 GBK 双字节首字节（0x81-0xFE）时截 1 字节到下一块配对解码
+			if (pos + len < size) {
+				try {
+					const tail = fs.readFileSync(path, 'latin1', pos + len - 1, 1) as string
+					const b = tail.charCodeAt(0) ?? 0
+					if (b >= 0x81 && b <= 0xFE) {
+						len -= 1
+					}
+				} catch (e) {
+					// 探测失败按原边界读取
+				}
+			}
+			if (len <= 0) {
+				reject(new Error(t('bookparse.readFail')))
+				return
+			}
+			try {
+				const chunk = fs.readFileSync(path, 'latin1', pos, len)
+				if (typeof chunk != 'string') {
+					reject(new Error(t('bookparse.readFail')))
+					return
+				}
+				parts.push(decodeGbkBytes(chunk as string))
+			} catch (e) {
+				reject(new Error(t('bookparse.readFail')))
+				return
+			}
+			pos += len
+		}
+		resolve(parts.join(''))
+	})
+}
+
+/** 微信端分块读取 utf-8 文本（每块 1MB，块边界做字符对齐；末块后拼接结果，GBK 检测交由调用方） */
+function readTextFileChunkedMp(path : string) : Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		const fs = uni.getFileSystemManager()
+		let size = 0
+		try {
+			size = fs.statSync(path).size
+		} catch (e) {
+			reject(new Error(t('bookparse.readFail')))
+			return
+		}
+		if (size == 0) {
+			resolve('')
+			return
+		}
+		let pos = 0
+		let text = ''
+		while (pos < size) {
+			let len = Math.min(READ_CHUNK_BYTES, size - pos)
+			// 非末块：探测块尾 4 字节（utf-8 字符最长 4 字节，窗口内必含字符首字节），
+			// 截去被切断字符的前缀字节，下一块从该字符首字节重读，保证字符完整解码
+			if (pos + len < size) {
+				try {
+					const tail = fs.readFileSync(path, 'latin1', pos + len - 4, 4) as string
+					len -= incompleteTailBytes(tail)
+					if (len <= 0) {
+						reject(new Error(t('bookparse.readFail')))
+						return
+					}
+				} catch (e) {
+					// 探测失败按原边界读取（最多损失块尾一个字符）
+				}
+			}
+			try {
+				const chunk = fs.readFileSync(path, 'utf-8', pos, len)
+				if (typeof chunk != 'string') {
+					reject(new Error(t('bookparse.readFail')))
+					return
+				}
+				text = text + (chunk as string)
+			} catch (e) {
+				reject(new Error(t('bookparse.readFail')))
+				return
+			}
+			pos += len
+		}
+		resolve(text)
+	})
+}
+// #endif
+
+// #ifdef APP-HARMONY
+/** 字节区间转 latin1 形字符串（每字符=一字节，GBK 码表解码的输入形态） */
+function latin1OfBytes(bytes : Uint8Array, start : number, end : number) : string {
+	let s = ''
+	for (let i = start; i < end; i++) {
+		s += String.fromCharCode(bytes[i])
+	}
+	return s
+}
+
+/**
+ * 鸿蒙端字节流是否为合法 UTF-8（只看前 READ_CHUNK_BYTES；样本恰在字符中间截断时按合法处理）。
+ * 必须按字节校验：鸿蒙 readFileSync(path,'utf-8') 遇到非法 UTF-8 不做替换字符降级，而是按码位直映
+ * 0x80-0xFF，looksMisencoded 的 U+FFFD 探测在本端失效（2026-12-01 实测 GBK 书被当成 UTF-8 导入成乱码）。
+ */
+function isUtf8Sample(bytes : Uint8Array) : boolean {
+	const n = Math.min(bytes.length, READ_CHUNK_BYTES)
+	let i = 0
+	while (i < n) {
+		const b = bytes[i]
+		if (b < 0x80) {
+			i += 1
+			continue
+		}
+		let need = 0
+		if (b >= 0xC2 && b <= 0xDF) {
+			need = 1
+		} else if (b >= 0xE0 && b <= 0xEF) {
+			need = 2
+		} else if (b >= 0xF0 && b <= 0xF4) {
+			need = 3
+		} else {
+			return false
+		}
+		if (i + need >= n) {
+			break
+		}
+		for (let k = 1; k <= need; k++) {
+			const c = bytes[i + k]
+			if (c < 0x80 || c > 0xBF) {
+				return false
+			}
+		}
+		i += need + 1
+	}
+	return true
+}
+
+/**
+ * 鸿蒙端 GBK 解码：按块交纯数据码表解码。
+ * 不能用 TextDecoder('gbk')——鸿蒙运行时 TextDecoder 忽略 encoding 参数（恒按 UTF-8 解码，见 uni-app x
+ * 运行时 text-codec.ets），GBK 会解成乱码。块尾若落在 GBK 双字节首字节上则截 1 字节到下一块配对。
+ */
+function decodeGbkHarmony(bytes : Uint8Array) : string {
+	const size = bytes.length
+	let text = ''
+	let pos = 0
+	while (pos < size) {
+		let len = Math.min(READ_CHUNK_BYTES, size - pos)
+		if (pos + len < size) {
+			const tail = bytes[pos + len - 1]
+			if (tail >= 0x81 && tail <= 0xFE) {
+				len -= 1
+			}
+		}
+		text += decodeGbkBytes(latin1OfBytes(bytes, pos, pos + len))
+		pos += len
+	}
+	return text
+}
+// #endif
+
+
+/** 读取文本文件并自动识别编码（utf-8 优先，含替换符时按 GBK 重读；微信/Android/鸿蒙分块读规避大文件整读内存峰值，iOS 端整读无分块） */
+export function readTextFile(path : string) : Promise<string> {
+	// #ifdef MP-WEIXIN
+	return new Promise<string>((resolve, reject) => {
+		readTextFileChunkedMp(path).then((text : string) => {
+			if (!looksMisencoded(text)) {
+				resolve(text)
+				return
+			}
+			// 非 UTF-8（大概率 GBK）：微信端无系统级 GBK 解码，latin1 分块读字节后按码表解码
+			readGbkChunkedMp(path).then((gbkText : string) => {
+				resolve(gbkText)
+			}, (_e : Error | null) => {
+				reject(new Error(t('bookparse.readFail')))
+			})
+		}, (e : Error | null) => {
+			reject(e != null ? e : new Error(t('bookparse.readFail')))
+		})
+	})
+	// #endif
+	// #ifdef APP-ANDROID
+	return new Promise<string>((resolve, reject) => {
+		try {
+			const fsm = uni.getFileSystemManager()
+			// vdom 引擎的 FS 同步 API 为 options-object 风格且 readSync/statSync 不可用（项目规范 3.4），
+			// 改整读：UTF-8 优先，检出乱码后按 ArrayBuffer + UTS TextDecoder('gbk') 解码；
+			// readFileSync 返回可空 string，空即读取失败
+			const text = fsm.readFileSync(path, 'utf-8')
+			if (text == null) {
+				reject(new Error(t('bookparse.readFail')))
+				return
+			}
+			// readFileSync 返回 any：空判断后 as string 收窄
+			const textStr = text as string
+			if (!looksMisencoded(textStr)) {
+				resolve(textStr)
+				return
+			}
+			// 非 UTF-8（GBK 等）：vdom 的 readFileSync 编码白名单仅 utf-8 / base64（传 binary 抛 1200002），
+			// 不带编码读取返回 ArrayBuffer，交给 UTS TextDecoder('gbk')（Android 4.31+ 支持）解码
+			const raw = fsm.readFileSync(path, null)
+			if (raw == null) {
+				reject(new Error(t('bookparse.readFail')))
+				return
+			}
+			resolve(new TextDecoder('gbk').decode(raw as ArrayBuffer))
+		} catch (e) {
+			reject(new Error(t('bookparse.readFail')))
+		}
+	})
+	// #endif
+	// #ifdef APP-IOS
+	return new Promise<string>((resolve, reject) => {
+		let text = ''
+		try {
+			const raw = uni.getFileSystemManager().readFileSync(path, 'utf-8')
+			text = raw as string
+		} catch (e) {
+			reject(new Error(t('bookparse.readFail')))
+			return
+		}
+		if (!looksMisencoded(text)) {
+			resolve(text)
+			return
+		}
+		reject(new Error(t('bookparse.encodingUnsupported')))
+	})
+	// #endif
+	// #ifdef APP-HARMONY
+	return new Promise<string>((resolve, reject) => {
+		try {
+			const fsm = uni.getFileSystemManager()
+			// 先取原始字节判编码（省略 encoding 时鸿蒙返回 ArrayBuffer），UTF-8 才走 utf-8 读文本
+			const raw = fsm.readFileSync(path)
+			if (raw == null) {
+				reject(new Error(t('bookparse.readFail')))
+				return
+			}
+			const bytes = new Uint8Array(raw as ArrayBuffer)
+			if (isUtf8Sample(bytes)) {
+				const text = fsm.readFileSync(path, 'utf-8')
+				if (text == null) {
+					reject(new Error(t('bookparse.readFail')))
+					return
+				}
+				resolve(text as string)
+				return
+			}
+			resolve(decodeGbkHarmony(bytes))
+		} catch (e) {
+			reject(new Error(t('bookparse.readFail')))
+		}
+	})
+	// #endif
+	// #ifdef WEB
+	return webReadTextFile(path)
+	// #endif
+	// #ifndef MP-WEIXIN || APP || WEB
+	return new Promise<string>((_resolve, reject) => {
+		reject(new Error(t('bookparse.encodingUnsupported')))
+	})
+	// #endif
+}
+
+/**
+ * 保障 MD 派生文本就绪（文本模式/兜底阅读调用）：
+ * 已存在直接返回路径；缺失则解析原件生成（云恢复后首次打开、离线迁移后首次打开）。
+ * 目录缓存缺失时对小目录书重解析补齐，避免文本模式退回 TXT 标题正则（与 ensureEpubText 同口径）。
+ */
+export async function ensureMdText(book : LocalBook) : Promise<string> {
+	const path = mdTextFilePath(book.id)
+	if (await derivedTextExists(path)) {
+		if (book.chapterCount > 8000 || loadCachedCatalog(book.id, book.size, book.chapterCount) != null) {
+			return path
+		}
+	}
+	if (book.path.length == 0) {
+		throw new Error(t('bookparse.mdTextFail'))
+	}
+	const raw = await readTextFile(book.path)
+	const parsed = parseMarkdownText(raw, book.title)
+	await saveMdDerived(book.id, book.size, parsed)
+	return path
+}
+
+/**
+ * 保障 DOCX 派生文本就绪（文本模式/兜底阅读调用）：
+ * 已存在直接返回路径；缺失则解析原件生成（云恢复后首次打开、离线迁移后首次打开）。
+ * 目录缓存缺失时对小目录书重解析补齐，避免文本模式退回 TXT 标题正则（与 ensureMdText / ensureEpubText 同口径）。
+ */
+export async function ensureDocxText(book : LocalBook) : Promise<string> {
+	const path = docxTextFilePath(book.id)
+	if (await derivedTextExists(path)) {
+		if (book.chapterCount > 8000 || loadCachedCatalog(book.id, book.size, book.chapterCount) != null) {
+			return path
+		}
+	}
+	if (book.path.length == 0) {
+		throw new Error(t('bookparse.docxTextFail'))
+	}
+	const parsed = await parseDocxFile(book.path, book.title)
+	await saveDocxDerived(book.id, book.size, parsed)
+	return path
+}
+
+/** 确保沙盒书籍目录存在（mkdir 的「已存在」错误码各端不一致不可靠，失败后以 access 复验目录实际可达为准） */
+function ensureBooksDir(dir : string) : Promise<void> {
+	// #ifdef WEB
+	// IndexedDB 键命名空间无需建目录
+	return new Promise<void>((resolve) => {
+		resolve()
+	})
+	// #endif
+	// #ifndef WEB
+	return new Promise<void>((resolve, reject) => {
+		uni.getFileSystemManager().mkdir({
+			dirPath: dir,
+			recursive: true,
+			success: (_res) => { resolve() },
+			fail: (_err) => {
+				try {
+					uni.getFileSystemManager().accessSync(dir)
+					resolve()
+				} catch (e) {
+					reject(new Error(t('bookparse.dirCreateFail')))
+				}
+			}
+		})
+	})
+	// #endif
+}
+
+/** 复制选中的文件到沙盒（临时路径会被系统回收，必须先落盘；目标已存在时覆盖，支持同名书覆盖导入） */
+async function copyToSandbox(srcPath : string, destPath : string) : Promise<void> {
+	// #ifdef WEB
+	// webpick:// 暂存引用 → IndexedDB 入库；键到键复制由 webFsCopy 统一处理
+	await webFsCopy(srcPath, destPath)
+	return
+	// #endif
+	// #ifndef WEB
+	return new Promise<void>((resolve, reject) => {
+		try {
+			// 同名书重导入时目标正文已存在，部分端 copyFile 对已存在目标直接失败，先删后拷
+			uni.getFileSystemManager().unlinkSync(destPath)
+		} catch (e) {
+			// 目标不存在属正常
+		}
+		uni.getFileSystemManager().copyFile({
+			srcPath: srcPath,
+			destPath: destPath,
+			success: (_res) => { resolve() },
+			fail: (_err) => { reject(new Error(t('bookparse.saveFail'))) }
+		})
+	})
+	// #endif
+}
+
+/** 从文件名提取书名（去扩展名，去首尾空白） */
+function titleFromFileName(fileName : string) : string {
+	const dot = fileName.lastIndexOf('.')
+	const base = dot > 0 ? fileName.substring(0, dot) : fileName
+	const title = base.trim()
+	return title.length > 0 ? title : t('bookparse.untitled')
+}
+
+/**
+ * 目录缓存 + 分章正文落盘（导入/云端恢复登记拿到书籍 id 后调用）：
+ * 目录缓存使首次开书免全书扫描；分章正文让开书只读当前章（仅 APP 端，其余端为空操作）。
+ * 拆分失败不影响导入（下次开书走整文路径并重建），仅告警
+ */
+async function persistCatalogAndChapters(bookId : number, fileSize : number, chapters : CatalogChapter[], text : string) : Promise<void> {
+	if (chapters.length == 0) {
+		return
+	}
+	saveCatalogForBook(bookId, fileSize, chapters)
+	// 正文换代（重导入同书同格式复用同一 id）：旧排版缓存作废
+	clearSavedLayouts(bookId)
+	try {
+		await splitBookToChapters(bookId, text, chapters)
+	} catch (e) {
+		console.warn('分章正文写入失败（下次开书按整文重建）', e)
+	}
+}
+
+/** EPUB 派生数据落盘（失败不阻断导入：原件仍在，文本模式开书时会经 ensureEpubText 重建） */
+async function persistEpubDerivedSafe(bookId : number, fileSize : number, parsed : EpubParseResult) : Promise<void> {
+	try {
+		await saveEpubDerived(bookId, fileSize, parsed)
+	} catch (e) {
+		console.warn('EPUB 派生数据写入失败（开书时重建）', bookId, e)
+	}
+}
+
+/** MD 派生数据落盘（派生文本 + 目录缓存 + 分章正文；失败不阻断导入，文本模式开书时经 ensureMdText 重建） */
+async function persistMdDerivedSafe(bookId : number, fileSize : number, parsed : MdParseResult) : Promise<void> {
+	try {
+		await saveMdDerived(bookId, fileSize, parsed)
+	} catch (e) {
+		console.warn('MD 派生数据写入失败（开书时重建）', bookId, e)
+		return
+	}
+	// 正文换代（重导入同书同格式复用同一 id）：旧排版缓存作废；分章正文按派生文本重建
+	clearSavedLayouts(bookId)
+	try {
+		await splitBookToChapters(bookId, parsed.text, parsed.chapters)
+	} catch (e) {
+		console.warn('分章正文写入失败（下次开书按整文重建）', e)
+	}
+}
+
+/** DOCX 派生数据落盘（派生文本 + 目录缓存 + 分章正文；失败不阻断导入，文本模式开书时经 ensureDocxText 重建） */
+async function persistDocxDerivedSafe(bookId : number, fileSize : number, parsed : DocxParseResult) : Promise<void> {
+	try {
+		await saveDocxDerived(bookId, fileSize, parsed)
+	} catch (e) {
+		console.warn('DOCX 派生数据写入失败（开书时重建）', bookId, e)
+		return
+	}
+	// 正文换代（重导入同书同格式复用同一 id）：旧排版缓存作废；分章正文按派生文本重建
+	clearSavedLayouts(bookId)
+	try {
+		await splitBookToChapters(bookId, parsed.text, parsed.chapters)
+	} catch (e) {
+		console.warn('分章正文写入失败（下次开书按整文重建）', e)
+	}
+}
+
+/** MOBI / AZW3 派生数据落盘（派生文本 + 目录缓存 + 分章正文；失败不阻断导入，文本模式开书时经 ensureKindleText 重建） */
+async function persistKindleDerivedSafe(bookId : number, fileSize : number, parsed : KindleParseResult) : Promise<void> {
+	try {
+		await saveKindleDerived(bookId, fileSize, parsed)
+	} catch (e) {
+		console.warn('MOBI/AZW3 派生数据写入失败（开书时重建）', bookId, e)
+		return
+	}
+	// 正文换代（重导入同书同格式复用同一 id）：旧排版缓存作废；分章正文按派生文本重建
+	clearSavedLayouts(bookId)
+	try {
+		await splitBookToChapters(bookId, parsed.text, parsed.chapters)
+	} catch (e) {
+		console.warn('分章正文写入失败（下次开书按整文重建）', e)
+	}
+}
+
+/**
+ * 导入一本书：复制落盘解析 → 登录态云端登记（后端按「书名+格式」分配/复用 id）/
+ * 登记失败或未登录时本地负数 id 落地（离线可读，登录进入书架再重试登记）→ 以 id 命名入库
+ */
+export async function importBook(fileName : string, tempPath : string, size : number) : Promise<void> {
+	const dot = fileName.lastIndexOf('.')
+	let ext = dot >= 0 ? fileName.substring(dot + 1).toLowerCase() : ''
+	if (ext == 'kfx') {
+		throw new Error(t('kindle.kfxUnsupported'))
+	}
+	// 同族 .azw / .prc 归一按 MOBI 解析与登记（正文按 <id>.mobi 命名，与云端对象与恢复路径一致）
+	if (ext == 'azw' || ext == 'prc') {
+		ext = 'mobi'
+	}
+	if (ext != 'txt' && ext != 'pdf' && ext != 'epub' && ext != 'md' && ext != 'docx' && ext != 'mobi' && ext != 'azw3') {
+		throw new Error(t('bookparse.formatUnsupported'))
+	}
+	const bookTitle = titleFromFileName(fileName)
+	if (bookTitle.length > 200) {
+		// 与后端登记校验对齐：离线导入无服务端校验，超限会导致登录后同步永久失败
+		throw new Error(t('bookparse.titleTooLong'))
+	}
+	const dir = booksDir()
+	await ensureBooksDir(dir)
+	// 先以临时名落盘（正文解析需真实文件），id 分配后再改名；随机后缀防批量导入同毫秒自撞
+	const workPath = dir + '/_import_' + Date.now().toString() + '_' + Math.floor(Math.random() * 100000).toString() + '.' + ext
+	await copyToSandbox(tempPath, workPath)
+	let chapterCount = 0
+	let hasPreface = false
+	// txt 目录条目与全文（扫描产物：登记拿到书籍 id 后写入目录缓存并按章拆分正文，首次开书即命中）
+	let catalog : CatalogChapter[] = []
+	let bookText = ''
+	// EPUB 解析产物（登记拿到 id 后写派生文本/目录/href 映射）
+	let epubParsed : EpubParseResult | null = null
+	// MD 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let mdParsed : MdParseResult | null = null
+	// DOCX 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let docxParsed : DocxParseResult | null = null
+	// MOBI / AZW3 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let kindleParsed : KindleParseResult | null = null
+	let epubAuthor = ''
+	if (ext == 'txt') {
+		// txt：读文本（含编码识别）扫描目录
+		try {
+			bookText = await readTextFile(workPath)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			throw e
+		}
+		catalog = scanCatalogFromText(bookText, titleFromFileName(fileName))
+		chapterCount = catalog.length
+		// 序章存在性导入时固化：打开时据此决定保留序章（新书）或剔除（无序章历史书，保证章 id 与存量进度对齐）
+		hasPreface = catalog.length > 0 && catalog[0].preface
+	} else if (ext == 'epub') {
+		// EPUB：解析原件得到目录/全文/元数据；原件保留，派生文本与目录在登记拿到 id 后落盘
+		try {
+			epubParsed = await parseEpubFile(workPath, bookTitle)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			throw e
+		}
+		const parsed = epubParsed!
+		catalog = parsed.chapters
+		bookText = parsed.text
+		chapterCount = catalog.length
+		// 序章标记取解析结果（目录首个条目之前的 spine 内容已合并为序章）
+		hasPreface = catalog.length > 0 && catalog[0].preface
+		epubAuthor = parsed.meta.author
+	} else if (ext == 'md') {
+		// MD：读取文本（含编码识别）→ 纯文本化 + 标题切章；原件保留，派生文本与目录在登记拿到 id 后落盘
+		try {
+			const raw = await readTextFile(workPath)
+			mdParsed = parseMarkdownText(raw, bookTitle)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			throw e
+		}
+		catalog = mdParsed!.chapters
+		bookText = mdParsed!.text
+		chapterCount = catalog.length
+		hasPreface = catalog.length > 0 && catalog[0].preface
+	} else if (ext == 'docx') {
+		// DOCX：解析 ZIP 内的 document.xml/styles.xml/core.xml；原件保留，派生文本与目录在登记拿到 id 后落盘
+		try {
+			docxParsed = await parseDocxFile(workPath, bookTitle)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			throw e
+		}
+		catalog = docxParsed!.chapters
+		bookText = docxParsed!.text
+		chapterCount = catalog.length
+		hasPreface = catalog.length > 0 && catalog[0].preface
+		epubAuthor = docxParsed!.meta.author
+	} else if (ext == 'mobi' || ext == 'azw3') {
+		// MOBI / AZW3：解析原件（PDB/MOBI/KF8）得到目录/全文/元数据；原件保留，派生文本与目录在登记拿到 id 后落盘
+		try {
+			kindleParsed = await parseKindleFile(workPath, bookTitle)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			throw e
+		}
+		catalog = kindleParsed!.chapters
+		bookText = kindleParsed!.text
+		chapterCount = catalog.length
+		hasPreface = catalog.length > 0 && catalog[0].preface
+		epubAuthor = kindleParsed!.meta.author
+	} else {
+		// PDF：原文件保留；各端尽力取页数（加密未解锁 / 端不支持时为 0，打开后回填）；损坏拒绝导入
+		const info = await getPdfInfo(workPath, '')
+		if (info.status == 'corrupt') {
+			discardSandboxFile(workPath)
+			throw new Error(t('bookparse.pdfCorrupt'))
+		}
+		chapterCount = info.pageCount
+	}
+	// 章节数与后端登记校验对齐：离线导入无服务端校验，超限会导致登录后同步永久失败
+	if (chapterCount > 100000) {
+		discardSandboxFile(workPath)
+		throw new Error(t('bookparse.tooManyChapters'))
+	}
+	if (hasAccessToken()) {
+		// 云端登记（同用户「书名+格式」复用已有 id，进度与笔记自动关联；登记失败时本地优先落地，离线可读）
+		let registered : UTSJSONObject | null = null
+		try {
+			const res = await registerBook(bookTitle, ext.toUpperCase(), size, chapterCount, hasPreface, epubAuthor)
+			if (res.code == 0 && res.data != null) {
+				registered = res.data
+			}
+		} catch (e) {
+			// 登记请求失败（网络/后端未更新等）：下方统一走本地优先兜底
+			console.warn('书籍云端登记请求失败：' + bookTitle, e)
+			registered = null
+		}
+		let bookId = 0
+		if (registered != null) {
+			bookId = registered!.getNumber('id') ?? 0
+		}
+		if (bookId <= 0) {
+			// 云端登记失败：所有格式统一本地优先落地（离线可读），书架进入时由 syncPendingBooks 重试登记；
+			// 进度在本地照常保存，登记成功迁移 id 后回补云端（负 id 期间上报失败静默）
+			console.warn('云端登记失败，按本地书导入：' + bookTitle)
+			const pendingId = nextPendingBookId(bookTitle, ext.toUpperCase())
+			const localPath = dir + '/' + pendingId + '.' + ext
+			await copyToSandbox(workPath, localPath)
+			discardSandboxFile(workPath)
+			discardCrossFormatFile(localPath, ext)
+			applyPendingImport(bookTitle, ext.toUpperCase(), size, chapterCount, hasPreface, localPath, epubAuthor)
+			if (epubParsed != null) {
+				await persistEpubDerivedSafe(pendingId, size, epubParsed!)
+			} else if (mdParsed != null) {
+				await persistMdDerivedSafe(pendingId, size, mdParsed!)
+			} else if (docxParsed != null) {
+				await persistDocxDerivedSafe(pendingId, size, docxParsed!)
+			} else if (kindleParsed != null) {
+				await persistKindleDerivedSafe(pendingId, size, kindleParsed!)
+			} else {
+				await persistCatalogAndChapters(pendingId, size, catalog, bookText)
+			}
+			return
+		}
+		// 以云端 id 命名正文文件；重导入换格式时清理旧格式残留
+		const bodyPath = dir + '/' + bookId + '.' + ext
+		if (bodyPath != workPath) {
+			await copyToSandbox(workPath, bodyPath)
+			discardSandboxFile(workPath)
+		}
+		discardCrossFormatFile(bodyPath, ext)
+		applyRegisteredBook(registered!, bodyPath)
+		if (epubParsed != null) {
+			await persistEpubDerivedSafe(bookId, size, epubParsed!)
+		} else if (mdParsed != null) {
+			await persistMdDerivedSafe(bookId, size, mdParsed!)
+		} else if (docxParsed != null) {
+			await persistDocxDerivedSafe(bookId, size, docxParsed!)
+		} else if (kindleParsed != null) {
+			await persistKindleDerivedSafe(bookId, size, kindleParsed!)
+		} else {
+			await persistCatalogAndChapters(bookId, size, catalog, bookText)
+		}
+	} else {
+		// 未登录离线导入：本地负数 id 命名正文，元数据仅存本地缓存（登录后书架进入时同步云端）
+		const pendingId = nextPendingBookId(bookTitle, ext.toUpperCase())
+		const bodyPath = dir + '/' + pendingId + '.' + ext
+		await copyToSandbox(workPath, bodyPath)
+		discardSandboxFile(workPath)
+		discardCrossFormatFile(bodyPath, ext)
+		applyPendingImport(bookTitle, ext.toUpperCase(), size, chapterCount, hasPreface, bodyPath, epubAuthor)
+		if (epubParsed != null) {
+			await persistEpubDerivedSafe(pendingId, size, epubParsed!)
+		} else if (docxParsed != null) {
+			await persistDocxDerivedSafe(pendingId, size, docxParsed!)
+		} else if (kindleParsed != null) {
+			await persistKindleDerivedSafe(pendingId, size, kindleParsed!)
+		} else {
+			await persistCatalogAndChapters(pendingId, size, catalog, bookText)
+		}
+	}
+}
+
+// ==================== 云端同步（书架一键双向同步 + 空书架云端恢复） ====================
+// 口径：差异=单边存在——本地有正文且云端无同名对象 → 上传；本地无正文且云端有 → 下载；
+// 云端有对象但本地无书行 → 反向建档（下载→解析→登记）下载；两边都有同名书视为已一致跳过
+// （无可靠文件级比对依据，且避免互相覆盖）。
+
+/** 云端清单条目（title/format 为后端已剥离用户目录前缀的解析结果；匹配键 = sanitizeTitle(title).小写扩展名） */
+type CloudItem = {
+	title: string
+	format: string
+	size: number
+}
+
+/** 单本上传（取预签名 → 读本地字节 → PUT 直传；失败抛错） */
+async function uploadBook(book : LocalBook) : Promise<void> {
+	const urlRes = await fetchUploadUrl(sanitizeTitle(book.title), book.format.toLowerCase())
+	if (urlRes.code != 0 || urlRes.data == null) {
+		throw new Error(urlRes.msg)
+	}
+	const url = urlRes.data!.getString('url') ?? ''
+	if (url.length == 0) {
+		throw new Error('empty upload url')
+	}
+	const buf = await readBookBytes(book.path)
+	await cosPut(url, buf)
+}
+
+/** 单本下载落盘（不登记；restoreBookFromCloud 内部用） */
+async function downloadBytesToWork(title : string, format : string) : Promise<string | null> {
+	const ext = format.toLowerCase()
+	const urlRes = await fetchDownloadUrl(sanitizeTitle(title), ext)
+	if (urlRes.code != 0 || urlRes.data == null) {
+		return null
+	}
+	const url = urlRes.data!.getString('url') ?? ''
+	if (url.length == 0) {
+		return null
+	}
+	const buf = await cosGetBytesOrNull(url)
+	if (buf == null) {
+		throw new Error(CLOUD_MISSING_ERR)
+	}
+	const dir = booksDir()
+	await ensureBooksDir(dir)
+	// 随机后缀防批量恢复同毫秒自撞（与导入管线临时名同策略）
+	const workPath = dir + '/_restore_' + Date.now().toString() + '_' + Math.floor(Math.random() * 100000).toString() + '.' + ext
+	await writeBookBytes(workPath, buf)
+	return workPath
+}
+
+/**
+ * 云端恢复建档（三态）：0=成功；1=云端对象实际不存在（404，删除竞态/孤儿行，静默跳过）；
+ * 2=失败（网络/登记/解析等）
+ */
+export async function restoreBookFromCloud(title : string, format : string, size : number) : Promise<number> {
+	try {
+		const ok = await restoreBookFromCloudInner(title, format, size)
+		return ok ? 0 : 2
+	} catch (e) {
+		if (isCloudMissingError(e)) {
+			return 1
+		}
+		console.warn('云端恢复建档失败', title, e)
+		return 2
+	}
+}
+
+/** 恢复建档主流程：下载 → 解析元数据（txt 章节数/序章，PDF 页数，EPUB 目录/文本，MOBI/AZW3 分节与正文）→ 登记业务库 → 以云端 id 命名入库 */
+async function restoreBookFromCloudInner(title : string, format : string, size : number) : Promise<boolean> {
+	const ext = format.toLowerCase()
+	const workPath = await downloadBytesToWork(title, format)
+	if (workPath == null) {
+		return false
+	}
+	// 元数据解析（与导入管线同口径）
+	let chapterCount = 0
+	let hasPreface = false
+	// txt 目录条目与全文（扫描产物，登记拿到书籍 id 后写入目录缓存并按章拆分）
+	let catalog : CatalogChapter[] = []
+	let bookText = ''
+	// EPUB 解析产物（登记拿到 id 后写派生文本/目录/href 映射）
+	let epubParsed : EpubParseResult | null = null
+	// MD 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let mdParsed : MdParseResult | null = null
+	// DOCX 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let docxParsed : DocxParseResult | null = null
+	// MOBI / AZW3 解析产物（登记拿到 id 后写派生文本 + 目录 + 分章）
+	let kindleParsed : KindleParseResult | null = null
+	let restoreAuthor = ''
+	if (ext == 'txt') {
+		try {
+			bookText = await readTextFile(workPath)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			return false
+		}
+		catalog = scanCatalogFromText(bookText, title)
+		chapterCount = catalog.length
+		hasPreface = catalog.length > 0 && catalog[0].preface
+	} else if (ext == 'epub') {
+		// EPUB：解析原件目录/正文与元数据（派生文本随登记一起落盘）
+		try {
+			epubParsed = await parseEpubFile(workPath, title)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			return false
+		}
+		chapterCount = epubParsed!.chapters.length
+		// 序章标记取解析结果（目录首个条目之前的 spine 内容已合并为序章）
+		hasPreface = chapterCount > 0 && epubParsed!.chapters[0].preface
+		restoreAuthor = epubParsed!.meta.author
+	} else if (ext == 'md') {
+		// MD：读取文本 → 纯文本化 + 标题切章（派生文本随登记一起落盘）
+		try {
+			const raw = await readTextFile(workPath)
+			mdParsed = parseMarkdownText(raw, title)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			return false
+		}
+		chapterCount = mdParsed!.chapters.length
+		hasPreface = chapterCount > 0 && mdParsed!.chapters[0].preface
+	} else if (ext == 'docx') {
+		// DOCX：解析原件目录/正文与元数据（派生文本随登记一起落盘）
+		try {
+			docxParsed = await parseDocxFile(workPath, title)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			return false
+		}
+		chapterCount = docxParsed!.chapters.length
+		hasPreface = chapterCount > 0 && docxParsed!.chapters[0].preface
+		restoreAuthor = docxParsed!.meta.author
+	} else if (ext == 'mobi' || ext == 'azw3') {
+		// MOBI / AZW3：解析原件目录/正文与元数据（派生文本随登记一起落盘；加密/损坏不恢复）
+		try {
+			kindleParsed = await parseKindleFile(workPath, title)
+		} catch (e) {
+			discardSandboxFile(workPath)
+			return false
+		}
+		chapterCount = kindleParsed!.chapters.length
+		hasPreface = chapterCount > 0 && kindleParsed!.chapters[0].preface
+		restoreAuthor = kindleParsed!.meta.author
+	} else {
+		// PDF：各端尽力取页数（加密未解锁 / 端不支持为 0，打开后回填）；损坏不恢复
+		const info = await getPdfInfo(workPath, '')
+		if (info.status == 'corrupt') {
+			discardSandboxFile(workPath)
+			return false
+		}
+		chapterCount = info.pageCount
+	}
+	// 登记业务库（同用户「书名+格式」复用行并回填元数据）
+	let registered : UTSJSONObject | null = null
+	try {
+		const res = await registerBook(title, format.toUpperCase(), size, chapterCount, hasPreface, restoreAuthor)
+		if (res.code == 0 && res.data != null) {
+			registered = res.data
+		}
+	} catch (e) {
+		registered = null
+	}
+	if (registered == null) {
+		discardSandboxFile(workPath)
+		return false
+	}
+	const bookId = registered!.getNumber('id') ?? 0
+	if (bookId <= 0) {
+		discardSandboxFile(workPath)
+		return false
+	}
+	// 以云端 id 命名入库（换格式残留清理与导入管线同口径）
+	const dir = booksDir()
+	const bodyPath = dir + '/' + bookId.toString() + '.' + ext
+	if (bodyPath != workPath) {
+		await copyToSandbox(workPath, bodyPath)
+		discardSandboxFile(workPath)
+	}
+	if (ext == 'txt') {
+		discardCrossFormatFile(bodyPath, ext)
+	} else {
+		discardCrossFormatFile(bodyPath, ext)
+	}
+	applyRegisteredBook(registered!, bodyPath)
+	if (epubParsed != null) {
+		await persistEpubDerivedSafe(bookId, size, epubParsed!)
+	} else if (mdParsed != null) {
+		await persistMdDerivedSafe(bookId, size, mdParsed!)
+	} else if (docxParsed != null) {
+		await persistDocxDerivedSafe(bookId, size, docxParsed!)
+	} else if (kindleParsed != null) {
+		await persistKindleDerivedSafe(bookId, size, kindleParsed!)
+	} else {
+		await persistCatalogAndChapters(bookId, size, catalog, bookText)
+	}
+	return true
+}
+
+/** 一次性双向同步（书架「云端同步」入口调用）：返回统计结果，云端清单拉取失败整体抛错 */
+export async function runBookSync() : Promise<SyncResult> {
+	const res = await fetchCloudObjects()
+	if (res.code != 0 || res.data == null) {
+		throw new Error(res.msg)
+	}
+	// 云端对象清单（title/format 为后端已剥离用户目录前缀的解析结果）
+	const cloud : CloudItem[] = []
+	const arr = res.data!.getArray('items')
+	if (arr != null) {
+		for (let i = 0; i < arr.length; i++) {
+			const obj = arr[i] as UTSJSONObject
+			const title = obj.getString('title') ?? ''
+			const format = (obj.getString('format') ?? '').toUpperCase()
+			if (title.length == 0 || !isSupportedBookFormat(format)) {
+				continue
+			}
+			cloud.push({ title: title, format: format, size: obj.getNumber('size') ?? 0 } as CloudItem)
+		}
+	}
+	// 本地书行按匹配键索引（键 = 书名.小写扩展名，与云端条目同构）
+	const bookByKey = new Map<string, LocalBook>()
+	const books = loadBooks()
+	for (let i = 0; i < books.length; i++) {
+		const b = books[i]
+		bookByKey.set(sanitizeTitle(b.title) + '.' + b.format.toLowerCase(), b)
+	}
+	const result : SyncResult = { uploaded: 0, downloaded: 0, restored: 0, failed: 0 }
+	for (let i = 0; i < cloud.length; i++) {
+		const matchKey = sanitizeTitle(cloud[i].title) + '.' + cloud[i].format.toLowerCase()
+		const book = bookByKey.get(matchKey)
+		try {
+			if (book == null) {
+				// 云端有、本地无书行 → 反向建档恢复（1=云端对象实际不存在，静默跳过）
+				const code = await restoreBookFromCloud(cloud[i].title, cloud[i].format, cloud[i].size)
+				if (code == 0) {
+					result.restored++
+				} else if (code == 2) {
+					result.failed++
+				}
+			} else if (book.path.length == 0) {
+				// 本地有书行、无正文 → 下载
+				await downloadBook(book)
+				result.downloaded++
+			}
+			// 本地有正文（无论云端有无）不在此处理：上传差异在下方本地遍历补齐
+		} catch (e) {
+			if (isCloudMissingError(e)) {
+				// 云端对象实际不存在（删除竞态/孤儿行）：静默跳过不计失败
+				continue
+			}
+			console.warn('云端同步单本失败', cloud[i].title, e)
+			result.failed++
+		}
+	}
+	// 上传差异：本地有正文且云端无同名对象
+	const cloudSet = new Map<string, boolean>()
+	for (let i = 0; i < cloud.length; i++) {
+		cloudSet.set(sanitizeTitle(cloud[i].title) + '.' + cloud[i].format.toLowerCase(), true)
+	}
+	for (let i = 0; i < books.length; i++) {
+		const book = books[i]
+		if (book.path.length == 0 || !isSupportedBookFormat(book.format)) {
+			continue
+		}
+		if (cloudSet.has(sanitizeTitle(book.title) + '.' + book.format.toLowerCase())) {
+			continue
+		}
+		try {
+			await uploadBook(book)
+			result.uploaded++
+		} catch (e) {
+			console.warn('云端同步单本失败', book.title, e)
+			result.failed++
+		}
+	}
+	return result
+}
+
+/** 空书架云端恢复（静默）：逐本检查本地缓存无同名书时反向建档下载，返回恢复本数 */
+export async function restoreEmptyShelfFromCloud() : Promise<number> {
+	const res = await fetchCloudObjects()
+	if (res.code != 0 || res.data == null) {
+		return 0
+	}
+	const arr = res.data!.getArray('items')
+	if (arr == null || arr.length == 0) {
+		return 0
+	}
+	const localKeys = new Map<string, boolean>()
+	const books = loadBooks()
+	for (let i = 0; i < books.length; i++) {
+		localKeys.set(sanitizeTitle(books[i].title) + '.' + books[i].format.toLowerCase(), true)
+	}
+	let restored = 0
+	for (let i = 0; i < arr.length; i++) {
+		const obj = arr[i] as UTSJSONObject
+		const title = obj.getString('title') ?? ''
+		const format = (obj.getString('format') ?? '').toUpperCase()
+		if (title.length == 0 || !isSupportedBookFormat(format)) {
+			continue
+		}
+		if (localKeys.has(sanitizeTitle(title) + '.' + format.toLowerCase())) {
+			continue
+		}
+		if ((await restoreBookFromCloud(title, format, obj.getNumber('size') ?? 0)) == 0) {
+			restored++
+		}
+	}
+	return restored
+}

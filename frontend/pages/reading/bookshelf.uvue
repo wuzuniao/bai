@@ -230,30 +230,30 @@
 
 	import BottomNavBar from '@/components/common/BottomNavBar.uvue'
 	import { PLACEHOLDER_STYLE } from '@/utils/theme.uts'
-	import type { LocalBook } from '@/utils/booksDefs.ts'
-	import { loadBooks, saveBooks, syncBookOrder, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks, updateBookReading, createReadingClock } from '@/utils/books.uts'
+	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
+	import { loadBooks, saveBooks, syncBookOrder, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
 	import { saveBookshelfStyle, loadBookshelfStyle } from '@/utils/readerTypes.uts'
-	import { importBook, runBookSync, restoreEmptyShelfFromCloud } from '@/utils/bookparse.uts'
-	import { convertDocToDocx, cleanupDocConvertTemp, setDocConvertHost, setDocConvertHostReady, handleDocConvertMessage, handleDocConvertError } from '@/utils/docconvert.uts'
+	import { importBook, runBookSync, restoreEmptyShelfFromCloud } from '@/pages/reading/utils/bookparse.uts'
+	import { convertDocToDocx, cleanupDocConvertTemp, setDocConvertHost, setDocConvertHostReady, handleDocConvertMessage, handleDocConvertError } from '@/pages/reading/utils/docconvert.uts'
 	// #ifdef APP-HARMONY
 	import { bindWebMessagePort, closeWebMessagePort } from '@/uni_modules/wz-webview-bridge'
 	// #endif
-	import { ensureBookLocal } from '@/utils/cloudsync.uts'
+	import { ensureBookLocal } from '@/pages/reading/utils/cloudsync.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	import { hasAccessToken } from '@/utils/request.uts'
 	import { mpCapsuleRect, scheduleResizeReload, rpxToPx, canvasStyleOf, initWindowMetrics, syncWindowMetrics, navRowHeightPx } from '@/utils/layout.uts'
-	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/utils/rewards.uts'
+	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/pages/reading/utils/rewards.uts'
 	import { fetchActivitySummary, claimReadingReward } from '@/api/activity.uts'
 	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t, tf } from '@/utils/i18n.uts'
 
 	// 词典注册（bookshelf 页文案 + 公共段）
-	import '@/utils/locales/bookshelf.uts'
+	import '@/pages/reading/utils/locales/bookshelf.uts'
 	import '@/utils/locales/common.uts'
 	import { useUserStore, hasMembershipRole } from '@/stores/user.uts'
 
 	// #ifdef WEB
-	import { webPickBooks } from '@/utils/webfs'
+	import { webPickBooks } from '@/pages/reading/utils/webfs'
 
 	// #endif
 

@@ -76,7 +76,7 @@
 		harmony: string
 	}
 
-	/** 各端格式支持表（与 utils/bookformats.uts 及各端阅读入口保持一致；文案随语言切换） */
+	/** 各端格式支持表（与 pages/reading/utils/bookformats.uts 及各端阅读入口保持一致；文案随语言切换） */
 	const formatRows = computed(() : FormatRow[] => {
 		const support = t('help.faqFormatCellSupport')
 		const plain = t('help.faqFormatCellPlain')

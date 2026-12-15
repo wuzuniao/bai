@@ -1,0 +1,1032 @@
+/**
+ * EPUB 导入解析（跨端唯一实现）
+ * --------------------------------------------------------------------------
+ * - ZIP 读取：App/小程序走 uni.getFileSystemManager().readZipEntry 按需读 entry（不整包解压）；
+ *   H5 走 vendor 的 JSZip（与 WebView 阅读页共用 static/vendor/epubjs/jszip.min.js）
+ * - 解析 container.xml → OPF → spine / nav.xhtml / toc.ncx，XHTML 转纯文本
+ * - 产出：目录（CatalogChapter[]，字符区间指向派生文本）+ 全文 + 与目录下标对齐的 spine href
+ * - 派生文本落盘 <id>.epub.txt（小程序文本模式与 WebView 失败兜底阅读）；原件 <id>.epub 保留
+ * - 固定版式仍允许导入：文本为空时目录退化为单章，由阅读页提示；DRM（encryption.xml）直接拒绝
+ */
+import type { CatalogChapter } from './bookcatalogDefs.ts'
+import type { LocalBook } from './booksDefs.ts'
+import type { EpubManifestItem, EpubMeta, EpubParseResult, EpubTocEntry } from './epubDefs.ts'
+import { splitChapterTitle, loadCachedCatalog, saveCatalogForBook } from './bookcatalog.uts'
+import { epubTextFilePath } from './bookpaths.uts'
+import { writeDerivedText, derivedTextExists } from './derivedtext.uts'
+import { EPUB_HREFS_PREFIX, EPUB_CFI_PREFIX, EPUB_FIXED_PREFIX } from './epubstore.uts'
+import { t, tf } from '@/utils/i18n'
+import './locales/epub.uts'
+// #ifdef WEB
+import { webFsGet } from './webfs'
+import { staticAssetUrl } from './webasset'
+// #endif
+
+/** EPUB 容器文件（规范固定路径） */
+const CONTAINER_PATH = 'META-INF/container.xml'
+/** 加密清单（存在即视为 DRM；P1 不做解密） */
+const ENCRYPTION_PATH = 'META-INF/encryption.xml'
+/** spine XHTML 批量读取条数（控制单次桥接内存峰值） */
+const SPINE_BATCH = 12
+/** href 列表内分隔符（正文不会出现） */
+const HREF_SEP = '\u0001'
+
+/** Unicode 码点 → 字符串（代理对需要手工拆分，UTS 无 String.fromCodePoint） */
+function codePointToString(code : number) : string {
+	if (code <= 0xFFFF) {
+		return String.fromCharCode(code)
+	}
+	const v = code - 0x10000
+	const hi = 0xD800 + (v >> 10)
+	const lo = 0xDC00 + (v & 0x3FF)
+	return String.fromCharCode(hi) + String.fromCharCode(lo)
+}
+
+/** 命名实体 → 文本（覆盖 EPUB 常见实体；未命中返回空串由调用方回退原文） */
+function entityValue(name : string) : string {
+	if (name == 'nbsp') {
+		return ' '
+	}
+	if (name == 'amp') {
+		return '&'
+	}
+	if (name == 'lt') {
+		return '<'
+	}
+	if (name == 'gt') {
+		return '>'
+	}
+	if (name == 'quot') {
+		return '"'
+	}
+	if (name == 'apos') {
+		return "'"
+	}
+	if (name == 'mdash') {
+		return '—'
+	}
+	if (name == 'ndash') {
+		return '–'
+	}
+	if (name == 'hellip') {
+		return '…'
+	}
+	if (name == 'ldquo') {
+		return '“'
+	}
+	if (name == 'rdquo') {
+		return '”'
+	}
+	if (name == 'lsquo') {
+		return '‘'
+	}
+	if (name == 'rsquo') {
+		return '’'
+	}
+	if (name == 'middot') {
+		return '·'
+	}
+	if (name == 'copy') {
+		return '©'
+	}
+	if (name == 'reg') {
+		return '®'
+	}
+	if (name == 'trade') {
+		return '™'
+	}
+	if (name == 'deg') {
+		return '°'
+	}
+	if (name == 'times') {
+		return '×'
+	}
+	if (name == 'divide') {
+		return '÷'
+	}
+	if (name == 'laquo') {
+		return '«'
+	}
+	if (name == 'raquo') {
+		return '»'
+	}
+	if (name == 'bull') {
+		return '•'
+	}
+	if (name == 'ensp') {
+		return ' '
+	}
+	if (name == 'emsp') {
+		return ' '
+	}
+	if (name == 'thinsp') {
+		return ' '
+	}
+	if (name.startsWith('#x') || name.startsWith('#X')) {
+		const code = parseInt(name.substring(2), 16)
+		if (code >= 0) {
+			return codePointToString(code)
+		}
+		return ''
+	}
+	if (name.startsWith('#')) {
+		const code = parseInt(name.substring(1))
+		if (code >= 0) {
+			return codePointToString(code)
+		}
+		return ''
+	}
+	return ''
+}
+
+/** XML/HTML 实体解码（数值 + 常见命名实体；未知实体保留 & 原文） */
+function decodeEntities(src : string) : string {
+	let out = ''
+	let i = 0
+	while (i < src.length) {
+		const lt = src.indexOf('&', i)
+		if (lt < 0) {
+			out += src.substring(i)
+			break
+		}
+		out += src.substring(i, lt)
+		const semi = src.indexOf(';', lt + 1)
+		if (semi < 0) {
+			out += src.substring(lt)
+			break
+		}
+		const name = src.substring(lt + 1, semi)
+		const rep = entityValue(name)
+		if (rep.length > 0) {
+			out += rep
+			i = semi + 1
+		} else {
+			out += '&'
+			i = lt + 1
+		}
+	}
+	return out
+}
+
+/** 去标签（保留文本，不做实体解码；注释一并剔除） */
+function stripTagsRaw(src : string) : string {
+	let s = src
+	s = s.replace(/<!--[\s\S]*?-->/gi, '')
+	s = s.replace(/<[^>]*>/g, '')
+	return s
+}
+
+/** 标签属性取值（单/双引号均可；未命中返回空串） */
+function attrOf(tag : string, name : string) : string {
+	const re = new RegExp(name + "\\s*=\\s*(\"([^\"]*)\"|'([^']*)')", 'i')
+	const m = re.exec(tag)
+	if (m == null) {
+		return ''
+	}
+	const v1 = m[2]
+	if (v1 != null) {
+		return v1
+	}
+	const v2 = m[3]
+	return v2 == null ? '' : v2
+}
+
+/** 目录标题清洗（去 NCX/nav 常见的页码引导符：如「第一章... 12」） */
+function cleanTocTitle(raw : string) : string {
+	let s = decodeEntities(stripTagsRaw(raw)).trim()
+	s = s.replace(/[.．·…]{2,}\s*\d+$/, '').trim()
+	return s
+}
+
+/** 标题比较用归一（忽略空格/全角空格差异，避免 TOC 标题与文档内标题重复成段） */
+function compactTitle(s : string) : string {
+	return s.replace(/[\s\u3000]+/g, '')
+}
+
+/** 路径所在目录（末尾带 /；无目录返回空串） */
+function dirOf(path : string) : string {
+	const i = path.lastIndexOf('/')
+	return i >= 0 ? path.substring(0, i + 1) : ''
+}
+
+/** 路径末段文件名 */
+function baseName(path : string) : string {
+	const i = path.lastIndexOf('/')
+	return i >= 0 ? path.substring(i + 1) : path
+}
+
+/** UTF-8 字节 → 字符串（%XX 路径解码用） */
+function utf8Decode(bytes : number[]) : string {
+	let out = ''
+	let i = 0
+	const n = bytes.length
+	while (i < n) {
+		const b = bytes[i]
+		if (b < 0x80) {
+			out += String.fromCharCode(b)
+			i += 1
+		} else if (b >= 0xC0 && b < 0xE0 && i + 1 < n) {
+			const b1 = bytes[i + 1]
+			out += String.fromCharCode(((b & 0x1F) << 6) | (b1 & 0x3F))
+			i += 2
+		} else if (b >= 0xE0 && b < 0xF0 && i + 2 < n) {
+			const b1 = bytes[i + 1]
+			const b2 = bytes[i + 2]
+			out += String.fromCharCode(((b & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F))
+			i += 3
+		} else if (b >= 0xF0 && i + 3 < n) {
+			const b1 = bytes[i + 1]
+			const b2 = bytes[i + 2]
+			const b3 = bytes[i + 3]
+			const cp = ((b & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+			out += codePointToString(cp)
+			i += 4
+		} else {
+			out += String.fromCharCode(b)
+			i += 1
+		}
+	}
+	return out
+}
+
+/** 百分号编码路径解码（EPUB 内 href 含中文/空格时必需） */
+function percentDecode(src : string) : string {
+	let out = ''
+	let i = 0
+	while (i < src.length) {
+		const ch = src.charAt(i)
+		if (ch == '%' && i + 2 < src.length) {
+			const bytes : number[] = []
+			let j = i
+			while (j + 2 < src.length && src.charAt(j) == '%') {
+				const v = parseInt(src.substring(j + 1, j + 3), 16)
+				if (!(v >= 0)) {
+					break
+				}
+				bytes.push(v)
+				j += 3
+			}
+			if (bytes.length > 0) {
+				out += utf8Decode(bytes)
+				i = j
+				continue
+			}
+		}
+		out += ch
+		i += 1
+	}
+	return out
+}
+
+/** 相对 href → zip 内完整路径（去 #fragment / ?query，解码百分号，归一 ./ 与 ../） */
+function resolvePath(baseDir : string, href : string) : string {
+	let p = href.trim()
+	const hash = p.indexOf('#')
+	if (hash >= 0) {
+		p = p.substring(0, hash)
+	}
+	const query = p.indexOf('?')
+	if (query >= 0) {
+		p = p.substring(0, query)
+	}
+	p = percentDecode(p)
+	const full = p.startsWith('/') ? p.substring(1) : baseDir + p
+	const parts = full.split('/')
+	const out : string[] = []
+	for (let i = 0; i < parts.length; i++) {
+		const seg = parts[i]
+		if (seg.length == 0 || seg == '.') {
+			continue
+		}
+		if (seg == '..') {
+			if (out.length > 0) {
+				out.pop()
+			}
+		} else {
+			out.push(seg)
+		}
+	}
+	return out.join('/')
+}
+
+/** XHTML → 段落行（块级标签换行、ruby 注音剔除、实体解码、空白归一；首行与章标题相同则去掉） */
+function htmlToTextLines(html : string, title : string) : string[] {
+	let s = html
+	s = s.replace(/<head\b[\s\S]*?<\/head>/gi, '\n')
+	s = s.replace(/<script\b[\s\S]*?<\/script>/gi, '\n')
+	s = s.replace(/<style\b[\s\S]*?<\/style>/gi, '\n')
+	s = s.replace(/<svg\b[\s\S]*?<\/svg>/gi, '\n')
+	s = s.replace(/<rt\b[\s\S]*?<\/rt>/gi, '')
+	s = s.replace(/<rp\b[\s\S]*?<\/rp>/gi, '')
+	s = s.replace(/<br\b[^>]*>/gi, '\n')
+	s = s.replace(/<hr\b[^>]*>/gi, '\n')
+	s = s.replace(/<\/(p|div|h[1-6]|li|blockquote|section|article|tr|pre|dd|dt|table|ul|ol)\s*>/gi, '\n')
+	s = s.replace(/<[^>]*>/g, '')
+	s = decodeEntities(s)
+	s = s.replace(/\r\n/g, '\n')
+	s = s.replace(/\r/g, '\n')
+	s = s.replace(/\u00a0/g, ' ')
+	s = s.replace(/[ \t]+/g, ' ')
+	const lines = s.split('\n')
+	const out : string[] = []
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i].trim()
+		if (line.length == 0) {
+			continue
+		}
+		out.push(line)
+	}
+	if (out.length > 0 && title.length > 0) {
+		if (compactTitle(out[0]) == compactTitle(title)) {
+			out.shift()
+		}
+	}
+	return out
+}
+
+/** 取文档内首个 h1~h6 文本（TOC 缺标题时兜底） */
+function firstHeadingText(html : string) : string {
+	const m = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/i.exec(html)
+	if (m == null) {
+		return ''
+	}
+	let s = decodeEntities(stripTagsRaw(m[1] ?? '')).trim()
+	if (s.length > 120) {
+		s = s.substring(0, 120)
+	}
+	return s
+}
+
+/** OPF manifest 条目解析 */
+function parseManifestItems(opf : string) : EpubManifestItem[] {
+	const items : EpubManifestItem[] = []
+	const re = /<item\b[^>]*>/gi
+	let m = re.exec(opf)
+	while (m != null) {
+		const tag = m[0] ?? ''
+		const href = attrOf(tag, 'href')
+		if (href.length > 0) {
+			items.push({
+				id: attrOf(tag, 'id'),
+				href: href,
+				mediaType: attrOf(tag, 'media-type'),
+				properties: attrOf(tag, 'properties')
+			} as EpubManifestItem)
+		}
+		m = re.exec(opf)
+	}
+	return items
+}
+
+/** manifest id → 条目（找不到返回 null） */
+function findManifestById(items : EpubManifestItem[], id : string) : EpubManifestItem | null {
+	for (let i = 0; i < items.length; i++) {
+		if (items[i].id == id) {
+			return items[i]
+		}
+	}
+	return null
+}
+
+/** spine 阅读顺序（已解析为 zip 内完整路径；linear="no" 跳过） */
+function parseSpineHrefs(opf : string, opfDir : string, manifest : EpubManifestItem[]) : string[] {
+	const refs : string[] = []
+	const re = /<itemref\b[^>]*>/gi
+	let m = re.exec(opf)
+	while (m != null) {
+		const tag = m[0] ?? ''
+		const idref = attrOf(tag, 'idref')
+		const linear = attrOf(tag, 'linear')
+		if (idref.length > 0 && linear != 'no') {
+			const item = findManifestById(manifest, idref)
+			if (item != null) {
+				refs.push(resolvePath(opfDir, item!.href))
+			}
+		}
+		m = re.exec(opf)
+	}
+	return refs
+}
+
+/** nav.xhtml 目录（EPUB3；按文档顺序平铺） */
+function parseNavToc(navHtml : string, navPath : string) : EpubTocEntry[] {
+	const out : EpubTocEntry[] = []
+	let block = ''
+	const m = /<nav\b[^>]*epub:type\s*=\s*["'][^"']*toc[^"']*["'][^>]*>([\s\S]*?)<\/nav>/i.exec(navHtml)
+	if (m != null) {
+		block = m[1] ?? ''
+	}
+	if (block.length == 0) {
+		const m2 = /<nav\b[^>]*>([\s\S]*?)<\/nav>/i.exec(navHtml)
+		if (m2 != null) {
+			block = m2[1] ?? ''
+		}
+	}
+	if (block.length == 0) {
+		return out
+	}
+	const re = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+	let a = re.exec(block)
+	while (a != null) {
+		const href = a[1] ?? ''
+		const title = cleanTocTitle(a[2] ?? '')
+		if (href.length > 0 && title.length > 0) {
+			out.push({ title: title, href: resolvePath(dirOf(navPath), href) } as EpubTocEntry)
+		}
+		a = re.exec(block)
+	}
+	return out
+}
+
+/** toc.ncx 目录（EPUB2；navLabel + content 顺序配对，嵌套结构同样按文档顺序平铺） */
+function parseNcxToc(ncx : string, ncxPath : string) : EpubTocEntry[] {
+	const out : EpubTocEntry[] = []
+	const re = /<navLabel\b[^>]*>[\s\S]*?<text\b[^>]*>([\s\S]*?)<\/text>[\s\S]*?<\/navLabel>\s*<content\b[^>]*src\s*=\s*["']([^"']+)["']/gi
+	let m = re.exec(ncx)
+	while (m != null) {
+		const title = cleanTocTitle(m[1] ?? '')
+		const href = m[2] ?? ''
+		if (title.length > 0 && href.length > 0) {
+			out.push({ title: title, href: resolvePath(dirOf(ncxPath), href) } as EpubTocEntry)
+		}
+		m = re.exec(ncx)
+	}
+	return out
+}
+
+/** 按 zip 内完整路径查目录标题（精确 → 后缀 → 同名文件兜底） */
+function lookupTocTitle(entries : EpubTocEntry[], fullPath : string) : string {
+	for (let i = 0; i < entries.length; i++) {
+		if (entries[i].href == fullPath && entries[i].title.length > 0) {
+			return entries[i].title
+		}
+	}
+	for (let i = 0; i < entries.length; i++) {
+		const h = entries[i].href
+		if (entries[i].title.length > 0 && (h.endsWith('/' + fullPath) || fullPath.endsWith('/' + h))) {
+			return entries[i].title
+		}
+	}
+	const base = baseName(fullPath)
+	for (let i = 0; i < entries.length; i++) {
+		if (entries[i].title.length > 0 && baseName(entries[i].href) == base) {
+			return entries[i].title
+		}
+	}
+	return ''
+}
+
+/** 取元数据标签文本（dc:title / dc:creator） */
+function metaText(xml : string, tag : string) : string {
+	const re = new RegExp('<' + tag + '\\b[^>]*>([\\s\\S]*?)<\\/' + tag + '>', 'i')
+	const m = re.exec(xml)
+	if (m == null) {
+		return ''
+	}
+	return decodeEntities(stripTagsRaw(m[1] ?? '')).trim()
+}
+
+// ==================== ZIP 读取层 ====================
+
+// #ifdef WEB
+/** JSZip 全局对象（UMD 加载后挂 window.JSZip） */
+let jszipLib : any | null = null
+/** 进行中的脚本加载（并发复用） */
+let jszipLoading : Promise<any> | null = null
+
+/** 按需加载 vendor 的 JSZip（与 WebView 阅读页共用同一份静态资源） */
+function loadJSZip() : Promise<any> {
+	const cached = jszipLib
+	if (cached != null) {
+		return Promise.resolve(cached)
+	}
+	const pending = jszipLoading
+	if (pending != null) {
+		return pending
+	}
+	jszipLoading = new Promise<any>((resolve, reject) => {
+		const script = document.createElement('script')
+		// 站点根拼地址：页面相对解析会落到 /h5/pages/reading/static/…（命中 SPA 回退页），见 pages/reading/utils/webasset.uts
+		script.src = staticAssetUrl('epub/epubjs/jszip.min.js')
+		script.onload = () => {
+			const lib = (window as any).JSZip
+			if (lib == null) {
+				reject(new Error(t('epub.readFail')))
+				return
+			}
+			jszipLib = lib
+			resolve(lib)
+		}
+		script.onerror = () => {
+			reject(new Error(t('epub.readFail')))
+		}
+		document.head.appendChild(script)
+	})
+	return jszipLoading
+}
+
+/** 当前已打开的 zip（同一本书解析期间复用，避免重复读整包） */
+let webZipKey = ''
+let webZipInst : any | null = null
+
+/** 释放 H5 解析期的 zip 内存（导入/恢复完成后调用，避免整包与解压结果长期驻留） */
+export function clearEpubWebCache() : void {
+	webZipKey = ''
+	webZipInst = null
+}
+
+/** H5：读取整包字节后用 JSZip 打开 */
+async function ensureWebZip(filePath : string) : Promise<any> {
+	const cached = webZipInst
+	if (webZipKey == filePath && cached != null) {
+		return cached
+	}
+	const lib = await loadJSZip()
+	const buf = await webFsGet(filePath)
+	if (buf == null) {
+		throw new Error(t('epub.readFail'))
+	}
+	const zip = new lib()
+	const loaded = await zip.loadAsync(buf)
+	webZipKey = filePath
+	webZipInst = loaded
+	return loaded as any
+}
+// #endif
+
+// #ifndef WEB
+/**
+ * readZipEntry 结果按 entry 路径取值。
+ * 平台边界：小程序返回普通对象（键为 entry 路径，无 Map.get；微信 devtools 2.02 实测），
+ * App 端为 Map（uni 类型声明）。差异收口在此，调用方不感知。
+ */
+function zipEntryOf(entries : Map<string, ZipFileItem>, path : string) : ZipFileItem | null {
+	// #ifdef MP-WEIXIN
+	const plain = entries as any
+	const raw = plain[path]
+	if (raw == null) {
+		return null
+	}
+	return raw as ZipFileItem
+	// #endif
+	// #ifndef MP-WEIXIN
+	return entries.get(path)
+	// #endif
+}
+
+/** App/小程序：readZipEntry 批量读取（encoding=utf-8 直接拿字符串） */
+function readZipEntries(filePath : string, entries : string[]) : Promise<Map<string, string>> {
+	return new Promise<Map<string, string>>((resolve, reject) => {
+		if (entries.length == 0) {
+			resolve(new Map<string, string>())
+			return
+		}
+		// 平台边界：readZipEntry 的 entries 元素类型为 EntryItem，此处按同构对象构造
+		const items : EntryItem[] = []
+		for (let i = 0; i < entries.length; i++) {
+			items.push({ path: entries[i], encoding: 'utf-8' } as EntryItem)
+		}
+		uni.getFileSystemManager().readZipEntry({
+			filePath: filePath,
+			entries: items,
+			success: (res) => {
+				// 回调内异常若不接住，Promise 永不落定（开书会一直卡在「正在打开」）
+				try {
+					const out = new Map<string, string>()
+					for (let i = 0; i < entries.length; i++) {
+						const p = entries[i]
+						const item = zipEntryOf(res.entries, p)
+						if (item == null) {
+							continue
+						}
+						const data = item.data
+						if (typeof data == 'string') {
+							out.set(p, data as string)
+						} else if (data != null) {
+							// 个别端可能忽略 encoding 返回 ArrayBuffer：按 UTF-8 自行解码，避免丢章
+							const bytes = new Uint8Array(data as ArrayBuffer)
+							const nums : number[] = []
+							for (let k = 0; k < bytes.length; k++) {
+								nums.push(bytes[k])
+							}
+							out.set(p, utf8Decode(nums))
+						} else {
+							out.set(p, '')
+						}
+					}
+					resolve(out)
+				} catch (e) {
+					reject(e instanceof Error ? e : new Error(t('epub.readFail')))
+				}
+			},
+			fail: (err) => {
+				reject(new Error(err.errMsg))
+			}
+		})
+	})
+}
+// #endif
+
+/** 批量读取 entry 文本（缺失 entry 不视为整体失败：批量失败后退化为逐个读取并吞掉单条错误）。
+ *  DOCX 解析（docxparse.uts）复用同一 ZIP 读取能力，避免各写一份 readZipEntry/JSZip 分支。 */
+export async function readEntriesText(filePath : string, entries : string[]) : Promise<Map<string, string>> {
+	const out = new Map<string, string>()
+	if (entries.length == 0) {
+		return out
+	}
+	// #ifdef WEB
+	const zip = await ensureWebZip(filePath)
+	for (let i = 0; i < entries.length; i++) {
+		const p = entries[i]
+		const f = zip.file(p)
+		if (f == null) {
+			out.set(p, '')
+			continue
+		}
+		const s = await f.async('string')
+		out.set(p, s == null ? '' : s as string)
+	}
+	return out
+	// #endif
+	// #ifndef WEB
+	try {
+		const map = await readZipEntries(filePath, entries)
+		for (let i = 0; i < entries.length; i++) {
+			out.set(entries[i], map.get(entries[i]) ?? '')
+		}
+	} catch (e) {
+		for (let i = 0; i < entries.length; i++) {
+			try {
+				const one = await readZipEntries(filePath, [entries[i]])
+				out.set(entries[i], one.get(entries[i]) ?? '')
+			} catch (e2) {
+				out.set(entries[i], '')
+			}
+		}
+	}
+	return out
+	// #endif
+}
+
+/** 单 entry 文本（缺失/读取失败返回空串） */
+async function readEntryText(filePath : string, entry : string) : Promise<string> {
+	const map = await readEntriesText(filePath, [entry])
+	return map.get(entry) ?? ''
+}
+
+// ==================== 派生数据存储 ====================
+
+/** 保存 spine href 列表（与目录下标一一对齐；opfDir 用于把 WebView 回传的相对 href 解析回完整路径） */
+export function saveEpubHrefs(bookId : number, opfDir : string, hrefs : string[]) : void {
+	try {
+		uni.setStorageSync(EPUB_HREFS_PREFIX + bookId, opfDir + '\n' + hrefs.join(HREF_SEP))
+	} catch (e) {
+		// 存储失败只影响 WebView 进度映射，不阻塞导入
+	}
+}
+
+/** 读取 href 映射原文（opfDir \n href1 \u0001 href2 ...） */
+function loadHrefsRaw(bookId : number) : string {
+	try {
+		const stored = uni.getStorageSync(EPUB_HREFS_PREFIX + bookId)
+		return typeof stored == 'string' ? stored as string : ''
+	} catch (e) {
+		return ''
+	}
+}
+
+/** OPF 目录（href 解析基准；无映射返回空串） */
+export function loadEpubOpfDir(bookId : number) : string {
+	const raw = loadHrefsRaw(bookId)
+	const idx = raw.indexOf('\n')
+	return idx >= 0 ? raw.substring(0, idx) : ''
+}
+
+/** spine href 列表（与目录下标对齐） */
+export function loadEpubHrefs(bookId : number) : string[] {
+	const raw = loadHrefsRaw(bookId)
+	const idx = raw.indexOf('\n')
+	if (idx < 0 || idx + 1 >= raw.length) {
+		return [] as string[]
+	}
+	const body = raw.substring(idx + 1)
+	if (body.length == 0) {
+		return [] as string[]
+	}
+	return body.split(HREF_SEP)
+}
+
+/** 把 WebView 回传的 href 解析为 zip 内完整路径 */
+export function resolveEpubHref(bookId : number, href : string) : string {
+	const opfDir = loadEpubOpfDir(bookId)
+	let h = href.trim()
+	const hash = h.indexOf('#')
+	if (hash >= 0) {
+		h = h.substring(0, hash)
+	}
+	if (opfDir.length > 0 && h.startsWith(opfDir)) {
+		return h
+	}
+	return resolvePath(opfDir, h)
+}
+
+/** WebView 当前 href → 目录下标（精确 → 同名文件兜底；无映射返回 -1） */
+export function epubChapterIndexForHref(bookId : number, href : string) : number {
+	const list = loadEpubHrefs(bookId)
+	if (list.length == 0 || href.length == 0) {
+		return -1
+	}
+	const full = resolveEpubHref(bookId, href)
+	for (let i = 0; i < list.length; i++) {
+		if (list[i] == full) {
+			return i
+		}
+	}
+	const base = baseName(full)
+	for (let i = 0; i < list.length; i++) {
+		if (baseName(list[i]) == base) {
+			return i
+		}
+	}
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].endsWith('/' + full) || full.endsWith('/' + list[i])) {
+			return i
+		}
+	}
+	return -1
+}
+
+/** 目录下标 → epub.js display 可用的相对 href（相对 OPF 目录） */
+export function epubChapterHref(bookId : number, index : number) : string {
+	const list = loadEpubHrefs(bookId)
+	if (index < 0 || index >= list.length) {
+		return ''
+	}
+	const opfDir = loadEpubOpfDir(bookId)
+	const full = list[index]
+	if (opfDir.length > 0 && full.startsWith(opfDir)) {
+		return full.substring(opfDir.length)
+	}
+	return full
+}
+
+/** 固定版式标记（仅用于给文本模式提示） */
+export function saveEpubFixedLayout(bookId : number, fixed : boolean) : void {
+	try {
+		uni.setStorageSync(EPUB_FIXED_PREFIX + bookId, fixed ? '1' : '0')
+	} catch (e) {
+		// 忽略
+	}
+}
+
+/** 是否固定版式（无标记按 false） */
+export function isEpubFixedLayout(bookId : number) : boolean {
+	try {
+		const stored = uni.getStorageSync(EPUB_FIXED_PREFIX + bookId)
+		return typeof stored == 'string' && (stored as string) == '1'
+	} catch (e) {
+		return false
+	}
+}
+
+/** 本地 CFI（同端精确恢复；不参与云端同步） */
+export function saveEpubCfi(bookId : number, cfi : string) : void {
+	try {
+		uni.setStorageSync(EPUB_CFI_PREFIX + bookId, cfi)
+	} catch (e) {
+		// 忽略
+	}
+}
+
+/** 读取本地 CFI（无记录返回空串） */
+export function loadEpubCfi(bookId : number) : string {
+	try {
+		const stored = uni.getStorageSync(EPUB_CFI_PREFIX + bookId)
+		return typeof stored == 'string' ? stored as string : ''
+	} catch (e) {
+		return ''
+	}
+}
+
+// ==================== 解析主流程 ====================
+
+/** 解析 EPUB 文件：返回元数据、目录、全文与 href 列表（不写盘） */
+export async function parseEpubFile(filePath : string, bookTitle : string) : Promise<EpubParseResult> {
+	const container = await readEntryText(filePath, CONTAINER_PATH)
+	if (container.length == 0) {
+		throw new Error(t('epub.invalid'))
+	}
+	const rootMatch = /<rootfile\b[^>]*full-path\s*=\s*["']([^"']+)["']/i.exec(container)
+	if (rootMatch == null) {
+		throw new Error(t('epub.invalid'))
+	}
+	const opfPath = resolvePath('', rootMatch[1] ?? '')
+	if (opfPath.length == 0) {
+		throw new Error(t('epub.invalid'))
+	}
+	// DRM：存在加密清单即拒绝（P1 不做解密；字体混淆类也一并拒绝，避免误读乱码）
+	const encryption = await readEntryText(filePath, ENCRYPTION_PATH)
+	if (encryption.length > 0) {
+		throw new Error(t('epub.drm'))
+	}
+	const opf = await readEntryText(filePath, opfPath)
+	if (opf.length == 0) {
+		throw new Error(t('epub.invalid'))
+	}
+	const opfDir = dirOf(opfPath)
+	const manifest = parseManifestItems(opf)
+	const spineHrefs = parseSpineHrefs(opf, opfDir, manifest)
+	if (spineHrefs.length == 0) {
+		throw new Error(t('epub.invalid'))
+	}
+	// 目录：EPUB3 nav 优先，EPUB2 toc.ncx 兜底
+	let toc : EpubTocEntry[] = []
+	let navItem : EpubManifestItem | null = null
+	let ncxItem : EpubManifestItem | null = null
+	for (let i = 0; i < manifest.length; i++) {
+		const item = manifest[i]
+		const media = item.mediaType.toLowerCase()
+		if (navItem == null && item.properties.indexOf('nav') >= 0 && media.indexOf('xhtml') >= 0) {
+			navItem = item
+		}
+		if (ncxItem == null && media.indexOf('dtbncx') >= 0) {
+			ncxItem = item
+		}
+	}
+	if (navItem != null) {
+		const navPath = resolvePath(opfDir, navItem!.href)
+		const navHtml = await readEntryText(filePath, navPath)
+		if (navHtml.length > 0) {
+			toc = parseNavToc(navHtml, navPath)
+		}
+	}
+	if (toc.length == 0 && ncxItem != null) {
+		const ncxPath = resolvePath(opfDir, ncxItem!.href)
+		const ncx = await readEntryText(filePath, ncxPath)
+		if (ncx.length > 0) {
+			toc = parseNcxToc(ncx, ncxPath)
+		}
+	}
+	// spine XHTML 分批读取（去重后按批拿文本）
+	const unique : string[] = []
+	for (let i = 0; i < spineHrefs.length; i++) {
+		if (unique.indexOf(spineHrefs[i]) < 0) {
+			unique.push(spineHrefs[i])
+		}
+	}
+	const htmlMap = new Map<string, string>()
+	let batchStart = 0
+	while (batchStart < unique.length) {
+		const batch : string[] = []
+		const batchEnd = Math.min(batchStart + SPINE_BATCH, unique.length)
+		for (let i = batchStart; i < batchEnd; i++) {
+			batch.push(unique[i])
+		}
+		const res = await readEntriesText(filePath, batch)
+		for (let i = 0; i < batch.length; i++) {
+			htmlMap.set(batch[i], res.get(batch[i]) ?? '')
+		}
+		batchStart = batchEnd
+	}
+	// 逐 spine 项提取段落与标题（序章判定需先知道首个目录项位置，故先收集再组装）
+	const spineParas : string[][] = []
+	const spineTitles : string[] = []
+	for (let i = 0; i < spineHrefs.length; i++) {
+		const full = spineHrefs[i]
+		const html = htmlMap.get(full) ?? ''
+		if (html.length == 0) {
+			spineParas.push([] as string[])
+			spineTitles.push('')
+			continue
+		}
+		const tocTitle = lookupTocTitle(toc, full)
+		const heading = firstHeadingText(html)
+		let title = tocTitle.length > 0 ? tocTitle : heading
+		if (title.length == 0) {
+			title = tf('epub.chapterFallback', [(i + 1).toString()])
+		}
+		spineParas.push(htmlToTextLines(html, title))
+		spineTitles.push(title)
+	}
+	// 序章：目录首个条目之前的 spine 内容（标题页/版权页等）合并为一章；无目录项时不生成
+	let firstTocIdx = -1
+	for (let i = 0; i < spineHrefs.length; i++) {
+		if (lookupTocTitle(toc, spineHrefs[i]).length > 0) {
+			firstTocIdx = i
+			break
+		}
+	}
+	// 组装全文 + 目录（章节区间从标题行之后开始，与 TXT 目录口径一致）
+	let text = ''
+	const chapters : CatalogChapter[] = []
+	const hrefs : string[] = []
+	if (firstTocIdx > 0) {
+		const preParas : string[] = []
+		let preHref = ''
+		for (let i = 0; i < firstTocIdx; i++) {
+			const paras = spineParas[i]
+			if (paras.length > 0 && preHref.length == 0) {
+				preHref = spineHrefs[i]
+			}
+			for (let k = 0; k < paras.length; k++) {
+				preParas.push(paras[k])
+			}
+		}
+		if (preParas.length > 0) {
+			const label = t('bookparse.preface')
+			text += label + '\n'
+			const from = text.length
+			for (let k = 0; k < preParas.length; k++) {
+				text += preParas[k] + '\n'
+			}
+			const to = text.length
+			chapters.push({
+				title: label,
+				label: label,
+				contentTitle: label,
+				preface: true,
+				from: from,
+				to: to
+			} as CatalogChapter)
+			// 序章 href 取首个有正文的前置 spine 项：原版 WebView 的目录跳转据此定位
+			hrefs.push(preHref)
+		}
+	}
+	for (let i = 0; i < spineHrefs.length; i++) {
+		// 已并入序章的前置 spine 项跳过
+		if (firstTocIdx > 0 && i < firstTocIdx) {
+			continue
+		}
+		const paras = spineParas[i]
+		if (paras.length == 0) {
+			continue
+		}
+		const title = spineTitles[i]
+		text += title + '\n'
+		const from = text.length
+		for (let k = 0; k < paras.length; k++) {
+			text += paras[k] + '\n'
+		}
+		const to = text.length
+		const parts = splitChapterTitle(title)
+		chapters.push({
+			title: parts.raw,
+			label: parts.label,
+			contentTitle: parts.contentTitle,
+			preface: false,
+			from: from,
+			to: to
+		} as CatalogChapter)
+		hrefs.push(spineHrefs[i])
+	}
+	if (chapters.length == 0) {
+		// 固定版式/图片书：文本为空也保留单章，WebView 仍可原版渲染；文本模式由页面提示
+		chapters.push({
+			title: bookTitle,
+			label: bookTitle,
+			contentTitle: bookTitle,
+			preface: false,
+			from: 0,
+			to: 0
+		} as CatalogChapter)
+	}
+	const metaTitle = metaText(opf, 'dc:title')
+	const meta : EpubMeta = {
+		title: metaTitle.length > 0 ? metaTitle : bookTitle,
+		author: metaText(opf, 'dc:creator'),
+		opfDir: opfDir,
+		fixedLayout: opf.indexOf('pre-paginated') >= 0
+	} as EpubMeta
+	return { meta: meta, chapters: chapters, text: text, hrefs: hrefs } as EpubParseResult
+}
+
+/** 保存 EPUB 派生数据（派生文本 + 目录缓存 + href 映射 + 固定版式标记；导入/云恢复共用） */
+export async function saveEpubDerived(bookId : number, fileSize : number, parsed : EpubParseResult) : Promise<void> {
+	await writeDerivedText(epubTextFilePath(bookId), parsed.text)
+	saveCatalogForBook(bookId, fileSize, parsed.chapters)
+	saveEpubHrefs(bookId, parsed.meta.opfDir, parsed.hrefs)
+	saveEpubFixedLayout(bookId, parsed.meta.fixedLayout)
+	// #ifdef WEB
+	clearEpubWebCache()
+	// #endif
+}
+
+/**
+ * 保障 EPUB 派生文本就绪（文本模式/兜底阅读入口调用）：
+ * 已存在直接返回路径；缺失则解析原件生成（云恢复后首次打开、离线迁移后首次打开）。
+ */
+export async function ensureEpubText(book : LocalBook) : Promise<string> {
+	const path = epubTextFilePath(book.id)
+	if (await derivedTextExists(path)) {
+		// 目录缓存可能因存储清理/超限缺失：小目录书重解析补齐，避免文本模式退回 TXT 标题正则
+		if (book.chapterCount > 8000 || loadCachedCatalog(book.id, book.size, book.chapterCount) != null) {
+			return path
+		}
+	}
+	if (book.path.length == 0) {
+		throw new Error(t('epub.textFail'))
+	}
+	const parsed = await parseEpubFile(book.path, book.title)
+	await saveEpubDerived(book.id, book.size, parsed)
+	return path
+}

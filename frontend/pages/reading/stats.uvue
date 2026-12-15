@@ -194,13 +194,13 @@
 	import PageShell from '@/components/common/PageShell.uvue'
 	import { fetchReadingReport, fetchReadingRanking } from '@/api/reading.uts'
 	import { hasAccessToken } from '@/utils/request.uts'
-	import { loadBooks, exportPendingSessionRows } from '@/utils/books.uts'
-	import { fmtMinuteCount } from '@/utils/rewards.uts'
+	import { loadBooks, exportPendingSessionRows } from '@/pages/reading/utils/books.uts'
+	import { fmtMinuteCount } from '@/pages/reading/utils/rewards.uts'
 	import { countCachedNotes } from '@/utils/readerTypes.uts'
 	// i18n：本页 v-for 变量名 t 与取词函数冲突，取词函数别名 tr
 	import { t as tr, tf } from '@/utils/i18n.uts'
 	// 词典注册（stats 页文案 + 公共段）
-	import '@/utils/locales/stats.uts'
+	import '@/pages/reading/utils/locales/stats.uts'
 	import '@/utils/locales/common.uts'
 
 	type PeriodTab = {

@@ -24,15 +24,15 @@
 	 * - 进度口径：目录下标（与文本模式共用）+ 百分比；CFI 仅本地保存用于同端精确恢复
 	 */
 
-	import type { LocalBook } from '@/utils/booksDefs.ts'
-	import { findBook, saveWebReaderProgress, createReadingClock } from '@/utils/books.uts'
-	import { epubChapterIndexForHref, saveEpubCfi } from '@/utils/epub.uts'
-	import { buildEpubReaderSrc, injectEpubBytes } from '@/utils/epubweb.uts'
+	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
+	import { findBook, saveWebReaderProgress, createReadingClock } from '@/pages/reading/utils/books.uts'
+	import { epubChapterIndexForHref, saveEpubCfi } from '@/pages/reading/utils/epub.uts'
+	import { buildEpubReaderSrc, injectEpubBytes } from '@/pages/reading/utils/epubweb.uts'
 	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n'
-	import '@/utils/locales/epub.uts'
-	import '@/utils/locales/reader.uts'
-	import '@/utils/locales/bookshelf.uts'
+	import '@/pages/reading/utils/locales/epub.uts'
+	import '@/pages/reading/utils/locales/reader.uts'
+	import '@/pages/reading/utils/locales/bookshelf.uts'
 	// #ifdef APP-HARMONY
 	// 鸿蒙 web-view 的消息通道：注入式 __uniapp_x_ 代理在本机 runtime 不可用（原生查不到注册对象），
 	// 改用 ArkWeb WebMessagePort 双向通道（网页侧在 window message 里取 event.ports[0]）

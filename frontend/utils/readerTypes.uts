@@ -705,6 +705,38 @@ export function loadBookshelfStyle() : string {
 	return 'plain'
 }
 
+/**
+ * 云端偏好应用到本地缓存（App 启动调用）：
+ * bookshelfStyle → bookshelf_style；阅读设置四项 → reader_settings + reader_font。
+ * 键名与既有读取方（bookshelf 页 / SettingsPanel / ReaderControl）保持不变，本地读取零改动。
+ * 置于本模块（而非阅读分包的 books.uts）：App.uvue 只依赖主包模块，避免把整条书架/书籍工具链拉回主包
+ */
+export function applyCloudPreferences(prefs : UTSJSONObject | null) : void {
+	if (prefs == null) {
+		return
+	}
+	const style = prefs.getString('bookshelfStyle')
+	if (style == 'plain' || style == 'photo') {
+		uni.setStorageSync('bookshelf_style', style)
+	}
+	const fontSize = prefs.getNumber('fontSize')
+	const pageTurn = prefs.getString('pageTurn')
+	const theme = prefs.getString('theme')
+	const fontKey = prefs.getString('fontKey')
+	if (fontSize != null || pageTurn != null || theme != null || fontKey != null) {
+		const cur = loadSettings()
+		const next = {} as UTSJSONObject
+		next['fontSize'] = fontSize ?? cur.fontSize
+		next['pageTurn'] = pageTurn ?? cur.pageTurn
+		next['theme'] = theme ?? cur.theme
+		next['fontKey'] = fontKey ?? cur.fontKey
+		uni.setStorageSync(SETTINGS_STORAGE_KEY, JSON.stringify(next))
+		if (fontKey != null) {
+			uni.setStorageSync('reader_font', fontKey)
+		}
+	}
+}
+
 /** 读取本地划线记录（当前书籍缓存；空/未锁书/损坏容错返回空表） */
 export function loadUnderlines() : UnderlineEntry[] {
 	const key = bookScopedKey(UNDERLINE_STORAGE_KEY)

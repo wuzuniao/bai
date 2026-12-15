@@ -1,0 +1,83 @@
+/**
+ * Markdown WebView 桥接（App 端把 markdown 文本注入网页；H5 端网页自行读 IndexedDB）
+ * --------------------------------------------------------------------------
+ * - 初始进度（目录下标/百分比/书名）经 URL query 传入，避免依赖 H5 端不支持的 evalJS
+ * - H5 阅读页地址按站点根拼接（见 pages/reading/utils/webasset.uts）
+ * - App 端文本注入：整文本按 131072 字符分块，JSON.stringify 转义后 evalJS（window.__mdChunk/__mdDone），
+ *   避免 base64 与 GBK 二次解码（编码识别已由 bookparse.readTextFile 统一完成）
+ * - 网页回传消息协议与 EPUB 阅读页一致（鸿蒙 WebMessagePort / __uniapp_x_ / parent.postMessage）
+ */
+import type { LocalBook } from './booksDefs.ts'
+import { encodeQueryValue } from './utf8.uts'
+import { t } from '@/utils/i18n'
+import './locales/md.uts'
+// #ifdef WEB
+import { staticAssetUrl } from './webasset'
+// #endif
+
+/** 单次 evalJS 注入的字符数（对齐 EPUB 的 131072 块口径） */
+const INJECT_CHUNK_CHARS = 131072
+/** 每次让出事件循环前连续注入的块数 */
+const INJECT_BURST = 8
+
+/** 构建 WebView 阅读页地址（mode: app / h5；书名、进度与系统安全区经 query 传入） */
+export function buildMdReaderSrc(book : LocalBook, mode : string) : string {
+	// App 端 web-view 铺满全屏（Android 15 强制 edge-to-edge）：状态栏/手势条高度随 query 下发，
+	// 网页据此给正文与控制栏留出安全区（H5 端该值恒 0，由浏览器 env() 自行处理）
+	const win = uni.getWindowInfo()
+	const insetTop = Math.round(win.statusBarHeight)
+	const insetBottom = Math.round(win.safeAreaInsets.bottom)
+	const query = 'bookId=' + book.id.toString() + '&mode=' + mode
+		+ '&chapter=' + book.lastChapter.toString()
+		+ '&percent=' + book.lastPercent.toString()
+		+ '&title=' + encodeQueryValue(book.title)
+		+ '&insetTop=' + insetTop.toString()
+		+ '&insetBottom=' + insetBottom.toString()
+	// #ifdef WEB
+	return staticAssetUrl('md/reader.html?' + query)
+	// #endif
+	// #ifndef WEB
+	return '/static/md/reader.html?' + query
+	// #endif
+}
+
+/** App 端把 markdown 文本注入 web-view 网页（window.__mdChunk / __mdDone 由 md/reader.html 提供） */
+export function injectMdText(webview : UniWebViewElement, text : string) : Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		const total = text.length == 0 ? 0 : Math.ceil(text.length / INJECT_CHUNK_CHARS)
+		if (total == 0) {
+			// 空文件交给网页报错，避免在这里静默成功
+			try {
+				webview.evalJS('window.__mdDone()')
+				resolve()
+			} catch (e) {
+				reject(new Error(t('md.readFail')))
+			}
+			return
+		}
+		let index = 0
+		// 局部 function 声明（不能写成 const 箭头：Kotlin val 初始化期不可见，递归调用报找不到名称）
+		function step() : void {
+			try {
+				for (let n = 0; n < INJECT_BURST && index < total; n++) {
+					const start = index * INJECT_CHUNK_CHARS
+					const end = Math.min(start + INJECT_CHUNK_CHARS, text.length)
+					const part = text.substring(start, end)
+					webview.evalJS('window.__mdChunk(' + JSON.stringify(part) + ')')
+					index += 1
+				}
+				if (index < total) {
+					setTimeout(() : void => {
+						step()
+					}, 0)
+					return
+				}
+				webview.evalJS('window.__mdDone()')
+				resolve()
+			} catch (e) {
+				reject(new Error(t('md.openFail')))
+			}
+		}
+		step()
+	})
+}

@@ -1,0 +1,1473 @@
+// MOBI / AZW3(KF8) 解析（纯 UTS，全端可用；微信文本模式 / App 与 H5 失败兜底 / 导入登记与云恢复共用）
+// --------------------------------------------------------------------------
+// 算法参照 foliate-js mobi.js（MIT，见 static/kindle/vendor/FOLIATE-LICENSE）移植为无 DOM 实现：
+// - PDB 记录表 → PALMDOC/MOBI/EXTH 头 → 无压缩 / PalmDOC / HUFF-CDIC 解压 → 正文记录按 latin1 字节串拼接
+// - MOBI6 按 <mbp:pagebreak> 分节；KF8 按 SKEL/FRAG 索引重组骨架+片段（分节口径与 mobi.js 一致，
+//   保证文本模式章节下标与富文本阅读页节下标对齐）
+// - 每节 HTML 转纯文本行 + 标题（目录标题 / 首个标题标签 / 兜底「第 N 章」），产出派生文本与目录
+// - 仅支持无 DRM 文件：加密标志（PalmDOC header encryption）非 0 直接抛 kindle.drm；不做任何解密
+// - 派生文本落盘 <id>.kindle.txt（微信文本模式与失败兜底阅读）；原件 <id>.mobi/<id>.azw3 保留用于云同步与富文本页
+import type { LocalBook } from './booksDefs.ts'
+import type { CatalogChapter } from './bookcatalogDefs.ts'
+import type { KindleMeta, KindleParseResult } from './kindleparseDefs.ts'
+import { splitChapterTitle, loadCachedCatalog, saveCatalogForBook } from './bookcatalog.uts'
+import { kindleTextFilePath } from './bookpaths.uts'
+import { writeDerivedText, derivedTextExists } from './derivedtext.uts'
+import { t, tf } from '@/utils/i18n'
+import './locales/kindle.uts'
+// #ifdef WEB
+import { webFsGet } from './webfs'
+// #endif
+
+type VarLenResult = {
+	value: number
+	length: number
+}
+
+type HuffEntry = {
+	found: boolean
+	codeLength: number
+	value: number
+}
+
+type HuffTables = {
+	table1: HuffEntry[]
+	table2First: number[]
+	table2Value: number[]
+	dictValue: number[][]
+	dictDecompressed: boolean[]
+}
+
+type KindleHeaderState = {
+	compression: number
+	numTextRecords: number
+	encryption: number
+	encoding: number
+	version: number
+	huffcdic: number
+	numHuffcdic: number
+	trailingFlags: number
+	indx: number
+	boundary: number
+	author: string
+	frag: number
+	skel: number
+}
+
+type IndexEntry = {
+	name: string
+	tagMap: Map<number, number[]>
+}
+
+type IndexData = {
+	table: IndexEntry[]
+	cncx: Map<number, string>
+}
+
+type Kf8Skeleton = {
+	numFrag: number
+	offset: number
+	length: number
+}
+
+type Kf8Fragment = {
+	insertOffset: number
+	index: number
+	offset: number
+	length: number
+}
+
+type SectionText = {
+	title: string
+	lines: string[]
+}
+
+/** CP1252 0x80-0x9F 扩展码位（0=未定义，按原字节码位处理） */
+const CP1252_EXTRA : number[] = [
+	0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+	0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
+]
+
+// ==================== 二进制读取（大端；均为只读访问，不创建可写 TypedArray） ====================
+
+function u8At(bytes : Uint8Array, off : number, limit : number) : number {
+	if (off < 0 || off >= limit || off >= bytes.length) {
+		return 0
+	}
+	return bytes[off] & 0xFF
+}
+
+function u16At(bytes : Uint8Array, off : number, limit : number) : number {
+	return u8At(bytes, off, limit) * 256 + u8At(bytes, off + 1, limit)
+}
+
+function u32At(bytes : Uint8Array, off : number, limit : number) : number {
+	return u8At(bytes, off, limit) * 16777216 + u8At(bytes, off + 1, limit) * 65536
+		+ u8At(bytes, off + 2, limit) * 256 + u8At(bytes, off + 3, limit)
+}
+
+function asciiAt(bytes : Uint8Array, off : number, limit : number, text : string) : boolean {
+	if (off < 0 || off + text.length > limit || off + text.length > bytes.length) {
+		return false
+	}
+	for (let i = 0; i < text.length; i++) {
+		if ((bytes[off + i] & 0xFF) != (text.charCodeAt(i) ?? 0)) {
+			return false
+		}
+	}
+	return true
+}
+
+/** 文件字节区间 → latin1 字节串（每字符 1 字节，保留字节偏移语义） */
+function latin1FromBytes(bytes : Uint8Array, start : number, end : number) : string {
+	let s = ''
+	const e = end > bytes.length ? bytes.length : end
+	for (let i = start; i < e; i++) {
+		s += String.fromCharCode(bytes[i] & 0xFF)
+	}
+	return s
+}
+
+function codesFromRange(bytes : Uint8Array, start : number, end : number) : number[] {
+	const codes : number[] = []
+	const e = end > bytes.length ? bytes.length : end
+	for (let i = start; i < e; i++) {
+		codes.push(bytes[i] & 0xFF)
+	}
+	return codes
+}
+
+function latin1FromCodes(codes : number[]) : string {
+	let s = ''
+	for (let i = 0; i < codes.length; i++) {
+		s += String.fromCharCode(codes[i])
+	}
+	return s
+}
+
+// ==================== 文本编码（手写解码，规避鸿蒙 TextDecoder 忽略 encoding） ====================
+
+function codePointToString(code : number) : string {
+	if (code <= 0xFFFF) {
+		return String.fromCharCode(code)
+	}
+	const v = code - 0x10000
+	return String.fromCharCode(0xD800 + (v >> 10)) + String.fromCharCode(0xDC00 + (v & 0x3FF))
+}
+
+/** UTF-8 解码（输入为 latin1 字节串的 [start, end) 区间） */
+function decodeUtf8Latin1(s : string, start : number, end : number) : string {
+	const parts : string[] = []
+	let i = start
+	while (i < end) {
+		const b0 = (s.charCodeAt(i) ?? 0) & 0xFF
+		if (b0 < 0x80) {
+			let j = i + 1
+			while (j < end && ((s.charCodeAt(j) ?? 0) & 0xFF) < 0x80) {
+				j++
+			}
+			parts.push(s.substring(i, j))
+			i = j
+			continue
+		}
+		if (b0 >= 0xC2 && b0 <= 0xDF && i + 1 < end) {
+			const b1 = (s.charCodeAt(i + 1) ?? 0) & 0xFF
+			if ((b1 & 0xC0) == 0x80) {
+				parts.push(String.fromCharCode(((b0 & 0x1F) << 6) | (b1 & 0x3F)))
+				i += 2
+				continue
+			}
+		} else if (b0 >= 0xE0 && b0 <= 0xEF && i + 2 < end) {
+			const b1 = (s.charCodeAt(i + 1) ?? 0) & 0xFF
+			const b2 = (s.charCodeAt(i + 2) ?? 0) & 0xFF
+			if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+				parts.push(String.fromCharCode(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)))
+				i += 3
+				continue
+			}
+		} else if (b0 >= 0xF0 && b0 <= 0xF4 && i + 3 < end) {
+			const b1 = (s.charCodeAt(i + 1) ?? 0) & 0xFF
+			const b2 = (s.charCodeAt(i + 2) ?? 0) & 0xFF
+			const b3 = (s.charCodeAt(i + 3) ?? 0) & 0xFF
+			if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+				const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+				parts.push(codePointToString(cp))
+				i += 4
+				continue
+			}
+		}
+		parts.push('\uFFFD')
+		i += 1
+	}
+	return parts.join('')
+}
+
+function cp1252Code(code : number) : number {
+	if (code >= 0x80 && code <= 0x9F) {
+		const mapped = CP1252_EXTRA[code - 0x80] ?? 0
+		return mapped > 0 ? mapped : code
+	}
+	return code
+}
+
+/** windows-1252 解码（输入为 latin1 字节串的 [start, end) 区间） */
+function decodeCp1252Latin1(s : string, start : number, end : number) : string {
+	const parts : string[] = []
+	let i = start
+	while (i < end) {
+		const code = (s.charCodeAt(i) ?? 0) & 0xFF
+		if (code < 0x80) {
+			let j = i + 1
+			while (j < end && ((s.charCodeAt(j) ?? 0) & 0xFF) < 0x80) {
+				j++
+			}
+			parts.push(s.substring(i, j))
+			i = j
+			continue
+		}
+		parts.push(String.fromCharCode(cp1252Code(code)))
+		i += 1
+	}
+	return parts.join('')
+}
+
+/** 按 MOBI encoding 字段解码 latin1 字节串区间（65001=utf-8，其余按 windows-1252） */
+function decodeLatin1Text(s : string, start : number, end : number, encoding : number) : string {
+	if (encoding == 65001) {
+		return decodeUtf8Latin1(s, start, end)
+	}
+	return decodeCp1252Latin1(s, start, end)
+}
+
+// ==================== HTML 实体与纯文本化 ====================
+
+function entityValue(name : string) : string {
+	if (name == 'nbsp' || name == 'ensp' || name == 'emsp' || name == 'thinsp') {
+		return ' '
+	}
+	if (name == 'amp') {
+		return '&'
+	}
+	if (name == 'lt') {
+		return '<'
+	}
+	if (name == 'gt') {
+		return '>'
+	}
+	if (name == 'quot') {
+		return '"'
+	}
+	if (name == 'apos') {
+		return "'"
+	}
+	if (name == 'mdash') {
+		return '—'
+	}
+	if (name == 'ndash') {
+		return '–'
+	}
+	if (name == 'hellip') {
+		return '…'
+	}
+	if (name == 'ldquo') {
+		return '“'
+	}
+	if (name == 'rdquo') {
+		return '”'
+	}
+	if (name == 'lsquo') {
+		return '‘'
+	}
+	if (name == 'rsquo') {
+		return '’'
+	}
+	if (name == 'middot') {
+		return '·'
+	}
+	if (name == 'copy') {
+		return '©'
+	}
+	if (name == 'reg') {
+		return '®'
+	}
+	if (name == 'trade') {
+		return '™'
+	}
+	if (name == 'deg') {
+		return '°'
+	}
+	if (name == 'times') {
+		return '×'
+	}
+	if (name == 'divide') {
+		return '÷'
+	}
+	if (name == 'laquo') {
+		return '«'
+	}
+	if (name == 'raquo') {
+		return '»'
+	}
+	if (name == 'bull') {
+		return '•'
+	}
+	if (name == 'plusmn') {
+		return '±'
+	}
+	if (name == 'sect') {
+		return '§'
+	}
+	if (name == 'para') {
+		return '¶'
+	}
+	if (name == 'euro') {
+		return '€'
+	}
+	if (name == 'pound') {
+		return '£'
+	}
+	if (name == 'yen') {
+		return '¥'
+	}
+	if (name == 'cent') {
+		return '¢'
+	}
+	if (name == 'frac12') {
+		return '½'
+	}
+	if (name == 'frac14') {
+		return '¼'
+	}
+	if (name == 'frac34') {
+		return '¾'
+	}
+	if (name == 'sup2') {
+		return '²'
+	}
+	if (name == 'sup3') {
+		return '³'
+	}
+	if (name == 'micro') {
+		return 'µ'
+	}
+	if (name.startsWith('#x') || name.startsWith('#X')) {
+		const code = parseInt(name.substring(2), 16)
+		if (!isNaN(code) && code > 0 && code <= 0x10FFFF) {
+			return codePointToString(code)
+		}
+		return ''
+	}
+	if (name.startsWith('#')) {
+		const code = parseInt(name.substring(1))
+		if (!isNaN(code) && code > 0 && code <= 0x10FFFF) {
+			return codePointToString(code)
+		}
+		return ''
+	}
+	return ''
+}
+
+/** XML/HTML 实体解码（数值 + 常见命名实体；未知实体保留 & 原文） */
+function decodeEntities(src : string) : string {
+	let out = ''
+	let i = 0
+	while (i < src.length) {
+		const lt = src.indexOf('&', i)
+		if (lt < 0) {
+			out += src.substring(i)
+			break
+		}
+		out += src.substring(i, lt)
+		const semi = src.indexOf(';', lt + 1)
+		if (semi < 0 || semi - lt > 32) {
+			out += '&'
+			i = lt + 1
+			continue
+		}
+		const name = src.substring(lt + 1, semi)
+		const rep = entityValue(name)
+		if (rep.length > 0) {
+			out += rep
+			i = semi + 1
+		} else {
+			out += '&'
+			i = lt + 1
+		}
+	}
+	return out
+}
+
+/** 去标签（注释一并剔除） */
+function stripTagsRaw(src : string) : string {
+	let s = src
+	s = s.replace(/<!--[\s\S]*?-->/gi, '')
+	s = s.replace(/<[^>]*>/g, '')
+	return s
+}
+
+/** 标签属性取值（单/双引号或无引号；未命中返回空串） */
+function attrOf(tag : string, name : string) : string {
+	const re = new RegExp(name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", 'i')
+	const m = re.exec(tag)
+	if (m == null) {
+		return ''
+	}
+	const v1 = m[1]
+	if (v1 != null) {
+		return v1
+	}
+	const v2 = m[2]
+	if (v2 != null) {
+		return v2
+	}
+	const v3 = m[3]
+	return v3 == null ? '' : v3
+}
+
+/** 标题比较用归一（忽略空格/全角空格差异，避免标题行与正文首行重复） */
+function compactTitle(s : string) : string {
+	return s.replace(/[\s\u3000]+/g, '')
+}
+
+/** 标题文本清洗：去标签 / 解码实体 / 空白归一 / 截断（单行，避免破坏目录缓存分隔符） */
+function cleanTitleText(raw : string) : string {
+	let s = decodeEntities(stripTagsRaw(raw))
+	s = s.replace(/[\r\n\t\u0000\u0001]+/g, ' ')
+	s = s.replace(/[ ]{2,}/g, ' ')
+	s = s.trim()
+	if (s.length > 80) {
+		s = s.substring(0, 80).trim()
+	}
+	return s
+}
+
+/** 章节 HTML → 段落文本行（块级标签断行、去 head/script/style/svg、去 ruby 注音、解码实体；首行与章标题相同则去掉） */
+function htmlToTextLines(html : string, title : string) : string[] {
+	let s = html
+	s = s.replace(/<!--[\s\S]*?-->/g, '')
+	s = s.replace(/<head\b[\s\S]*?<\/head>/gi, '\n')
+	s = s.replace(/<script\b[\s\S]*?<\/script>/gi, '\n')
+	s = s.replace(/<style\b[\s\S]*?<\/style>/gi, '\n')
+	s = s.replace(/<svg\b[\s\S]*?<\/svg>/gi, '\n')
+	s = s.replace(/<rt\b[\s\S]*?<\/rt>/gi, '')
+	s = s.replace(/<rp\b[\s\S]*?<\/rp>/gi, '')
+	s = s.replace(/<br\b[^>]*>/gi, '\n')
+	s = s.replace(/<hr\b[^>]*>/gi, '\n')
+	s = s.replace(/<\/(p|div|h[1-6]|li|blockquote|section|article|tr|pre|dd|dt|table|ul|ol|figure|figcaption)\s*>/gi, '\n')
+	s = s.replace(/<[^>]*>/g, '')
+	s = decodeEntities(s)
+	s = s.replace(/\r\n/g, '\n')
+	s = s.replace(/\r/g, '\n')
+	s = s.replace(/\u00A0/g, ' ')
+	s = s.replace(/[\t ]+/g, ' ')
+	const rawLines = s.split('\n')
+	const lines : string[] = []
+	for (let i = 0; i < rawLines.length; i++) {
+		const line = rawLines[i].trim()
+		if (line.length > 0) {
+			lines.push(line)
+		}
+	}
+	if (lines.length > 0 && title.length > 0 && compactTitle(lines[0]) == compactTitle(title)) {
+		lines.shift()
+	}
+	return lines
+}
+
+/** 首个标题标签文本（无则空串） */
+function firstHeadingText(html : string) : string {
+	const re = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/i
+	const m = re.exec(html)
+	if (m == null) {
+		return ''
+	}
+	return cleanTitleText(m[1] ?? '')
+}
+
+/** 单节标题与正文：目录标题 > 首个标题标签 > 兜底标题 */
+function titleAndLinesFromHtml(html : string, tocTitle : string, fallbackTitle : string, isSingle : boolean, bookTitle : string) : SectionText {
+	let title = cleanTitleText(tocTitle)
+	if (title.length == 0) {
+		title = firstHeadingText(html)
+	}
+	if (title.length == 0) {
+		title = isSingle ? cleanTitleText(bookTitle) : cleanTitleText(fallbackTitle)
+	}
+	if (title.length == 0) {
+		title = cleanTitleText(fallbackTitle)
+	}
+	const lines = htmlToTextLines(html, title)
+	return { title: title, lines: lines } as SectionText
+}
+
+// ==================== 解压（无压缩 / PalmDOC / HUFF-CDIC） ====================
+
+function countBitsSetNum(x : number) : number {
+	let v = Math.floor(x)
+	let count = 0
+	while (v > 0) {
+		if (v % 2 == 1) {
+			count += 1
+		}
+		v = Math.floor(v / 2)
+	}
+	return count
+}
+
+function countUnsetEndNum(x : number) : number {
+	let v = Math.floor(x)
+	let count = 0
+	while (v > 0 && v % 2 == 0) {
+		v = Math.floor(v / 2)
+		count += 1
+	}
+	return count
+}
+
+/** 去除文本记录尾部附加条目（mobi.js #removeTrailingEntries 同口径），返回裁剪后的结束偏移 */
+function trimmedRecordEnd(bytes : Uint8Array, start : number, end : number, numTrailing : number, multibyte : boolean) : number {
+	let curEnd = end > bytes.length ? bytes.length : end
+	if (curEnd <= start) {
+		return start
+	}
+	for (let n = 0; n < numTrailing; n++) {
+		let vStart = curEnd - 4
+		if (vStart < start) {
+			vStart = start
+		}
+		let value = 0
+		for (let i = vStart; i < curEnd; i++) {
+			const b = bytes[i] & 0xFF
+			if ((b & 0x80) != 0) {
+				value = 0
+			}
+			value = value * 128 + (b & 0x7F)
+		}
+		curEnd -= value
+		if (curEnd < start) {
+			curEnd = start
+		}
+	}
+	if (multibyte && curEnd > start) {
+		const last = bytes[curEnd - 1] & 0xFF
+		const len = (last & 3) + 1
+		curEnd -= len
+		if (curEnd < start) {
+			curEnd = start
+		}
+	}
+	return curEnd
+}
+
+function textRecordEnd(bytes : Uint8Array, start : number, end : number, trailingFlags : number) : number {
+	const multibyte = Math.floor(trailingFlags) % 2 == 1
+	const numTrailing = countBitsSetNum(Math.floor(trailingFlags / 2))
+	return trimmedRecordEnd(bytes, start, end, numTrailing, multibyte)
+}
+
+/** PalmDOC LZ77 解压为 latin1 字节串 */
+function decompressPalmDocToLatin1(bytes : Uint8Array, start : number, end : number) : string {
+	let out = ''
+	let i = start
+	while (i < end) {
+		const byte = bytes[i] & 0xFF
+		if (byte == 0) {
+			out += '\u0000'
+			i += 1
+		} else if (byte <= 8) {
+			const n = byte
+			for (let k = 1; k <= n; k++) {
+				if (i + k < end) {
+					out += String.fromCharCode(bytes[i + k] & 0xFF)
+				}
+			}
+			i += n + 1
+		} else if (byte <= 0x7F) {
+			out += String.fromCharCode(byte)
+			i += 1
+		} else if (byte <= 0xBF) {
+			if (i + 1 >= end) {
+				break
+			}
+			const second = bytes[i + 1] & 0xFF
+			const pair = byte * 256 + second
+			const distance = Math.floor((pair % 16384) / 8)
+			const length = (pair % 8) + 3
+			if (distance > 0 && distance <= out.length) {
+				for (let k = 0; k < length; k++) {
+					out += out.charAt(out.length - distance)
+				}
+			}
+			i += 2
+		} else {
+			out += ' ' + String.fromCharCode(byte ^ 0x80)
+			i += 1
+		}
+	}
+	return out
+}
+
+/** 从 codes 位流读取从 bit 位置起的 32 位窗口（mobi.js read32Bits 的无 BigInt 等价实现） */
+function read32BitsCodes(codes : number[], from : number) : number {
+	const startByte = Math.floor(from / 8)
+	const end = from + 32
+	const endByte = Math.floor(end / 8)
+	let bits = 0
+	for (let i = startByte; i <= endByte; i++) {
+		const b = i >= 0 && i < codes.length ? codes[i] : 0
+		bits = bits * 256 + b
+	}
+	const shift = 8 - (end % 8)
+	const shifted = Math.floor(bits / Math.pow(2, shift))
+	return shifted % 4294967296
+}
+
+/** HUFF/CDIC 字典解压（递归结果缓存回 dictValue / dictDecompressed） */
+function huffDecompressCodes(input : number[], huff : HuffTables) : number[] {
+	const output : number[] = []
+	const bitLength = input.length * 8
+	let i = 0
+	let guard = 0
+	while (i < bitLength) {
+		guard += 1
+		if (guard > bitLength + 16) {
+			break
+		}
+		const bits = read32BitsCodes(input, i)
+		const topByte = Math.floor(bits / 16777216)
+		const entry = huff.table1[topByte]
+		let codeLength = entry.codeLength
+		let value = entry.value
+		if (!entry.found) {
+			while (codeLength < 32 && Math.floor(bits / Math.pow(2, 32 - codeLength)) < huff.table2First[codeLength]) {
+				codeLength += 1
+			}
+			if (codeLength >= 32) {
+				break
+			}
+			value = huff.table2Value[codeLength]
+		}
+		i += codeLength
+		if (i > bitLength) {
+			break
+		}
+		const code = value - Math.floor(bits / Math.pow(2, 32 - codeLength))
+		if (code < 0 || code >= huff.dictValue.length) {
+			break
+		}
+		let result = huff.dictValue[code]
+		if (!huff.dictDecompressed[code]) {
+			result = huffDecompressCodes(result, huff)
+			huff.dictValue[code] = result
+			huff.dictDecompressed[code] = true
+		}
+		for (let k = 0; k < result.length; k++) {
+			output.push(result[k])
+		}
+	}
+	return output
+}
+
+/** 构建 HUFF/CDIC 码表与字典（记录下标相对 startRecord） */
+function buildHuffTables(bytes : Uint8Array, recOffsets : number[], recEnds : number[], startRecord : number, huffcdic : number, numHuffcdic : number) : HuffTables {
+	const recAbs = startRecord + huffcdic
+	if (recAbs < 0 || recAbs >= recOffsets.length) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const recStart = recOffsets[recAbs]
+	const recEnd = recEnds[recAbs]
+	if (!asciiAt(bytes, recStart, recEnd, 'HUFF')) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const offset1 = u32At(bytes, recStart + 8, recEnd)
+	const offset2 = u32At(bytes, recStart + 12, recEnd)
+	const table1 : HuffEntry[] = []
+	for (let i = 0; i < 256; i++) {
+		const x = u32At(bytes, recStart + offset1 + i * 4, recEnd)
+		const found = Math.floor(x / 128) % 2 == 1
+		const codeLen = x % 32
+		const val = Math.floor(x / 256)
+		table1.push({ found: found, codeLength: codeLen, value: val } as HuffEntry)
+	}
+	const table2First : number[] = []
+	const table2Value : number[] = []
+	for (let i = 0; i <= 32; i++) {
+		table2First.push(0)
+		table2Value.push(0)
+	}
+	for (let i = 1; i <= 32; i++) {
+		const off = recStart + offset2 + (i - 1) * 8
+		table2First[i] = u32At(bytes, off, recEnd)
+		table2Value[i] = u32At(bytes, off + 4, recEnd)
+	}
+	const dictValue : number[][] = []
+	const dictDecompressed : boolean[] = []
+	for (let i = 1; i < numHuffcdic; i++) {
+		const abs = startRecord + huffcdic + i
+		if (abs < 0 || abs >= recOffsets.length) {
+			break
+		}
+		const cStart = recOffsets[abs]
+		const cEnd = recEnds[abs]
+		if (!asciiAt(bytes, cStart, cEnd, 'CDIC')) {
+			throw new Error(t('kindle.invalid'))
+		}
+		const cdicLen = u32At(bytes, cStart + 4, cEnd)
+		const numEntries = u32At(bytes, cStart + 8, cEnd)
+		const codeLength = u32At(bytes, cStart + 12, cEnd)
+		let n = Math.pow(2, codeLength)
+		const remain = numEntries - dictValue.length
+		if (n > remain) {
+			n = remain
+		}
+		if (n < 0) {
+			n = 0
+		}
+		const base = cStart + cdicLen
+		for (let k = 0; k < n; k++) {
+			const entryOffset = u16At(bytes, base + k * 2, cEnd)
+			const x = u16At(bytes, base + entryOffset, cEnd)
+			const length = x % 32768
+			const decompressed = Math.floor(x / 32768) % 2 == 1
+			const val : number[] = []
+			for (let q = 0; q < length; q++) {
+				val.push(u8At(bytes, base + entryOffset + 2 + q, cEnd))
+			}
+			dictValue.push(val)
+			dictDecompressed.push(decompressed)
+		}
+	}
+	return {
+		table1: table1,
+		table2First: table2First,
+		table2Value: table2Value,
+		dictValue: dictValue,
+		dictDecompressed: dictDecompressed
+	} as HuffTables
+}
+
+/** 取一条文本记录（相对下标 i：绝对记录 = startRecord + 1 + i）解压为 latin1 字节串；越界返回空串 */
+function loadTextRecordLatin1(bytes : Uint8Array, recOffsets : number[], recEnds : number[], startRecord : number, headers : KindleHeaderState, index : number, huff : HuffTables | null) : string {
+	const abs = startRecord + 1 + index
+	if (abs < 0 || abs >= recOffsets.length) {
+		return ''
+	}
+	const start = recOffsets[abs]
+	const end = textRecordEnd(bytes, start, recEnds[abs], headers.trailingFlags)
+	if (end <= start) {
+		return ''
+	}
+	if (headers.compression == 1) {
+		return latin1FromBytes(bytes, start, end)
+	}
+	if (headers.compression == 2) {
+		return decompressPalmDocToLatin1(bytes, start, end)
+	}
+	if (headers.compression == 17480 && huff != null) {
+		const codes = codesFromRange(bytes, start, end)
+		return latin1FromCodes(huffDecompressCodes(codes, huff!))
+	}
+	return ''
+}
+
+function loadAllTextRecordsLatin1(bytes : Uint8Array, recOffsets : number[], recEnds : number[], startRecord : number, headers : KindleHeaderState) : string {
+	let huff : HuffTables | null = null
+	if (headers.compression == 17480) {
+		huff = buildHuffTables(bytes, recOffsets, recEnds, startRecord, headers.huffcdic, headers.numHuffcdic)
+	}
+	const parts : string[] = []
+	for (let i = 0; i < headers.numTextRecords; i++) {
+		const abs = startRecord + 1 + i
+		if (abs >= recOffsets.length) {
+			break
+		}
+		parts.push(loadTextRecordLatin1(bytes, recOffsets, recEnds, startRecord, headers, i, huff))
+	}
+	return parts.join('')
+}
+
+// ==================== INDX/TAGX 索引解析（SKEL / FRAG / NCX 共用） ====================
+
+function getVarLenAt(bytes : Uint8Array, start : number, end : number, pos : number) : VarLenResult {
+	let value = 0
+	let length = 0
+	for (let i = 0; i < 4; i++) {
+		const idx = pos + i
+		if (idx >= end) {
+			break
+		}
+		const b = bytes[idx] & 0xFF
+		value = value * 128 + (b & 0x7F)
+		length += 1
+		if ((b & 0x80) != 0) {
+			break
+		}
+	}
+	return { value: value, length: length } as VarLenResult
+}
+
+function tagValuesOf(tagMap : Map<number, number[]>, key : number) : number[] {
+	const arr = tagMap.get(key)
+	return arr != null ? arr : ([] as number[])
+}
+
+function firstTagValue(tagMap : Map<number, number[]>, key : number, idx : number) : number {
+	const arr = tagValuesOf(tagMap, key)
+	if (idx < 0 || idx >= arr.length) {
+		return -1
+	}
+	return arr[idx]
+}
+
+/** 解析 INDX 索引（含 TAGX 控制字节与 CNCX 字符串表），返回全部条目与字符串表 */
+function getIndexData(bytes : Uint8Array, recOffsets : number[], recEnds : number[], startRecord : number, indxIndex : number) : IndexData {
+	const firstAbs = startRecord + indxIndex
+	if (firstAbs < 0 || firstAbs >= recOffsets.length) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const firstStart = recOffsets[firstAbs]
+	const firstEnd = recEnds[firstAbs]
+	if (!asciiAt(bytes, firstStart, firstEnd, 'INDX')) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const indxLength = u32At(bytes, firstStart + 4, firstEnd)
+	const indxNumRecords = u32At(bytes, firstStart + 24, firstEnd)
+	const indxEncoding = u32At(bytes, firstStart + 28, firstEnd)
+	const indxNumCncx = u32At(bytes, firstStart + 52, firstEnd)
+	const tagxStart = firstStart + indxLength
+	if (!asciiAt(bytes, tagxStart, firstEnd, 'TAGX')) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const tagxLength = u32At(bytes, tagxStart + 4, firstEnd)
+	const numControlBytes = u32At(bytes, tagxStart + 8, firstEnd)
+	const numTags = Math.floor((tagxLength - 12) / 4)
+	const tagIds : number[] = []
+	const tagNumValues : number[] = []
+	const tagMasks : number[] = []
+	const tagEnds : number[] = []
+	for (let i = 0; i < numTags; i++) {
+		const off = tagxStart + 12 + i * 4
+		tagIds.push(u8At(bytes, off, firstEnd))
+		tagNumValues.push(u8At(bytes, off + 1, firstEnd))
+		tagMasks.push(u8At(bytes, off + 2, firstEnd))
+		tagEnds.push(u8At(bytes, off + 3, firstEnd))
+	}
+	// CNCX 字符串表（每块 0x10000 个槽位，索引 = 块偏移 + 块内字节位置）
+	const cncx = new Map<number, string>()
+	let cncxRecordOffset = 0
+	for (let i = 0; i < indxNumCncx; i++) {
+		const abs = startRecord + indxIndex + indxNumRecords + i + 1
+		if (abs < 0 || abs >= recOffsets.length) {
+			break
+		}
+		const rStart = recOffsets[abs]
+		const rEnd = recEnds[abs]
+		let pos = rStart
+		while (pos < rEnd) {
+			const index = pos - rStart
+			const vl = getVarLenAt(bytes, rStart, rEnd, pos)
+			if (vl.length == 0) {
+				break
+			}
+			pos += vl.length
+			if (pos + vl.value > rEnd) {
+				break
+			}
+			const latin = latin1FromBytes(bytes, pos, pos + vl.value)
+			cncx.set(cncxRecordOffset + index, decodeLatin1Text(latin, 0, latin.length, indxEncoding))
+			pos += vl.value
+		}
+		cncxRecordOffset += 0x10000
+	}
+	const table : IndexEntry[] = []
+	for (let i = 0; i < indxNumRecords; i++) {
+		const abs = startRecord + indxIndex + 1 + i
+		if (abs < 0 || abs >= recOffsets.length) {
+			break
+		}
+		const rStart = recOffsets[abs]
+		const rEnd = recEnds[abs]
+		if (!asciiAt(bytes, rStart, rEnd, 'INDX')) {
+			throw new Error(t('kindle.invalid'))
+		}
+		const rIdxt = u32At(bytes, rStart + 20, rEnd)
+		const rNumRecords = u32At(bytes, rStart + 24, rEnd)
+		for (let j = 0; j < rNumRecords; j++) {
+			const offsetOffset = rStart + rIdxt + 4 + 2 * j
+			const entryOffset = u16At(bytes, offsetOffset, rEnd)
+			const entryStart = rStart + entryOffset
+			const nameLen = u8At(bytes, entryStart, rEnd)
+			const nameLatin = latin1FromBytes(bytes, entryStart + 1, entryStart + 1 + nameLen)
+			const name = decodeLatin1Text(nameLatin, 0, nameLatin.length, indxEncoding)
+			const startPos = entryStart + 1 + nameLen
+			let controlByteIndex = 0
+			let pos = startPos + numControlBytes
+			const tagTag : number[] = []
+			const tagCount : number[] = []
+			const tagBytes : number[] = []
+			const tagNumVals : number[] = []
+			for (let t = 0; t < numTags; t++) {
+				if (tagEnds[t] % 2 == 1) {
+					controlByteIndex += 1
+					continue
+				}
+				const cbOff = startPos + controlByteIndex
+				const controlVal = u8At(bytes, cbOff, rEnd)
+				const mask = tagMasks[t]
+				const value = controlVal & mask
+				if (value == mask) {
+					if (countBitsSetNum(mask) > 1) {
+						const vl = getVarLenAt(bytes, rStart, rEnd, pos)
+						tagTag.push(tagIds[t])
+						tagCount.push(-1)
+						tagBytes.push(vl.value)
+						tagNumVals.push(tagNumValues[t])
+						pos += vl.length
+					} else {
+						tagTag.push(tagIds[t])
+						tagCount.push(1)
+						tagBytes.push(0)
+						tagNumVals.push(tagNumValues[t])
+					}
+				} else {
+					const shift = countUnsetEndNum(mask)
+					tagTag.push(tagIds[t])
+					tagCount.push(Math.floor(value / Math.pow(2, shift)))
+					tagBytes.push(0)
+					tagNumVals.push(tagNumValues[t])
+				}
+			}
+			const tagMap = new Map<number, number[]>()
+			for (let t = 0; t < tagTag.length; t++) {
+				const values : number[] = []
+				if (tagCount[t] >= 0) {
+					const total = tagCount[t] * tagNumVals[t]
+					for (let k = 0; k < total; k++) {
+						if (pos >= rEnd) {
+							break
+						}
+						const vl = getVarLenAt(bytes, rStart, rEnd, pos)
+						if (vl.length == 0) {
+							break
+						}
+						values.push(vl.value)
+						pos += vl.length
+					}
+				} else {
+					let count = 0
+					while (count < tagBytes[t]) {
+						if (pos >= rEnd) {
+							break
+						}
+						const vl = getVarLenAt(bytes, rStart, rEnd, pos)
+						if (vl.length == 0) {
+							break
+						}
+						values.push(vl.value)
+						pos += vl.length
+						count += vl.length
+					}
+				}
+				tagMap.set(tagTag[t], values)
+			}
+			table.push({ name: name, tagMap: tagMap } as IndexEntry)
+		}
+	}
+	return { table: table, cncx: cncx } as IndexData
+}
+
+// ==================== 章节组装 ====================
+
+/** 追加一章：正文写入 text（标题行 + 段落行），记录目录区间（from 从标题行之后起，与 EPUB/TXT 口径一致） */
+function appendChapter(chapters : CatalogChapter[], currentText : string, title : string, lines : string[]) : string {
+	let text = currentText
+	text += title + '\n'
+	const from = text.length
+	for (let i = 0; i < lines.length; i++) {
+		text += lines[i] + '\n'
+	}
+	const to = text.length
+	const parts = splitChapterTitle(title)
+	chapters.push({
+		title: parts.raw,
+		label: parts.label,
+		contentTitle: parts.contentTitle,
+		preface: false,
+		from: from,
+		to: to
+	} as CatalogChapter)
+	return text
+}
+
+// ==================== MOBI6（KF7）解析 ====================
+
+/** 解析 MOBI6 目录（guide reference[type~toc] → 目录页 a[filepos] 标题 → 节下标），写入 tocTitles */
+function fillMobi6TocTitles(bytes : Uint8Array, raw : string, starts : number[], ends : number[], encoding : number, tocTitles : string[]) {
+	if (starts.length == 0) {
+		return
+	}
+	const sec0Html = decodeLatin1Text(raw, starts[0], ends[0], encoding)
+	const refRe = /<reference\b[^>]*>/gi
+	let tocFilepos = -1
+	let m = refRe.exec(sec0Html)
+	while (m != null) {
+		const tag = m[0] ?? ''
+		const type = attrOf(tag, 'type')
+		if (type.indexOf('toc') >= 0) {
+			const fp = attrOf(tag, 'filepos')
+			const num = parseInt(fp)
+			if (!isNaN(num)) {
+				tocFilepos = num
+				break
+			}
+		}
+		m = refRe.exec(sec0Html)
+	}
+	if (tocFilepos < 0) {
+		return
+	}
+	let tocSec = -1
+	for (let i = 0; i < ends.length; i++) {
+		if (ends[i] > tocFilepos) {
+			tocSec = i
+			break
+		}
+	}
+	if (tocSec < 0) {
+		return
+	}
+	const tocHtml = decodeLatin1Text(raw, starts[tocSec], ends[tocSec], encoding)
+	const aRe = /<a\b[^>]*filepos\s*=\s*['"]?(\d+)[^>]*>([\s\S]*?)<\/a>/gi
+	let a = aRe.exec(tocHtml)
+	while (a != null) {
+		const num = parseInt(a[1] ?? '')
+		if (!isNaN(num)) {
+			let secIdx = -1
+			for (let i = 0; i < ends.length; i++) {
+				if (ends[i] > num) {
+					secIdx = i
+					break
+				}
+			}
+			if (secIdx >= 0 && secIdx < tocTitles.length && tocTitles[secIdx].length == 0) {
+				const label = cleanTitleText(a[2] ?? '')
+				if (label.length > 0) {
+					tocTitles[secIdx] = label
+				}
+			}
+		}
+		a = aRe.exec(tocHtml)
+	}
+}
+
+function parseMobi6(bytes : Uint8Array, recOffsets : number[], recEnds : number[], startRecord : number, headers : KindleHeaderState, bookTitle : string) : KindleParseResult {
+	if (headers.numTextRecords <= 0) {
+		throw new Error(t('kindle.empty'))
+	}
+	const raw = loadAllTextRecordsLatin1(bytes, recOffsets, recEnds, startRecord, headers)
+	if (raw.length == 0) {
+		throw new Error(t('kindle.empty'))
+	}
+	// 分节：与 mobi.js 同口径（[0] + 每个 <mbp:pagebreak> 匹配下标，各节区间含自身起始 pagebreak 标签）
+	const starts : number[] = [0]
+	const re = /<\s*(?:mbp:)?pagebreak[^>]*>/gi
+	let m = re.exec(raw)
+	while (m != null) {
+		starts.push(m.index)
+		m = re.exec(raw)
+	}
+	const sectionCount = starts.length
+	const ends : number[] = []
+	for (let i = 0; i < sectionCount; i++) {
+		ends.push(i + 1 < sectionCount ? starts[i + 1] : raw.length)
+	}
+	const tocTitles : string[] = []
+	for (let i = 0; i < sectionCount; i++) {
+		tocTitles.push('')
+	}
+	try {
+		fillMobi6TocTitles(bytes, raw, starts, ends, headers.encoding, tocTitles)
+	} catch (e) {
+		// 目录解析失败不影响正文提取
+	}
+	const chapters : CatalogChapter[] = []
+	let text = ''
+	const single = sectionCount == 1
+	for (let i = 0; i < sectionCount; i++) {
+		const html = decodeLatin1Text(raw, starts[i], ends[i], headers.encoding)
+		const fallback = tf('kindle.chapterFallback', [(i + 1).toString()])
+		const st = titleAndLinesFromHtml(html, tocTitles[i], fallback, single, bookTitle)
+		text = appendChapter(chapters, text, st.title, st.lines)
+	}
+	if (chapters.length == 0) {
+		throw new Error(t('kindle.empty'))
+	}
+	return { text: text, chapters: chapters, meta: { author: headers.author } as KindleMeta } as KindleParseResult
+}
+
+// ==================== KF8（AZW3）解析 ====================
+
+/** 解析 NCX 目录标题（fid → 首条目录标签），写入 denseTitles */
+function fillKf8NcxTitles(bytes : Uint8Array, recOffsets : number[], recEnds : number[], startRecord : number, indxIndex : number, fidToDense : Map<number, number>, denseTitles : string[]) : void {
+	const data = getIndexData(bytes, recOffsets, recEnds, startRecord, indxIndex)
+	for (let i = 0; i < data.table.length; i++) {
+		const entry = data.table[i]
+		const labelArr = tagValuesOf(entry.tagMap, 3)
+		const posArr = tagValuesOf(entry.tagMap, 6)
+		if (labelArr.length == 0 || posArr.length == 0) {
+			continue
+		}
+		const labelRaw = data.cncx.get(labelArr[0])
+		if (labelRaw == null) {
+			continue
+		}
+		const label = cleanTitleText(labelRaw)
+		if (label.length == 0) {
+			continue
+		}
+		const dense = fidToDense.get(posArr[0])
+		if (dense != null && dense >= 0 && dense < denseTitles.length && denseTitles[dense].length == 0) {
+			denseTitles[dense] = label
+		}
+	}
+}
+
+function parseKf8(bytes : Uint8Array, recOffsets : number[], recEnds : number[], startRecord : number, headers : KindleHeaderState, bookTitle : string) : KindleParseResult {
+	// SKEL 索引
+	const skelData = getIndexData(bytes, recOffsets, recEnds, startRecord, headers.skel)
+	const skelList : Kf8Skeleton[] = []
+	for (let i = 0; i < skelData.table.length; i++) {
+		const entry = skelData.table[i]
+		const numFrag = firstTagValue(entry.tagMap, 1, 0)
+		const offset = firstTagValue(entry.tagMap, 6, 0)
+		const length = firstTagValue(entry.tagMap, 6, 1)
+		skelList.push({
+			numFrag: numFrag > 0 ? numFrag : 0,
+			offset: offset > 0 ? offset : 0,
+			length: length > 0 ? length : 0
+		} as Kf8Skeleton)
+	}
+	// FRAG 索引
+	const fragData = getIndexData(bytes, recOffsets, recEnds, startRecord, headers.frag)
+	const fragList : Kf8Fragment[] = []
+	for (let i = 0; i < fragData.table.length; i++) {
+		const entry = fragData.table[i]
+		const parsedInsert = parseInt(entry.name)
+		const fidx = firstTagValue(entry.tagMap, 4, 0)
+		const off = firstTagValue(entry.tagMap, 6, 0)
+		const len = firstTagValue(entry.tagMap, 6, 1)
+		fragList.push({
+			insertOffset: isNaN(parsedInsert) ? 0 : parsedInsert,
+			index: fidx,
+			offset: off > 0 ? off : 0,
+			length: len > 0 ? len : 0
+		} as Kf8Fragment)
+	}
+	// 可渲染节（有片段的骨架节，顺序即富文本阅读页 section 过滤后的密集下标）
+	const denseSkelIdx : number[] = []
+	const denseFragStart : number[] = []
+	const denseFragEnd : number[] = []
+	let fragCursor = 0
+	for (let i = 0; i < skelList.length; i++) {
+		const skel = skelList[i]
+		const fStart = fragCursor
+		let fEnd = fStart + skel.numFrag
+		if (fEnd > fragList.length) {
+			fEnd = fragList.length
+		}
+		fragCursor = fStart + skel.numFrag
+		if (skel.numFrag > 0 && fEnd > fStart) {
+			denseSkelIdx.push(i)
+			denseFragStart.push(fStart)
+			denseFragEnd.push(fEnd)
+		}
+	}
+	const denseCount = denseSkelIdx.length
+	if (denseCount == 0) {
+		throw new Error(t('kindle.empty'))
+	}
+	// 片段 fid → 密集节下标（NCX kindle:pos 的 fid 按此定位章节）
+	const fidToDense = new Map<number, number>()
+	for (let d = 0; d < denseCount; d++) {
+		for (let f = denseFragStart[d]; f < denseFragEnd[d]; f++) {
+			const fid = fragList[f].index
+			if (fid >= 0 && fidToDense.get(fid) == null) {
+				fidToDense.set(fid, d)
+			}
+		}
+	}
+	const denseTitles : string[] = []
+	for (let d = 0; d < denseCount; d++) {
+		denseTitles.push('')
+	}
+	if (headers.indx < 0xffffffff) {
+		try {
+			fillKf8NcxTitles(bytes, recOffsets, recEnds, startRecord, headers.indx, fidToDense, denseTitles)
+		} catch (e) {
+			// NCX 解析失败时走标题兜底
+		}
+	}
+	// 全文文本记录解压流（latin1 字节串，字符下标即字节偏移）
+	if (headers.numTextRecords <= 0) {
+		throw new Error(t('kindle.empty'))
+	}
+	const raw = loadAllTextRecordsLatin1(bytes, recOffsets, recEnds, startRecord, headers)
+	if (raw.length == 0) {
+		throw new Error(t('kindle.empty'))
+	}
+	const chapters : CatalogChapter[] = []
+	let text = ''
+	const single = denseCount == 1
+	for (let d = 0; d < denseCount; d++) {
+		const skel = skelList[denseSkelIdx[d]]
+		const startOff = skel.offset
+		let endOff = skel.offset + skel.length
+		for (let f = denseFragStart[d]; f < denseFragEnd[d]; f++) {
+			endOff += fragList[f].length
+		}
+		let sectionRaw = ''
+		if (startOff >= 0 && startOff < raw.length) {
+			sectionRaw = raw.substring(startOff, endOff < raw.length ? endOff : raw.length)
+		}
+		let skeleton = sectionRaw.length > skel.length ? sectionRaw.substring(0, skel.length) : sectionRaw
+		for (let f = denseFragStart[d]; f < denseFragEnd[d]; f++) {
+			const frag = fragList[f]
+			let insertOffset = frag.insertOffset - skel.offset
+			const fragOffset = skel.length + frag.offset
+			let fragRaw = ''
+			if (fragOffset >= 0 && fragOffset < sectionRaw.length && frag.length > 0) {
+				const fragEnd = fragOffset + frag.length
+				fragRaw = sectionRaw.substring(fragOffset, fragEnd < sectionRaw.length ? fragEnd : sectionRaw.length)
+			}
+			if (insertOffset < 0) {
+				insertOffset = 0
+			}
+			if (insertOffset > skeleton.length) {
+				insertOffset = skeleton.length
+			}
+			skeleton = skeleton.substring(0, insertOffset) + fragRaw + skeleton.substring(insertOffset)
+		}
+		const html = decodeLatin1Text(skeleton, 0, skeleton.length, headers.encoding)
+		const fallback = tf('kindle.chapterFallback', [(d + 1).toString()])
+		const st = titleAndLinesFromHtml(html, denseTitles[d], fallback, single, bookTitle)
+		text = appendChapter(chapters, text, st.title, st.lines)
+	}
+	if (chapters.length == 0) {
+		throw new Error(t('kindle.empty'))
+	}
+	return { text: text, chapters: chapters, meta: { author: headers.author } as KindleMeta } as KindleParseResult
+}
+
+// ==================== 头部与主流程 ====================
+
+/** 解析一条 MOBI 头记录（record 含 PalmDOC header + MOBI header [+ EXTH]） */
+function parseHeaderAt(bytes : Uint8Array, recOffsets : number[], recEnds : number[], recIdx : number) : KindleHeaderState {
+	if (recIdx < 0 || recIdx >= recOffsets.length) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const base = recOffsets[recIdx]
+	const limit = recEnds[recIdx]
+	if (!asciiAt(bytes, base + 16, limit, 'MOBI')) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const compression = u16At(bytes, base, limit)
+	const numTextRecords = u16At(bytes, base + 8, limit)
+	const encryption = u16At(bytes, base + 12, limit)
+	const mobiLength = u32At(bytes, base + 20, limit)
+	const encodingRaw = u32At(bytes, base + 28, limit)
+	const encoding = encodingRaw == 65001 ? 65001 : 1252
+	const version = u32At(bytes, base + 36, limit)
+	const huffcdic = u32At(bytes, base + 112, limit)
+	const numHuffcdic = u32At(bytes, base + 116, limit)
+	const exthFlag = u32At(bytes, base + 128, limit)
+	const trailingFlags = u32At(bytes, base + 240, limit)
+	const indx = u32At(bytes, base + 244, limit)
+	const isKf8 = version >= 8
+	const frag = isKf8 ? u32At(bytes, base + 248, limit) : 0xffffffff
+	const skel = isKf8 ? u32At(bytes, base + 252, limit) : 0xffffffff
+	let boundary = 0xffffffff
+	let author = ''
+	if ((exthFlag & 64) != 0) {
+		const exthStart = base + 16 + mobiLength
+		if (exthStart + 12 <= limit && asciiAt(bytes, exthStart, limit, 'EXTH')) {
+			const count = u32At(bytes, exthStart + 8, limit)
+			let pos = exthStart + 12
+			let authorFound = false
+			for (let i = 0; i < count; i++) {
+				if (pos + 8 > limit) {
+					break
+				}
+				const type = u32At(bytes, pos, limit)
+				const recLen = u32At(bytes, pos + 4, limit)
+				if (recLen < 8 || pos + recLen > limit) {
+					break
+				}
+				if (type == 100 && !authorFound) {
+					const latin = latin1FromBytes(bytes, pos + 8, pos + recLen)
+					const decoded = decodeLatin1Text(latin, 0, latin.length, encoding).trim()
+					if (decoded.length > 0) {
+						author = decoded.length > 100 ? decoded.substring(0, 100) : decoded
+						authorFound = true
+					}
+				} else if (type == 121 && recLen >= 12) {
+					boundary = u32At(bytes, pos + 8, limit)
+				}
+				pos += recLen
+			}
+		}
+	}
+	return {
+		compression: compression,
+		numTextRecords: numTextRecords,
+		encryption: encryption,
+		encoding: encoding,
+		version: version,
+		huffcdic: huffcdic,
+		numHuffcdic: numHuffcdic,
+		trailingFlags: trailingFlags,
+		indx: indx,
+		boundary: boundary,
+		author: author,
+		frag: frag,
+		skel: skel
+	} as KindleHeaderState
+}
+
+function parseKindleBytes(bytes : Uint8Array, bookTitle : string) : KindleParseResult {
+	if (bytes.length < 78 || !asciiAt(bytes, 60, bytes.length, 'BOOKMOBI')) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const numRecords = u16At(bytes, 76, bytes.length)
+	if (numRecords <= 0) {
+		throw new Error(t('kindle.invalid'))
+	}
+	if (78 + numRecords * 8 > bytes.length) {
+		throw new Error(t('kindle.invalid'))
+	}
+	const recOffsets : number[] = []
+	const recEnds : number[] = []
+	for (let i = 0; i < numRecords; i++) {
+		const off = u32At(bytes, 78 + i * 8, bytes.length)
+		if (off < 78 || off > bytes.length) {
+			throw new Error(t('kindle.invalid'))
+		}
+		recOffsets.push(off)
+	}
+	for (let i = 0; i < numRecords; i++) {
+		let end = i + 1 < numRecords ? recOffsets[i + 1] : bytes.length
+		if (end < recOffsets[i]) {
+			end = recOffsets[i]
+		}
+		if (end > bytes.length) {
+			end = bytes.length
+		}
+		recEnds.push(end)
+	}
+	let headers = parseHeaderAt(bytes, recOffsets, recEnds, 0)
+	if (headers.encryption != 0) {
+		throw new Error(t('kindle.drm'))
+	}
+	let startRecord = 0
+	let isKf8 = headers.version >= 8
+	// 合订 MOBI/KF8：EXTH boundary 指向 KF8 头记录，优先按 KF8 解析（与 mobi.js 一致）
+	if (!isKf8 && headers.boundary < 0xffffffff && headers.boundary < numRecords) {
+		const boundaryIdx = headers.boundary
+		let kf8Headers : KindleHeaderState | null = null
+		try {
+			kf8Headers = parseHeaderAt(bytes, recOffsets, recEnds, boundaryIdx)
+		} catch (e) {
+			kf8Headers = null
+		}
+		if (kf8Headers != null) {
+			if (kf8Headers.encryption != 0) {
+				throw new Error(t('kindle.drm'))
+			}
+			if (kf8Headers.version >= 8) {
+				headers = kf8Headers!
+				startRecord = boundaryIdx
+				isKf8 = true
+			}
+		}
+	}
+	if (headers.compression != 1 && headers.compression != 2 && headers.compression != 17480) {
+		throw new Error(t('kindle.invalid'))
+	}
+	if (isKf8) {
+		return parseKf8(bytes, recOffsets, recEnds, startRecord, headers, bookTitle)
+	}
+	return parseMobi6(bytes, recOffsets, recEnds, startRecord, headers, bookTitle)
+}
+
+/** 读取电子书原件字节（Web 读 IndexedDB；App/小程序读沙盒；鸿蒙省略 encoding 得 ArrayBuffer） */
+function readKindleBytes(path : string) : Promise<Uint8Array> {
+	// #ifdef WEB
+	return new Promise<Uint8Array>((resolve, reject) => {
+		webFsGet(path).then((buf) => {
+			if (buf == null) {
+				reject(new Error(t('kindle.readFail')))
+				return
+			}
+			resolve(new Uint8Array(buf as ArrayBuffer))
+		}, (_e) => {
+			reject(new Error(t('kindle.readFail')))
+		})
+	})
+	// #endif
+	// #ifndef WEB
+	return new Promise<Uint8Array>((resolve, reject) => {
+		try {
+			// #ifdef MP-WEIXIN || APP-HARMONY
+			// 微信端 readFileSync(path, null) 报 invalid encoding；鸿蒙端两参约定不适用：省略 encoding 得 ArrayBuffer
+			const raw = uni.getFileSystemManager().readFileSync(path)
+			if (raw == null) {
+				reject(new Error(t('kindle.readFail')))
+				return
+			}
+			resolve(new Uint8Array(raw as ArrayBuffer))
+			// #endif
+			// #ifndef MP-WEIXIN || APP-HARMONY
+			const buf = uni.getFileSystemManager().readFileSync(path, null) as ArrayBuffer
+			resolve(new Uint8Array(buf))
+			// #endif
+		} catch (e) {
+			reject(new Error(t('kindle.readFail')))
+		}
+	})
+	// #endif
+}
+
+// ==================== 对外入口（解析 / 派生落盘 / 兜底保障） ====================
+
+/** 解析 MOBI / AZW3 文件：返回元数据、目录与全文纯文本（不写盘） */
+export async function parseKindleFile(filePath : string, bookTitle : string) : Promise<KindleParseResult> {
+	const bytes = await readKindleBytes(filePath)
+	return parseKindleBytes(bytes, bookTitle)
+}
+
+/** 保存派生数据（派生文本 + 目录缓存；导入/云恢复共用） */
+export async function saveKindleDerived(bookId : number, fileSize : number, parsed : KindleParseResult) : Promise<void> {
+	await writeDerivedText(kindleTextFilePath(bookId), parsed.text)
+	saveCatalogForBook(bookId, fileSize, parsed.chapters)
+}
+
+/**
+ * 保障派生文本就绪（微信文本模式 / App 与 H5 失败兜底调用）：
+ * 已存在直接返回路径；缺失则解析原件生成（云恢复后首次打开、离线迁移后首次打开）。
+ * 目录缓存缺失时对小目录书重解析补齐（与 ensureEpubText / ensureDocxText 同口径）。
+ */
+export async function ensureKindleText(book : LocalBook) : Promise<string> {
+	const path = kindleTextFilePath(book.id)
+	if (await derivedTextExists(path)) {
+		if (book.chapterCount > 8000 || loadCachedCatalog(book.id, book.size, book.chapterCount) != null) {
+			return path
+		}
+	}
+	if (book.path.length == 0) {
+		throw new Error(t('kindle.textFail'))
+	}
+	const parsed = await parseKindleFile(book.path, book.title)
+	await saveKindleDerived(book.id, book.size, parsed)
+	return path
+}

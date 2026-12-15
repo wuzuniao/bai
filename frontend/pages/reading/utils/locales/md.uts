@@ -1,0 +1,23 @@
+/**
+ * Markdown 阅读词典段（pages/reading/utils/mdweb.uts / pages/reading/mdreader.uvue）
+ * 模块载入时注册进 i18n 全局词典
+ */
+import { registerDict } from '@/utils/i18n'
+
+const zh = new Map<string, string>([
+	['md.openFail', 'Markdown 打开失败'],
+	['md.readFail', 'Markdown 文件读取失败'],
+	['md.retry', '重试'],
+	['md.textFallback', '以文本模式打开'],
+	['md.externalLinkBlocked', '已拦截外部链接'],
+])
+
+const en = new Map<string, string>([
+	['md.openFail', 'Failed to open the Markdown book'],
+	['md.readFail', 'Failed to read the Markdown file'],
+	['md.retry', 'Retry'],
+	['md.textFallback', 'Open in text mode'],
+	['md.externalLinkBlocked', 'External links are blocked'],
+])
+
+registerDict(zh, en)

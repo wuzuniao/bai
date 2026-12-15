@@ -17,8 +17,9 @@
         "setting" : {
             "urlCheck" : false
         },
-        /* DOCX 富文本 WebView、.doc 转换宿主与 MOBI/AZW3 富文本 WebView（含 vendor 解析库）仅 App/H5 使用；
-         * 微信只走文本模式，打包时忽略 static/docx 与 static/kindle，避免静态资源挤占小程序体积 */
+        /* DOCX 富文本 WebView、.doc 转换宿主与 MOBI/AZW3/EPUB/Markdown 富文本 WebView（含 vendor 解析库）仅 App/H5 使用；
+         * 微信只走文本模式，打包时忽略 static/docx、static/kindle、static/epub、static/md，
+         * 避免纯 App/H5 静态资源挤占小程序体积（主包只保留首页，阅读相关已拆入 pages/reading 分包） */
         "packOptions" : {
             "ignore" : [
                 {
@@ -28,6 +29,14 @@
                 {
                     "type" : "folder",
                     "value" : "static/kindle"
+                },
+                {
+                    "type" : "folder",
+                    "value" : "static/epub"
+                },
+                {
+                    "type" : "folder",
+                    "value" : "static/md"
                 }
             ]
         },

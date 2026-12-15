@@ -153,9 +153,57 @@ function stripUtsTypeImports() {
   }
 }
 
+/**
+ * 阅读分包专用第三方库分块（仅微信小程序 CLI 构建生效）：
+ * @quirekit/lit-doc（.doc → .docx 转换库）及其依赖只被阅读分包的 docconvertMp 导入链使用，
+ * 但 uni-app 默认 manualChunks 会把所有 node_modules 归入主包 common/vendor.js（约 320KB）。
+ * 本插件在 configResolved 阶段包装 output.manualChunks，把该依赖链改挂到
+ * pages/reading/utils/vendor-litdoc 分块，随阅读分包加载；其余模块仍走原规则。
+ */
+/** @returns {import('vite').Plugin} */
+function splitReadingDocVendorChunk() {
+  const prefixes = [
+    '/node_modules/@quirekit/lit-doc/',
+    '/node_modules/@quirekit/lit-docx-contract/',
+    '/node_modules/@noble/',
+    '/node_modules/cfb/',
+    '/node_modules/fflate/',
+    '/node_modules/saxes/',
+    '/node_modules/xmlchars/',
+  ]
+  const wrapOutput = (output) => {
+    if (!output || typeof output !== 'object' || typeof output.manualChunks !== 'function') {
+      return
+    }
+    const original = output.manualChunks
+    output.manualChunks = (id, meta) => {
+      const normalized = id.split(String.fromCharCode(92)).join('/')
+      if (prefixes.some((p) => normalized.includes(p))) {
+        return 'pages/reading/utils/vendor-litdoc'
+      }
+      return original(id, meta)
+    }
+  }
+  return {
+    name: 'split-reading-doc-vendor-chunk',
+    enforce: 'post',
+    configResolved(config) {
+      if (process.env.UNI_PLATFORM !== 'mp-weixin') {
+        return
+      }
+      const outputs = config.build && config.build.rollupOptions && config.build.rollupOptions.output
+      if (Array.isArray(outputs)) {
+        outputs.forEach(wrapOutput)
+      } else {
+        wrapOutput(outputs)
+      }
+    },
+  }
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [uni(), fixUtsScriptSetupDescriptor(), stripUtsTypeImports()],
+    plugins: [uni(), fixUtsScriptSetupDescriptor(), stripUtsTypeImports(), splitReadingDocVendorChunk()],
     root: '.',
   }
 })

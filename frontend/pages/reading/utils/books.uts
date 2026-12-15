@@ -1,0 +1,1208 @@
+// 书籍数据层：云端元数据为准，本地存储仅做缓存（书架/阅读页共享收口）
+// 正文文件本机必存一份（path 为本机字段，path='' 表示本设备无正文）；
+// 黑铁及以上会员可经书架「云端同步」（pages/reading/utils/cloudsync.uts runBookSync）把正文文件与对象存储互同步，业务库不存文件：
+// 小程序/App 为沙盒文件 uni.env.USER_DATA_PATH/books/，Web 端为 IndexedDB 虚拟键 'webbooks/<id>.<ext>'（见 webfs.uts，键路径与沙盒同构）；
+// 云端按 (用户, 书名, 格式) 唯一：重导入同书同格式复用同一 id，换设备重新导入后进度与笔记自动关联；同名不同格式是两本书；
+// 进度/时长均为「本地即时写缓存 + 云端静默跟随」，页面进入时以云端数据覆盖本地缓存
+
+import {
+	fetchBookNotes,
+	fetchBooks,
+	registerBook,
+	updateBookProgress,
+	updateBookOrder,
+	deleteBook,
+	reportMinutes,
+	reportReadingSessions,
+	syncQuiet
+} from '@/api/reading.uts'
+import { deleteCloudObject } from '../api/cos.uts'
+import { hasAccessToken } from '@/utils/request.uts'
+import type { Thought } from '@/utils/readerTypesDefs.ts'
+import { relocateBookNotes, repushBookNotes, thoughtFromCloud } from '@/utils/readerTypes.uts'
+import { clearBookCatalog } from './bookcatalog.uts'
+import { removeChapterFiles } from './bookchapters.uts'
+import { clearSavedLayouts } from './paginationcache.uts'
+import { clearEpubLocal } from './epubstore'
+import { clearMdLocal } from './mdstore'
+import { clearDocxLocal } from './docxstore'
+import { clearKindleLocal } from './kindlestore'
+import { isSupportedBookFormat } from './bookformats.uts'
+import { t, tf } from '@/utils/i18n'
+// 词典注册（书籍数据层文案）
+import './locales/books.uts'
+// #ifdef WEB
+import { webFsDelete, webFsRename } from './webfs'
+// #endif
+
+// 共享类型抽离到 books.ts：UTS 编译器对 type-only 导入会改写为 *.ts 路径（HBuilderX 5.33），
+// 类型留在 .uts 会报“未导出”。本文件导入供内部使用并再导出给调用方。
+import type { LocalBook, BookProgress, PdfProgress, ReadingClock } from './booksDefs.ts'
+
+const STORAGE_BOOKS = 'bookshelf_books_v2'
+const STORAGE_STATS = 'reading_stats'
+/** 旧版本地真源存储 key（云化后废弃，首次进入书架统一清理） */
+const LEGACY_BOOKS = 'bookshelf_books'
+const LEGACY_UNDERLINES = 'reader_underlines'
+const LEGACY_THOUGHTS = 'reader_thoughts'
+const LEGACY_BOOKMARKS = 'reader_bookmarks'
+
+// ==================== 缓存读写 ====================
+
+/** 从宽松 JSON 对象还原 LocalBook（字段缺失/类型不符返回 null） */
+function bookFromObject(obj : UTSJSONObject) : LocalBook | null {
+	const id = obj.getNumber('id')
+	const title = obj.getString('title')
+	const format = obj.getString('format')
+	if (id == null || title == null || format == null) {
+		return null
+	}
+	return {
+		id: id,
+		title: title,
+		author: obj.getString('author') ?? '',
+		format: format,
+		path: obj.getString('path') ?? '',
+		size: obj.getNumber('size') ?? 0,
+		addedAt: obj.getNumber('addedAt') ?? 0,
+		lastReadAt: obj.getNumber('lastReadAt') ?? 0,
+		lastChapter: obj.getNumber('lastChapter') ?? -1,
+		lastPageIndex: obj.getNumber('lastPageIndex') ?? 0,
+		lastScrollTop: obj.getNumber('lastScrollTop') ?? 0,
+		lastPercent: obj.getNumber('lastPercent') ?? 0,
+		pdfRatio: obj.getNumber('pdfRatio') ?? 0,
+		chapterCount: obj.getNumber('chapterCount') ?? 0,
+		hasPreface: obj.getBoolean('hasPreface') == true,
+		dirty: obj.getBoolean('dirty') == true
+	} as LocalBook
+}
+
+/** 读取本地缓存书架列表（顺序即云端手动排序结果） */
+export function loadBooks() : LocalBook[] {
+	const stored  = uni.getStorageSync(STORAGE_BOOKS)
+	if (typeof stored != 'string' || (stored as string).length == 0) {
+		return []
+	}
+	const result : LocalBook[] = []
+	const arr = JSON.parse<UTSJSONObject[]>(stored as string)
+	if (arr != null) {
+		for (let i = 0; i < arr.length; i++) {
+			const book = bookFromObject(arr[i])
+			if (book != null) {
+				result.push(book)
+			}
+		}
+	}
+	return result
+}
+
+/** 书架列表缓存写入（仅本地；云端顺序同步走 syncBookOrder） */
+export function saveBooks(list : LocalBook[]) : void {
+	uni.setStorageSync(STORAGE_BOOKS, JSON.stringify(list))
+}
+
+/** 云端手动排序跟随（拖拽落定后调用；静默同步） */
+export function syncBookOrder(list : LocalBook[]) : void {
+	const items : UTSJSONObject[] = []
+	for (let i = 0; i < list.length; i++) {
+		const item = {} as UTSJSONObject
+		item['id'] = list[i].id
+		item['sort_order'] = i
+		items.push(item)
+	}
+	syncQuiet(updateBookOrder(items))
+}
+
+/** 缓存内按 id 定位书籍 */
+function findCached(bookId : number, list : LocalBook[]) : number {
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].id == bookId) {
+			return i
+		}
+	}
+	return -1
+}
+
+/** 按书架顺序查找书籍（缓存未命中返回 null） */
+export function findBook(bookId : number) : LocalBook | null {
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	return i >= 0 ? list[i] : null
+}
+
+/** 本机正文落地回写（云端同步下载后调用；path 为本机字段不参与云端同步）。
+ *  正文来自云端重下：分章正文与分页排版缓存按旧正文生成，连带目录缓存一并作废，下次开书重建 */
+export function setBookFileLocal(bookId : number, path : string, size : number) : void {
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0) {
+		return
+	}
+	list[i].path = path
+	list[i].size = size
+	saveBooks(list)
+	clearBookCatalog(bookId)
+	// EPUB 派生文本/目录/href 映射按旧正文生成，正文换源后一并作废待重建
+	clearEpubLocal(bookId)
+	clearKindleLocal(bookId)
+	removeChapterFiles(bookId)
+	clearSavedLayouts(bookId)
+}
+
+// ==================== 云端同步（拉取覆盖缓存） ====================
+
+/** 东八区时间串（YYYY-MM-DD HH:mm:ss）→ ms（解析失败返回 0） */
+function cnDatetimeToMs(s : string) : number {
+	// 固定格式拆分解析（避免 iOS 对 '-' 分隔串的 Date.parse 兼容问题）
+	const datePart = s.substring(0, 10).split('-')
+	const timePart = s.length > 10 ? s.substring(11, Math.min(s.length, 19)).split(':') : ([] as string[])
+	if (datePart.length == 3) {
+		const y = parseInt(datePart[0])
+		const mo = parseInt(datePart[1])
+		const d = parseInt(datePart[2])
+		const hh = timePart.length > 0 ? parseInt(timePart[0]) : 0
+		const mi = timePart.length > 1 ? parseInt(timePart[1]) : 0
+		const ss = timePart.length > 2 ? parseInt(timePart[2]) : 0
+		return new Date(y, mo - 1, d, hh, mi, ss).getTime()
+	}
+	return 0
+}
+
+/** 云端书籍对象 → LocalBook（path 留待与本地缓存合并） */
+function bookFromCloud(obj : UTSJSONObject) : LocalBook | null {
+	const id = obj.getNumber('id')
+	const title = obj.getString('title')
+	const format = obj.getString('format')
+	if (id == null || title == null || format == null) {
+		return null
+	}
+	const lastReadRaw = obj.getString('last_read_at')
+	const createdRaw = obj.getString('created_at')
+	return {
+		id: id,
+		title: title,
+		author: obj.getString('author') ?? '',
+		format: format,
+		path: '',
+		size: obj.getNumber('size') ?? 0,
+		addedAt: createdRaw == null ? 0 : cnDatetimeToMs(createdRaw),
+		lastReadAt: lastReadRaw == null ? 0 : cnDatetimeToMs(lastReadRaw),
+		lastChapter: obj.getNumber('last_chapter') ?? -1,
+		lastPageIndex: obj.getNumber('last_page_index') ?? 0,
+		lastScrollTop: obj.getNumber('last_scroll_top') ?? 0,
+		lastPercent: obj.getNumber('last_percent') ?? 0,
+		pdfRatio: obj.getNumber('pdf_ratio') ?? 0,
+		chapterCount: obj.getNumber('chapter_count') ?? 0,
+		hasPreface: obj.getBoolean('has_preface') == true,
+		dirty: false
+	} as LocalBook
+}
+
+/**
+ * 云端书架拉取并覆盖缓存（页面进入时调用；云端为准，本机仅回填 path）。
+ * 响应顺带返回阅读时长统计（后端一次拉全），命中时覆盖本地统计缓存。
+ * 云端失败时静默保留缓存（离线容错），返回当前可用列表
+ */
+export async function fetchBooksFromCloud() : Promise<LocalBook[]> {
+	// 未登录：不发请求，书架展示本地缓存（默认空书架 + 添加格）
+	if (!hasAccessToken()) {
+		return loadBooks()
+	}
+	// 先同步离线导入书籍（注册云端并迁移 id），避免下方云端覆盖清掉未同步数据
+	await syncPendingBooks()
+	// 离线会话流水补传（登录态；置于书籍迁移之后，负数 id 已归位再传）
+	await flushPendingSessions()
+	try {
+		const res = await fetchBooks()
+		if (res.code == 0 && res.data != null) {
+			// 嵌套对象取值用索引访问（uts2js 的 UTSJSONObject 无 getJSONObject 方法，见 request.uts）
+			const readingRaw = res.data!['reading']
+			const reading = readingRaw == null ? null : readingRaw as UTSJSONObject
+			if (reading != null) {
+				// 云端时长与本机镜像取较大值再覆盖：阅读页刚结算的分钟经 reportMinutes 异步上报，
+				// fetchBooks 与其竞态时拉到的云端值不含本次，直接覆盖会回退书架统计卡
+				const localStats = loadStats()
+				const today = Math.max(reading.getNumber('today_minutes') ?? 0, localStats.today)
+				const total = Math.max(reading.getNumber('total_minutes') ?? 0, localStats.total)
+				saveStats(today, total)
+			}
+			const arr = res.data!.getArray('list')
+			const cloud : LocalBook[] = []
+			if (arr != null) {
+				for (let i = 0; i < arr.length; i++) {
+					const b = bookFromCloud(arr[i] as UTSJSONObject)
+					if (b != null) {
+						cloud.push(b)
+					}
+				}
+			}
+			// 本机正文文件路径回填（云端无 path 概念）；复用云端行的离线书（dirty）回补离线进度与笔记
+			const local = loadBooks()
+			const merged : LocalBook[] = []
+			for (let i = 0; i < cloud.length; i++) {
+				const book = cloud[i]
+				const li = findCached(book.id, local)
+				if (li >= 0) {
+					book.path = local[li].path
+					book.dirty = local[li].dirty
+					if (local[li].dirty && await reconcileDirtyBook(book, local[li])) {
+						book.dirty = false
+					} else if (!local[li].dirty && local[li].lastReadAt > book.lastReadAt) {
+						// 本地进度较新（阅读页刚结算）不被云端旧值覆盖：进度回写为异步静默（syncQuiet），
+						// fetchBooks 与其竞态时拉到旧 last_read_at，直接覆盖会回退书架排序与进度显示
+						book.lastReadAt = local[li].lastReadAt
+						book.lastChapter = local[li].lastChapter
+						book.lastPageIndex = local[li].lastPageIndex
+						book.lastScrollTop = local[li].lastScrollTop
+						book.lastPercent = local[li].lastPercent
+						book.pdfRatio = local[li].pdfRatio
+					}
+				}
+				merged.push(book)
+			}
+			// 仍未同步成功的离线导入书籍保留在书架最前（对齐新增置顶语义；注册失败容错，下次书架进入再试）
+			const pendings : LocalBook[] = []
+			for (let i = 0; i < local.length; i++) {
+				if (local[i].id < 0) {
+					pendings.push(local[i])
+				}
+			}
+			const mergedAll : LocalBook[] = []
+			for (let i = 0; i < pendings.length; i++) {
+				mergedAll.push(pendings[i])
+			}
+			for (let i = 0; i < merged.length; i++) {
+				mergedAll.push(merged[i])
+			}
+			saveBooks(mergedAll)
+		}
+	} catch (e) {
+		// 网络失败：保留本地缓存（云端为准的补偿由下次成功拉取完成）
+		console.warn('云端书架拉取失败，使用本地缓存', e)
+	}
+	return loadBooks()
+}
+
+/**
+ * 复用云端行的离线书回补：进度本地较新时覆盖合并结果并回写云端（与迁移同款比较口径）；
+ * 笔记经 repushBookNotes 差集回补。返回是否全部成功（失败保持 dirty 下次再试，本地数据不丢）
+ */
+async function reconcileDirtyBook(book : LocalBook, localBook : LocalBook) : Promise<boolean> {
+	try {
+		if (localBook.lastReadAt > book.lastReadAt && (localBook.lastChapter >= 0 || localBook.lastPercent > 0)) {
+			const fields = {} as UTSJSONObject
+			if (localBook.lastChapter >= 0) {
+				fields['last_chapter'] = localBook.lastChapter
+				fields['last_page_index'] = localBook.lastPageIndex
+				fields['last_scroll_top'] = localBook.lastScrollTop
+			}
+			if (localBook.lastPercent > 0) {
+				fields['last_percent'] = Math.round(localBook.lastPercent)
+				fields['pdf_ratio'] = localBook.pdfRatio
+			}
+			await updateBookProgress(book.id, fields)
+			book.lastChapter = localBook.lastChapter
+			book.lastPageIndex = localBook.lastPageIndex
+			book.lastScrollTop = localBook.lastScrollTop
+			book.lastPercent = localBook.lastPercent
+			book.pdfRatio = localBook.pdfRatio
+			book.lastReadAt = localBook.lastReadAt
+		}
+		const notesRes = await fetchBookNotes(book.id)
+		const cloudThoughts : Thought[] = []
+		if (notesRes.code == 0 && notesRes.data != null) {
+			const rawT = notesRes.data!.getArray('thoughts')
+			if (rawT != null) {
+				// UTS 下 forEach 回调参数需可空标注（any 与 any? 不匹配），改索引 for + as 收窄
+				for (let i = 0; i < rawT.length; i++) {
+					const t = thoughtFromCloud(rawT[i] as UTSJSONObject)
+					if (t != null) {
+						cloudThoughts.push(t)
+					}
+				}
+			}
+		}
+		await repushBookNotes(book.id, cloudThoughts)
+		return true
+	} catch (e) {
+		console.warn('离线改动回补失败，保留待同步标记：' + book.title, e)
+		return false
+	}
+}
+
+/** 本设备离线改动是否待回补（复用云端行的离线书；reader 据此跳过云端笔记拉取覆盖） */
+export function isBookDirty(bookId : number) : boolean {
+	const book = findBook(bookId)
+	return book != null && book.dirty
+}
+
+// ==================== 阅读进度 ====================
+
+/** txt 阅读进度持久化（缓存即写 + 云端静默跟随；进度字段存书籍记录内） */
+export function saveBookProgress(bookId : number, p : BookProgress) : void {
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0) {
+		return
+	}
+	const book = list[i]
+	// 原生 scroll-view 的 scrollTop 可为小数（Android 实测 1514.6666），云端进度字段为整型，本地与云端统一取整防上行 422
+	const top = Math.round(p.scrollTop)
+	book.lastChapter = p.chapterId
+	book.lastPageIndex = p.pageIndex
+	book.lastScrollTop = top
+	const fields = {} as UTSJSONObject
+	fields['last_chapter'] = p.chapterId
+	fields['last_page_index'] = p.pageIndex
+	fields['last_scroll_top'] = top
+	// EPUB 文本模式：按目录下标换算百分比，供书架展示与 WebView 模式跨端近似恢复
+	if ((book.format == 'EPUB' || book.format == 'MOBI' || book.format == 'AZW3') && book.chapterCount > 0 && p.chapterId >= 0) {
+		const pct = Math.min(100, Math.max(1, Math.round((p.chapterId + 1) * 100 / book.chapterCount)))
+		book.lastPercent = pct
+		fields['last_percent'] = pct
+	}
+	saveBooks(list)
+	syncQuiet(updateBookProgress(bookId, fields))
+}
+
+/** WebView 原版阅读（EPUB/MD）进度回写：目录下标 + 百分比；CFI 精确恢复由 pages/reading/utils/epub.uts 本地另存 */
+export function saveWebReaderProgress(bookId : number, chapterIndex : number, percent : number) : void {
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0) {
+		return
+	}
+	const pct = Math.min(100, Math.max(0, Math.round(percent)))
+	list[i].lastChapter = chapterIndex
+	list[i].lastPercent = pct
+	list[i].lastReadAt = Date.now()
+	saveBooks(list)
+	const fields = {} as UTSJSONObject
+	if (chapterIndex >= 0) {
+		fields['last_chapter'] = chapterIndex
+	}
+	fields['last_percent'] = pct
+	syncQuiet(updateBookProgress(bookId, fields))
+}
+
+/** 读取 txt 阅读进度（来自书籍记录；未读返回 null） */
+export function loadBookProgress(bookId : number) : BookProgress | null {
+	const book = findBook(bookId)
+	if (book == null || book.lastChapter < 0) {
+		return null
+	}
+	return { chapterId: book.lastChapter, pageIndex: book.lastPageIndex, scrollTop: book.lastScrollTop } as BookProgress
+}
+
+/** PDF 解锁后回填页数（本地即时写 + 云端静默跟随；size 原样带上，后端对 0 值不覆盖） */
+export function applyPdfPageCount(bookId : number, pageCount : number) : void {
+	if (pageCount <= 0) {
+		return
+	}
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0 || list[i].chapterCount == pageCount) {
+		return
+	}
+	const book = list[i]
+	book.chapterCount = pageCount
+	saveBooks(list)
+	if (book.id > 0) {
+		syncQuiet(registerBook(book.title, book.format, book.size, pageCount, book.hasPreface))
+	}
+}
+
+/** PDF 阅读进度持久化（缓存即写 + 云端静默跟随） */
+export function savePdfProgress(bookId : number, p : PdfProgress) : void {
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0) {
+		return
+	}
+	list[i].lastPercent = Math.round(p.percent)
+	list[i].pdfRatio = p.ratio
+	saveBooks(list)
+	const fields = {} as UTSJSONObject
+	fields['last_percent'] = Math.round(p.percent)
+	fields['pdf_ratio'] = p.ratio
+	syncQuiet(updateBookProgress(bookId, fields))
+}
+
+/** 读取 PDF 阅读进度（来自书籍记录；未读过返回 null） */
+export function loadPdfProgress(bookId : number) : PdfProgress | null {
+	const book = findBook(bookId)
+	if (book == null || (book.lastPercent <= 0 && book.pdfRatio <= 0)) {
+		return null
+	}
+	return { percent: book.lastPercent, ratio: book.pdfRatio } as PdfProgress
+}
+
+/** 回写阅读状态到书籍记录（最近阅读时刻 + 章节位置/百分比；书架 meta 与排序依据） */
+export function updateBookReading(bookId : number, chapterId : number, percent : number = -1) : void {
+	const list = loadBooks()
+	const i = findCached(bookId, list)
+	if (i < 0) {
+		return
+	}
+	const fields = {} as UTSJSONObject
+	if (chapterId >= 0) {
+		list[i].lastChapter = chapterId
+		fields['last_chapter'] = chapterId
+	}
+	if (percent >= 0) {
+		list[i].lastPercent = percent
+		fields['last_percent'] = percent
+	}
+	list[i].lastReadAt = Date.now()
+	saveBooks(list)
+	syncQuiet(updateBookProgress(bookId, fields))
+}
+
+/** 删除书籍：本地正文与页图缓存清理；deleteCloud 且为云端书籍（id>0）时一并删云端（笔记/书签后端级联 + COS 对象文件，均幂等 best-effort）；缓存列表由调用方过滤后 saveBooks */
+export function removeBookData(book : LocalBook, deleteCloud : boolean) : void {
+	if (deleteCloud && book.id > 0 && isSupportedBookFormat(book.format)) {
+		// COS 对象文件同步清理（幂等；失败不影响业务库删除，后端仅告警）
+		syncQuiet(deleteCloudObject(book.title, book.format.toLowerCase()))
+	}
+	// 目录结构缓存随书清理（重导入同书同格式复用同一 id 时会按文件大小重新校验覆盖）
+	clearBookCatalog(book.id)
+	// EPUB 派生文本 / href 映射 / 本地 CFI 随书清理（原件由下方正文删除处理）
+	clearEpubLocal(book.id)
+	// MD 派生文本随书清理（原件由下方正文删除处理）
+	clearMdLocal(book.id)
+	// DOCX 派生文本随书清理（原件由下方正文删除处理）
+	clearDocxLocal(book.id)
+	// MOBI / AZW3 派生文本与同端精确位置随书清理（原件由下方正文删除处理）
+	clearKindleLocal(book.id)
+	// 分章正文目录与分页排版缓存随书清理（可再生的加速产物，正文换代/删书后不得残留）
+	removeChapterFiles(book.id)
+	clearSavedLayouts(book.id)
+	// #ifdef WEB
+	if (book.path.length > 0) {
+		// IndexedDB 键删除（容错忽略），无 PDF 页图缓存目录
+		webFsDelete(book.path)
+	}
+	if (deleteCloud && book.id > 0) {
+		syncQuiet(deleteBook(book.id))
+	}
+	return
+	// #endif
+	// #ifndef WEB
+	if (book.path.length > 0) {
+		discardSandboxFile(book.path)
+	}
+	try {
+		uni.getFileSystemManager().rmdirSync(uni.env.USER_DATA_PATH + '/pdf_cache/' + book.id, true)
+	} catch (e) {
+		// 缓存目录不存在（txt 书）忽略
+	}
+	if (deleteCloud && book.id > 0) {
+		syncQuiet(deleteBook(book.id))
+	}
+	// #endif
+}
+
+/** 本机新增/覆盖一本书的缓存记录（按 id 去重，追加到末尾） */
+function upsertLocalBook(book : LocalBook) : void {
+	const list = loadBooks()
+	const i = findCached(book.id, list)
+	if (i >= 0) {
+		list.splice(i, 1)
+	}
+	list.push(book)
+	saveBooks(list)
+}
+
+/**
+ * 导入登记响应落地：解析云端完整书籍记录（同用户「书名+格式」复用行时含存量进度与笔记状态）
+ * 与本机正文路径合并写入缓存；解析失败返回 null
+ */
+export function applyRegisteredBook(data : UTSJSONObject, path : string) : LocalBook | null {
+	const book = bookFromCloud(data)
+	if (book == null) {
+		return null
+	}
+	book.path = path
+	upsertLocalBook(book)
+	return book
+}
+
+// ==================== 离线导入（未登录先存本地，登录后同步云端） ====================
+
+/**
+ * 离线导入分配本地书籍 id：同「书名 + 格式」复用已有离线行（对齐云端唯一键语义），
+ * 否则取现有最小 id 再减一（负数与云端正数 id 天然隔离）。仅计算不落库，正文文件据此命名
+ */
+export function nextPendingBookId(title : string, format : string) : number {
+	const list = loadBooks()
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].id < 0 && list[i].title == title && list[i].format == format) {
+			return list[i].id
+		}
+	}
+	// 同「书名 + 格式」已有云端行（本设备无离线行）：复用其 id 合并为一本（置 dirty，登录后回补离线进度与笔记）
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].id > 0 && list[i].title == title && list[i].format == format) {
+			return list[i].id
+		}
+	}
+	let minId = 0
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].id < minId) {
+			minId = list[i].id
+		}
+	}
+	return minId - 1
+}
+
+/** 离线导入落地：元数据仅存本地缓存（登录后由 syncPendingBooks 注册云端），按「书名 + 格式」复用离线行 */
+export function applyPendingImport(title : string, format : string, size : number, chapterCount : number, hasPreface : boolean, path : string, author : string = '') : void {
+	const list = loadBooks()
+	for (let i = 0; i < list.length; i++) {
+		const book = list[i]
+		if (book.id < 0 && book.title == title && book.format == format) {
+			book.author = author
+			book.size = size
+			book.chapterCount = chapterCount
+			book.hasPreface = hasPreface
+			book.path = path
+			saveBooks(list)
+			return
+		}
+		// 同「书名 + 格式」云端行（进度为云端/本机缓存现值）：合并为一本——正文指向新导入文件，
+		// 置 dirty 待登录回补离线改动（进度保留现值，离线阅读从既有进度继续）
+		if (book.id > 0 && book.title == title && book.format == format) {
+			book.author = author
+			book.size = size
+			book.chapterCount = chapterCount
+			book.hasPreface = hasPreface
+			book.path = path
+			book.dirty = true
+			saveBooks(list)
+			return
+		}
+	}
+	// 新增离线书插到书架最前（对齐云端「新增书置顶」语义：最后添加的第一行第一个）
+	list.unshift({
+		id: nextPendingBookId(title, format),
+		title: title,
+		author: author,
+		format: format,
+		path: path,
+		size: size,
+		addedAt: Date.now(),
+		lastReadAt: 0,
+		lastChapter: -1,
+		lastPageIndex: 0,
+		lastScrollTop: 0,
+		lastPercent: 0,
+		pdfRatio: 0,
+		chapterCount: chapterCount,
+		hasPreface: hasPreface,
+		dirty: false
+	} as LocalBook)
+	saveBooks(list)
+}
+
+/** 沙盒文件删除（容错忽略；Web 端为 IndexedDB 键删除）——导入管线经 bookparse 共用 */
+export function discardSandboxFile(path : string) : void {
+	// #ifdef WEB
+	webFsDelete(path)
+	return
+	// #endif
+	// #ifndef WEB
+	try {
+		uni.getFileSystemManager().unlinkSync(path)
+	} catch (e) {
+		// 忽略
+	}
+	// #endif
+}
+
+/** 删除换格式残留的正文文件（支持格式互斥清理）：传入当前格式正文完整路径，删除对侧扩展名同名文件 */
+export function discardCrossFormatFile(bodyPath : string, ext : string) : void {
+	const dot = bodyPath.lastIndexOf('.')
+	const base = dot >= 0 ? bodyPath.substring(0, dot) : bodyPath
+	// 同名不同格式已拆分为不同 id，此处仅清理历史残留（同 id 的其余格式文件）
+	const all = ['txt', 'pdf', 'epub', 'md', 'docx', 'mobi', 'azw3']
+	for (let i = 0; i < all.length; i++) {
+		if (all[i] != ext) {
+			discardSandboxFile(base + '.' + all[i])
+		}
+	}
+	// 派生文本只在当前书不是对应格式时清理
+	if (ext != 'epub') {
+		discardSandboxFile(base + '.epub.txt')
+	}
+	if (ext != 'md') {
+		discardSandboxFile(base + '.md.txt')
+	}
+	if (ext != 'docx') {
+		discardSandboxFile(base + '.docx.txt')
+	}
+	if (ext != 'mobi' && ext != 'azw3') {
+		discardSandboxFile(base + '.kindle.txt')
+	}
+}
+
+/**
+ * 沙盒文件按新 id 改名（先拷贝后删源；拷贝失败时源仍有效可整体重试）。
+ * 幂等：源存在性前置检查——源已不存在且目标已就位视为上次迁移已完成直接成功，
+ * 目标也不存在才报错；检查先于删目标，防止残留记录重跑迁移时误删已改名的正文
+ */
+async function renameSandboxFile(from : string, to : string) : Promise<void> {
+	if (from == to) {
+		return
+	}
+	// #ifdef WEB
+	// IndexedDB 键改名（幂等语义在 webFsRename 内对齐：源失+目标在=已完成直接成功）
+	await webFsRename(from, to)
+	return
+	// #endif
+	// #ifndef WEB
+	const fs = uni.getFileSystemManager()
+	try {
+		fs.accessSync(from)
+	} catch (e) {
+		try {
+			fs.accessSync(to)
+			return
+		} catch (e2) {
+			throw new Error(t('books.contentMoveFail'))
+		}
+	}
+	try {
+		try {
+			fs.unlinkSync(to)
+		} catch (e) {
+			// 目标不存在属正常
+		}
+		await new Promise<void>((resolve, reject) => {
+			fs.copyFile({
+				srcPath: from,
+				destPath: to,
+				success: (_res) => { resolve() },
+				fail: (_err) => { reject(new Error(t('books.fileMoveFail'))) }
+			})
+		})
+		discardSandboxFile(from)
+	} catch (e) {
+		throw new Error(t('books.contentMoveFail'))
+	}
+	// #endif
+}
+
+/** 单本离线书籍迁移：登记响应落地为云端记录（id 迁移 + 离线数据回补）；失败抛出保留待同步态 */
+async function migratePendingBook(book : LocalBook, data : UTSJSONObject) : Promise<void> {
+	const newId = data.getNumber('id') ?? 0
+	if (newId <= 0) {
+		throw new Error(t('books.cloudIdInvalid'))
+	}
+	// 离线期间的划线/想法/书签先回补云端（失败抛出，重试只补失败类）
+	await relocateBookNotes(book.id, newId)
+	// 暂存会话流水的 book_id 随迁（负数本地 id → 云端正数 id，后续补传按书统计可归位）
+	relocatePendingSessions(book.id, newId)
+	// 进度合并：本地最近阅读晚于云端才回写（同名书跨设备已有更新进度时以云端为准）
+	const cloudReadMs = cnDatetimeToMs(data.getString('last_read_at') ?? '')
+	if (book.lastReadAt > cloudReadMs && (book.lastChapter >= 0 || book.lastPercent > 0)) {
+		const fields = {} as UTSJSONObject
+		if (book.lastChapter >= 0) {
+			fields['last_chapter'] = book.lastChapter
+			fields['last_page_index'] = book.lastPageIndex
+			fields['last_scroll_top'] = book.lastScrollTop
+		}
+		if (book.lastPercent > 0) {
+			fields['last_percent'] = Math.round(book.lastPercent)
+			fields['pdf_ratio'] = book.pdfRatio
+		}
+		await updateBookProgress(newId, fields)
+	}
+	// 正文文件按云端 id 改名（对侧格式残留一并清理，PDF 页图缓存目录随旧 id 废弃重渲染）
+	let newPath = book.path
+	if (book.path.length > 0) {
+		const slash = book.path.lastIndexOf('/')
+		const dirPrefix = slash >= 0 ? book.path.substring(0, slash + 1) : ''
+		const dot = book.path.lastIndexOf('.')
+		const ext = dot > slash ? book.path.substring(dot + 1) : 'txt'
+		newPath = dirPrefix + newId + '.' + ext
+		await renameSandboxFile(book.path, newPath)
+		discardCrossFormatFile(newPath, ext)
+		// 分章正文/排版缓存按书籍 id 命名，迁 id 后旧目录不可复用（逐章搬运不值当）：清掉待下次开书按整文重建
+		removeChapterFiles(book.id)
+		removeChapterFiles(newId)
+		clearSavedLayouts(book.id)
+		clearSavedLayouts(newId)
+		// EPUB 派生文本/目录/href 映射按 id 命名：迁 id 后清掉，首次开书由 ensureEpubText 重新生成
+		clearEpubLocal(book.id)
+		clearEpubLocal(newId)
+		// MD 派生文本按 id 命名：迁 id 后清掉，首次开书由 ensureMdText 重新生成
+		clearMdLocal(book.id)
+		clearMdLocal(newId)
+		// DOCX 派生文本按 id 命名：迁 id 后清掉，首次开书由 ensureDocxText 重新生成
+		clearDocxLocal(book.id)
+		clearDocxLocal(newId)
+		// MOBI / AZW3 派生文本与同端精确位置按 id 命名：迁 id 后清掉，首次开书经 ensureKindleText 重新生成
+		clearKindleLocal(book.id)
+		clearKindleLocal(newId)
+		clearBookCatalog(book.id)
+		clearBookCatalog(newId)
+		// #ifndef WEB
+		try {
+			uni.getFileSystemManager().rmdirSync(uni.env.USER_DATA_PATH + '/pdf_cache/' + book.id, true)
+		} catch (e) {
+			// txt 书或目录不存在忽略
+		}
+		// #endif
+	}
+	// 本地记录替换为云端记录（本地进度较新时保留本地值）
+	const cloudBook = bookFromCloud(data)
+	if (cloudBook == null) {
+		throw new Error(t('books.cloudParseFail'))
+	}
+	cloudBook.path = newPath
+	if (book.lastReadAt > cloudReadMs) {
+		cloudBook.lastChapter = book.lastChapter
+		cloudBook.lastPageIndex = book.lastPageIndex
+		cloudBook.lastScrollTop = book.lastScrollTop
+		cloudBook.lastPercent = book.lastPercent
+		cloudBook.pdfRatio = book.pdfRatio
+		cloudBook.lastReadAt = book.lastReadAt
+	}
+	upsertLocalBook(cloudBook)
+	// 移除旧离线记录：upsertLocalBook 按新 id 去重，不清旧负数行；残留会使书架出现双同名书，
+	// 且下次同步重跑迁移时把已改名的正文当作源，误删新正文文件
+	const stale = loadBooks()
+	const si = findCached(book.id, stale)
+	if (si >= 0) {
+		stale.splice(si, 1)
+		saveBooks(stale)
+	}
+}
+
+/**
+ * 登录后同步离线导入书籍（书架进入时经 fetchBooksFromCloud 调用，登录态已确认）：
+ * 逐本云端登记（同名复用行）→ id 迁移 → 离线进度/笔记回补；任一本失败仅告警并保留待同步态，
+ * 下次书架进入再试（每本独立容错，不阻断其余同步与书架刷新）
+ */
+async function syncPendingBooks() : Promise<void> {
+	const list = loadBooks()
+	const pending : LocalBook[] = []
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].id < 0) {
+			pending.push(list[i])
+		}
+	}
+	// 按导入时间升序注册：后端新增书置顶（最小序），后导入的后注册获得更小序，连续导入仍保持「最后添加最前」
+	pending.sort((a : LocalBook, b : LocalBook) : number => a.addedAt - b.addedAt)
+	for (let i = 0; i < pending.length; i++) {
+		const book = pending[i]
+		try {
+			const res = await registerBook(book.title, book.format, book.size, book.chapterCount, book.hasPreface, book.author)
+			if (res.code == 0 && res.data != null) {
+				await migratePendingBook(book, res.data!)
+			}
+		} catch (e) {
+			console.warn('离线导入书籍同步失败，保留本地待下次再试：' + book.title, e)
+		}
+	}
+}
+
+// ==================== 阅读时长（按日云端统计 + 本地缓存镜像） ====================
+
+/** 阅读时长统计缓存（today/total 分钟数；storage JSON 另含 date 归属日期用于跨天归零，见 saveStats/loadStats） */
+type ReadingStatsCache = {
+	today: number
+	total: number
+}
+
+/** 统计缓存日期戳（'YYYY-MM-DD'，客户端本地日期，设备时区按东八区约定） */
+function statsTodayKey() : string {
+	const d = new Date()
+	const p = (n : number) : string => (n < 10 ? '0' + n : '' + n)
+	return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+}
+
+/** 读取统计缓存（today/total 分钟数；损坏容错归零；date 非当日则 today 归零仅保留 total） */
+function loadStats() : ReadingStatsCache {
+	const stored  = uni.getStorageSync(STORAGE_STATS)
+	if (typeof stored == 'string' && (stored as string).length > 0) {
+		const obj = JSON.parse<UTSJSONObject>(stored as string)
+		if (obj != null) {
+			const today = obj.getNumber('today') ?? 0
+			const total = obj.getNumber('total') ?? 0
+			if (obj.getString('date') == statsTodayKey()) {
+				return { today: today, total: total }
+			}
+			return { today: 0, total: total }
+		}
+	}
+	return { today: 0, total: 0 }
+}
+
+function saveStats(today : number, total : number) : void {
+	const obj = {} as UTSJSONObject
+	obj['today'] = today
+	obj['total'] = total
+	obj['date'] = statsTodayKey()
+	uni.setStorageSync(STORAGE_STATS, JSON.stringify(obj))
+}
+
+/** 今日已读分钟数（书架统计卡展示；缓存镜像，云端为准由 fetchBooksFromCloud 顺带覆盖） */
+export function getTodayMinutes() : number {
+	return loadStats().today
+}
+
+/** 累计阅读分钟数（福利页展示） */
+export function getTotalMinutes() : number {
+	return loadStats().total
+}
+
+/** 累计阅读分钟数（由 addReadingSession 统一入口调用）：本地镜像即写 + 云端上报按响应回正（未登录仅记本地）。
+ *  todayPart 为归属今日的部分（跨零点会话按 0 点截断，历史段不进今日镜像），mins 为整段分钟数
+ *  （云端按 started_at 以 0 点截断分日入账，响应回正后与本地一致） */
+function addTodayMinutes(todayPart : number, mins : number, startedMs : number) : void {
+	if (mins <= 0) {
+		return
+	}
+	const cur = loadStats()
+	saveStats(cur.today + todayPart, cur.total + mins)
+	if (!hasAccessToken()) {
+		return
+	}
+	reportMinutes(mins, cnFormatMs(startedMs)).then((res) => {
+		// 以服务端累计回正（多端同日累加不重不漏）
+		if (res.code == 0 && res.data != null) {
+			saveStats(res.data!.getNumber('today_minutes') ?? 0, res.data!.getNumber('total_minutes') ?? 0)
+			// 云端时长确认后自动发放已达成的阅读档位奖励（清单由后端返回），全局提示到账
+			notifyAutoClaimed(res.data!)
+		}
+	}, (_e : any) : void => {
+		// 拒绝原因无类型（平台边界），显式 any
+		console.warn('阅读时长上报失败', _e)
+	})
+}
+
+/** 阅读档位自动领取提示：时长上报响应携带本次自动发放清单（tier_minutes/reward）与自动签到结果
+（checkin，未发生发放或当日已签到时为 null，后端已入账）；结算发生在阅读页 onHide/onUnload，
+页面级提示不可见，故用全局 toast */
+function notifyAutoClaimed(data : UTSJSONObject) : void {
+	const arr = data.getArray('claimed')
+	let checkinReward = 0
+	const checkinRaw = data['checkin']
+	if (checkinRaw != null) {
+		checkinReward = (checkinRaw as UTSJSONObject).getNumber('reward') ?? 0
+	}
+	if ((arr == null || arr.length == 0) && checkinReward <= 0) {
+		return
+	}
+	let sum = 0
+	if (arr != null) {
+		for (let i = 0; i < arr.length; i++) {
+			sum += (arr[i] as UTSJSONObject).getNumber('reward') ?? 0
+		}
+	}
+	if (checkinReward > 0) {
+		uni.showToast({ title: tf('books.rewardAutoCheckinN', [sum.toString(), checkinReward.toString()]), icon: 'none' })
+	} else {
+		uni.showToast({ title: tf('books.rewardAutoN', [sum.toString()]), icon: 'none' })
+	}
+}
+
+// ==================== 阅读会话流水（按书/时段明细账；本地暂存 + 登录后补传） ====================
+
+const STORAGE_SESSIONS = 'reading_sessions_pending'
+/** 暂存队列上限（长期未登录防无限增长；超出丢最旧） */
+const SESSIONS_PENDING_CAP = 500
+
+/** 暂存会话条目（字段名与上报接口对齐；offline=记录时未登录，补传时需聚合时长，在线条目已由分钟上报计入防双计） */
+type PendingSession = {
+	book_id: number
+	source: string
+	started_at: string
+	ended_at: string
+	minutes: number
+	offline: boolean
+}
+
+/** ms → 'YYYY-MM-DD HH:mm:ss'（客户端本地时刻格式化，与 cnDatetimeToMs 解析口径互逆；设备时区按东八区约定） */
+function cnFormatMs(ms: number) : string {
+	const d = new Date(ms)
+	const p = (n: number) : string => (n < 10 ? '0' + n : '' + n)
+	return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+}
+
+/** 会话中归属「今天」的分钟数（0 点截断口径）：起算时刻早于今日 0 点的部分归属历史日，
+ *  不计入今日镜像展示与今日档位结算；与云端 _split_minutes_by_day 的余数并入末段口径一致
+ *  （末段即今日段）。会话整体早于今日 0 点结束（后台停留过夜后的截断结算）返回 0 */
+function todayPortionMinutes(startedMs : number, endedMs : number, mins : number) : number {
+	const now = new Date()
+	const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+	if (endedMs <= dayStart) {
+		return 0
+	}
+	if (startedMs >= dayStart) {
+		return mins
+	}
+	return Math.max(mins - Math.floor((dayStart - startedMs) / 60000), 0)
+}
+
+function loadPendingSessions() : PendingSession[] {
+	const stored  = uni.getStorageSync(STORAGE_SESSIONS)
+	if (typeof stored == 'string' && (stored as string).length > 0) {
+		const obj = JSON.parse<UTSJSONObject>(stored as string)
+		const arr = obj == null ? null : obj.getArray('list')
+		const list : PendingSession[] = []
+		if (arr != null) {
+			// getArray 元素为 any，统一 as UTSJSONObject 收窄；空判断后 UTS 不做智能转换，经 ! 断言
+			for (let i = 0; i < arr.length; i++) {
+				const o = arr[i] as UTSJSONObject
+				const bookId = o.getNumber('book_id')
+				const minutes = o.getNumber('minutes')
+				if (bookId == null || minutes == null) {
+					continue
+				}
+				list.push({
+					book_id: bookId!,
+					source: o.getString('source') ?? 'txt',
+					started_at: o.getString('started_at') ?? '',
+					ended_at: o.getString('ended_at') ?? '',
+					minutes: minutes!,
+					// 旧版条目无该字段：均产生于未登录期（登录态条目即时直传），默认按离线补聚合
+					offline: o.getBoolean('offline') ?? true
+				} as PendingSession)
+			}
+		}
+		return list
+	}
+	return []
+}
+
+function savePendingSessions(list : PendingSession[]) : void {
+	const arr : UTSJSONObject[] = []
+	for (let i = 0; i < list.length; i++) {
+		const s = list[i]
+		const o = {} as UTSJSONObject
+		o['book_id'] = s.book_id
+		o['source'] = s.source
+		o['started_at'] = s.started_at
+		o['ended_at'] = s.ended_at
+		o['minutes'] = s.minutes
+		o['offline'] = s.offline
+		arr.push(o)
+	}
+	const wrap = {} as UTSJSONObject
+	wrap['list'] = arr
+	uni.setStorageSync(STORAGE_SESSIONS, JSON.stringify(wrap))
+}
+
+/** 无操作超时阈值（超过则时长截断，下次操作重新起算） */
+const READING_IDLE_TIMEOUT_MS = 10 * 60 * 1000
+
+/** 创建阅读会话时钟（source 为流水来源标识：'txt'/'pdf'/'epub'/'md'/'docx'/'mobi'/'azw3'） */
+export function createReadingClock(source : string) : ReadingClock {
+	let enterAt = 0
+	let lastActiveAt = 0
+	return {
+		onShown: () => {
+			enterAt = Date.now()
+			lastActiveAt = enterAt
+		},
+		onActive: (bookId : number) => {
+			const now = Date.now()
+			if (enterAt > 0 && lastActiveAt > 0 && now - lastActiveAt > READING_IDLE_TIMEOUT_MS && bookId != 0) {
+				addReadingSession(bookId, source, enterAt, lastActiveAt + READING_IDLE_TIMEOUT_MS, false)
+				enterAt = now
+			}
+			lastActiveAt = now
+		},
+		settle: (bookId : number, quiet : boolean) : number => {
+			let mins = 0
+			if (enterAt > 0) {
+				const endAt = lastActiveAt > 0 ? Math.min(Date.now(), lastActiveAt + READING_IDLE_TIMEOUT_MS) : Date.now()
+				mins = addReadingSession(bookId, source, enterAt, endAt, quiet)
+			}
+			enterAt = 0
+			lastActiveAt = 0
+			return mins
+		}
+	} as ReadingClock
+}
+
+/** 阅读会话入账（reader/pdfreader 结算统一入口）：返回本次入账分钟数（0=不足 1 分钟丢弃）。
+ *  本地镜像与云端分钟上报均按 0 点截断分日：今日只累计 0 点后的部分，整段分钟数经
+ *  started_at 交云端分日入账（含 0 点前的历史段）。
+ *  quiet=false 正常链路：本地镜像 + 云端分钟上报 + 流水本地暂存在线即传（失败保留待补传）；
+ *  quiet=true 卸载期安静结算（H5 关标签/刷新时页面级 onUnload 不触发）：异步请求不可靠，仅写
+ *  本地镜像与流水队列（offline=true），时长经下次进入书架的补传聚合入每日统计（防双计防丢失） */
+export function addReadingSession(bookId : number, source : string, startedMs : number, endedMs : number, quiet : boolean) : number {
+	const mins = Math.floor((endedMs - startedMs) / 60000)
+	if (mins <= 0) {
+		return 0
+	}
+	// 跨零点截断：本地「今日」只累计 0 点后的部分，历史段归属起算日（云端按 started_at 同口径分日入账）
+	const todayPart = todayPortionMinutes(startedMs, endedMs, mins)
+	if (quiet) {
+		const cur = loadStats()
+		saveStats(cur.today + todayPart, cur.total + mins)
+	} else {
+		addTodayMinutes(todayPart, mins, startedMs)
+	}
+	const list = loadPendingSessions()
+	list.push({
+		book_id: bookId,
+		source: source,
+		started_at: cnFormatMs(startedMs),
+		ended_at: cnFormatMs(endedMs),
+		minutes: mins,
+		// 未登录记录：登录后补传时需聚合时长（已登录条目时长经 addTodayMinutes→分钟上报计入）
+		offline: quiet || !hasAccessToken()
+	} as PendingSession)
+	while (list.length > SESSIONS_PENDING_CAP) {
+		list.shift()
+	}
+	savePendingSessions(list)
+	if (!quiet && hasAccessToken()) {
+		flushPendingSessions()
+	}
+	return mins
+}
+
+/** flush 进行中标记（防结算直传与书架补传并发重传同一条目） */
+let sessionsFlushing = false
+
+/**
+ * 暂存会话流水只读快照（未登录统计页本地兜底用，plain 对象避免暴露内部类型）
+ * 返回元素字段：book_id / started_at、ended_at（'YYYY-MM-DD HH:mm:ss'）/ minutes
+ */
+export function exportPendingSessionRows() : UTSJSONObject[] {
+	const list = loadPendingSessions()
+	const rows : UTSJSONObject[] = []
+	for (let i = 0; i < list.length; i++) {
+		const s = list[i]
+		const o = {} as UTSJSONObject
+		o['book_id'] = s.book_id
+		o['started_at'] = s.started_at
+		o['ended_at'] = s.ended_at
+		o['minutes'] = s.minutes
+		rows.push(o)
+	}
+	return rows
+}
+
+/**
+ * 暂存会话补传（登录态调用；书架进入时机触发）：
+ * 批量上报全部暂存条目——请求成功即清空（含后端跳过的无效条目，重试无意义），
+ * 请求失败整体保留下次再试
+ */
+export async function flushPendingSessions() : Promise<void> {
+	if (!hasAccessToken() || sessionsFlushing) {
+		return
+	}
+	const list = loadPendingSessions()
+	if (list.length == 0) {
+		return
+	}
+	sessionsFlushing = true
+	try {
+		const arr : UTSJSONObject[] = []
+		for (let i = 0; i < list.length; i++) {
+			const s = list[i]
+			const o = {} as UTSJSONObject
+			o['book_id'] = s.book_id
+			o['source'] = s.source
+			o['started_at'] = s.started_at
+			o['ended_at'] = s.ended_at
+			o['minutes'] = s.minutes
+			o['aggregate_minutes'] = s.offline
+			arr.push(o)
+		}
+		const res = await reportReadingSessions(arr)
+		if (res.code == 0) {
+			savePendingSessions([])
+		}
+	} catch (e) {
+		console.warn('会话流水补传失败，保留待下次', e)
+	} finally {
+		sessionsFlushing = false
+	}
+}
+
+/** 离线书注册成功后，暂存会话流水的 book_id 随迁（负数本地 id → 云端正数 id） */
+function relocatePendingSessions(oldId : number, newId : number) : void {
+	const list = loadPendingSessions()
+	let changed = false
+	for (let i = 0; i < list.length; i++) {
+		if (list[i].book_id == oldId) {
+			list[i].book_id = newId
+			changed = true
+		}
+	}
+	if (changed) {
+		savePendingSessions(list)
+	}
+}
+
+// ==================== 旧版本地真源清理（云化一次性） ====================
+
+/**
+ * 清理云化前的本地旧书数据（正文文件 + 进度 + 旧笔记/书签/划线 key）。
+ * 幂等：旧 key 不存在即空操作；旧时长按日 key 无法枚举，属无害残留
+ */
+export function cleanupLegacyBooks() : void {
+	const stored  = uni.getStorageSync(LEGACY_BOOKS)
+	if (typeof stored != 'string' || (stored as string).length == 0) {
+		return
+	}
+	try {
+		const arr = JSON.parse<UTSJSONObject[]>(stored as string)
+		if (arr != null) {
+			for (let i = 0; i < arr.length; i++) {
+				const path = arr[i].getString('path')
+				if (path != null && path.length > 0) {
+					// #ifndef WEB
+					try {
+						uni.getFileSystemManager().unlinkSync(path)
+					} catch (e) {
+						// 文件可能已被系统清理，忽略
+					}
+					// #endif
+				}
+				const id = arr[i].getString('id')
+				if (id != null && id.length > 0) {
+					try {
+						uni.removeStorageSync('reader_progress_' + id)
+					} catch (e) {
+						// 忽略
+					}
+					try {
+						uni.removeStorageSync('pdf_progress_' + id)
+					} catch (e) {
+						// 忽略
+					}
+				}
+			}
+		}
+	} catch (e) {
+		// 旧数据损坏按已清理处理
+	}
+	try {
+		uni.removeStorageSync(LEGACY_BOOKS)
+	} catch (e) {
+		// 忽略
+	}
+	try {
+		uni.removeStorageSync(LEGACY_UNDERLINES)
+	} catch (e) {
+		// 忽略
+	}
+	try {
+		uni.removeStorageSync(LEGACY_THOUGHTS)
+	} catch (e) {
+		// 忽略
+	}
+	try {
+		uni.removeStorageSync(LEGACY_BOOKMARKS)
+	} catch (e) {
+		// 忽略
+	}
+}

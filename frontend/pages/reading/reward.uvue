@@ -123,19 +123,19 @@
 <script setup lang="uts">
 	import BackButton from '@/components/common/BackButton.uvue'
 	import PageHeader from '@/components/common/PageHeader.uvue'
-	import { getTodayMinutes, getTotalMinutes } from '@/utils/books.uts'
+	import { getTodayMinutes, getTotalMinutes } from '@/pages/reading/utils/books.uts'
 	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
 	import type { ApiResponse } from '@/utils/requestDefs.ts'
 	import { hasAccessToken } from '@/utils/request.uts'
 	import { fetchActivitySummary, postCheckin, postCheckinMakeup, claimReadingReward } from '@/api/activity.uts'
-	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/utils/rewards.uts'
+	import { REWARD_TIERS, fmtRemainMinutes, fmtMinuteCount, tierTotalReward } from '@/pages/reading/utils/rewards.uts'
 	import { useUserStore, hasMembershipRole } from '@/stores/user.uts'
 	// i18n：本页 v-for 变量名 t 与取词函数冲突，取词函数别名 tr
 	import { t as tr, tf } from '@/utils/i18n.uts'
 	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	// 词典注册（reward 页文案 + 公共段 + 奖励共享段）
-	import '@/utils/locales/reward.uts'
-	import '@/utils/locales/rewards.uts'
+	import '@/pages/reading/utils/locales/reward.uts'
+	import '@/pages/reading/utils/locales/rewards.uts'
 	import '@/utils/locales/common.uts'
 
 	type DayView = {

@@ -1,0 +1,36 @@
+/**
+ * MOBI / AZW3 解析与阅读词典段（pages/reading/utils/kindleparse.uts / pages/reading/utils/kindleweb.uts / pages/reading/kindlereader.uvue /
+ * static/kindle/reader.html）
+ * 模块载入时注册进 i18n 全局词典；各引用方引入本文件即完成注册。
+ */
+import { registerDict } from '@/utils/i18n'
+
+const zh = new Map<string, string>([
+	['kindle.drm', '该文件受 DRM 保护，暂不支持导入'],
+	['kindle.invalid', '不是有效的 MOBI / AZW3 文件'],
+	['kindle.readFail', '电子书文件读取失败'],
+	['kindle.textFail', '电子书正文生成失败，请重新导入'],
+	['kindle.openFail', '电子书打开失败'],
+	['kindle.textFallback', '以文本模式打开'],
+	['kindle.retry', '重试'],
+	['kindle.externalLinkBlocked', '已拦截外部链接'],
+	['kindle.chapterFallback', '第 {0} 章'],
+	['kindle.kfxUnsupported', '暂不支持 KFX 格式，请先转换为 EPUB 或 AZW3 后再导入（仅支持无 DRM 文件）'],
+	['kindle.empty', '未提取到可阅读的正文'],
+])
+
+const en = new Map<string, string>([
+	['kindle.drm', 'This file is DRM-protected and cannot be imported'],
+	['kindle.invalid', 'Not a valid MOBI / AZW3 file'],
+	['kindle.readFail', 'Failed to read the e-book file'],
+	['kindle.textFail', 'Failed to generate e-book text; import it again'],
+	['kindle.openFail', 'Failed to open the e-book'],
+	['kindle.textFallback', 'Open in text mode'],
+	['kindle.retry', 'Retry'],
+	['kindle.externalLinkBlocked', 'External link blocked'],
+	['kindle.chapterFallback', 'Chapter {0}'],
+	['kindle.kfxUnsupported', 'KFX is not supported; convert it to EPUB or AZW3 before importing (DRM-free files only)'],
+	['kindle.empty', 'No readable text found'],
+])
+
+registerDict(zh, en)
