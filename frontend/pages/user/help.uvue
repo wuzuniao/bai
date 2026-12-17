@@ -10,7 +10,7 @@
 					<view class="help-page__card">
 						<text class="help-page__card-title">{{ t('help.faqFormatTitle') }}</text>
 						<view class="help-page__table">
-							<view class="help-page__table-row">
+							<view class="help-page__table-head">
 								<text class="help-page__table-cell help-page__table-cell--format help-page__table-cell--head">{{ t('help.faqFormatHeaderFormat') }}</text>
 								<text class="help-page__table-cell help-page__table-cell--head">{{ t('help.faqFormatHeaderWeixin') }}</text>
 								<text class="help-page__table-cell help-page__table-cell--head">{{ t('help.faqFormatHeaderH5') }}</text>
@@ -154,17 +154,30 @@
 		font-weight: 400;
 	}
 
-	/* ===== 书籍格式支持表 ===== */
+	/* ===== 书籍格式支持表 =====
+	   卡片内容宽约 590rpx，行左右内边距 12rpx 后可用宽约 564rpx：
+	   首列 84rpx 恰好容纳格式代码（最宽 AZW3 粗体 26rpx 约 76rpx），其余四端列均分剩余约 120rpx，
+	   表头 22rpx（最长「微信小程序」约 110rpx）、正文 26rpx（最长「系统打开」约 104rpx）均可单行容纳 */
 	.help-page__table {
-		margin-top: 16rpx;
+		margin-top: 20rpx;
 		flex-direction: column;
+		box-sizing: border-box;
+		border: 1px solid $bai-pale;
+		border-radius: $bai-rounded-sm;
+		overflow: hidden;
+	}
+
+	.help-page__table-head {
+		flex-direction: row;
+		align-items: center;
+		padding: 18rpx 12rpx;
+		background-color: $bai-canvas-soft;
 	}
 
 	.help-page__table-row {
 		flex-direction: row;
 		align-items: center;
-		padding-top: 16rpx;
-		padding-bottom: 16rpx;
+		padding: 20rpx 12rpx;
 		border-top: 1px solid $bai-pale;
 	}
 
@@ -172,25 +185,26 @@
 		flex: 1;
 		text-align: center;
 		color: $bai-body;
-		font-size: 22rpx;
-		line-height: 34rpx;
+		font-size: 26rpx;
+		line-height: 38rpx;
 		font-weight: 400;
-	}
-
-	.help-page__table-cell--head {
-		color: $bai-mute;
-		font-size: 20rpx;
-		line-height: 30rpx;
-		font-weight: $bai-font-weight-strong;
 	}
 
 	/* 首列用 flex-basis 固宽：flex:1 的 basis 0% 会吞掉 width（H5 实测五列被均分致 MOBI/AZW3 裁切） */
 	.help-page__table-cell--format {
-		flex: 0 0 170rpx;
-		width: 170rpx;
+		flex: 0 0 84rpx;
+		width: 84rpx;
 		text-align: left;
 		color: $bai-ink;
-		font-weight: $bai-font-weight-strong;
+		font-weight: 700;
+	}
+
+	/* 表头样式置于 --format 之后：首列格式表头同时带两个修饰类，后声明的 header 颜色覆写首列正文色，使五列表头同色 */
+	.help-page__table-cell--head {
+		color: $bai-ink-deep;
+		font-size: 22rpx;
+		line-height: 32rpx;
+		font-weight: 700;
 	}
 
 	.help-page__note {
