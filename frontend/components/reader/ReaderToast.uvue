@@ -78,7 +78,7 @@
 		left: 50%;
 		top: 50%;
 		transform: translate(-50%, -50%);
-		z-index: 90;
+		z-index: 100;
 		/* #ifdef WEB */
 		max-width: 336px;
 		/* #endif */

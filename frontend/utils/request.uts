@@ -17,13 +17,13 @@ import './locales/request.uts'
 // 类型留在 .uts 会报“未导出”。本文件导入供内部使用并再导出给调用方。
 import type { ApiResponse, RequestOptions } from './requestDefs.ts'
 
-/** 业务后端请求选项（直连 API_BASE_URL、带认证头、401 静默；reading/activity/cos 共用，timeout 可覆盖默认 10s） */
-export function apiOpts(url : string, method : RequestMethod, data : UTSJSONObject | null, timeout : number = 10000) : RequestOptions {
+/** 业务后端请求选项（直连 API_BASE_URL、带认证头、401 静默；reading/activity/cos 共用，timeout 可覆盖默认 10s；auth=false 用于字典查询等公共只读接口） */
+export function apiOpts(url : string, method : RequestMethod, data : UTSJSONObject | null, timeout : number = 10000, auth : boolean = true) : RequestOptions {
 	return {
 		url: url,
 		method: method,
 		data: data,
-		auth: true,
+		auth: auth,
 		timeout: timeout,
 		baseUrl: API_BASE_URL,
 		silent: true

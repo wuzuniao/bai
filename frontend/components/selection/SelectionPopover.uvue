@@ -152,6 +152,17 @@
 			@share-image="emit('shareImage', $event)"
 			@overlay-changed="onOverlayChanged"
 		/>
+
+		<!-- 字典查询子组件（划词查询：二维卡片矩阵/简繁多字典/保存图片/分享/帮助卡片；头部头像与分享卡片同源） -->
+		<DictionaryPanel
+			ref="dictionaryPanelRef"
+			:page-h="pageH"
+			:host-scaled="hostScaled"
+			:logo-src="logoSrc"
+			@toast="emit('toast', $event)"
+			@share-image="emit('shareImage', $event)"
+			@overlay-changed="onOverlayChanged"
+		/>
 	</view>
 </template>
 
@@ -161,6 +172,7 @@
 	import { comparePos, normalizeSpan, applySpanUnderlineToStorage, removeThoughtBySpan } from '@/utils/readerTypes.uts'
 	import ThoughtPanel from '@/components/selection/ThoughtPanel.uvue'
 	import ShareCard from '@/components/selection/ShareCard.uvue'
+	import DictionaryPanel from '@/components/selection/DictionaryPanel.uvue'
 	import { t } from '@/utils/i18n.uts'
 	import { columnRpxToPx, toCanvasX, toCanvasY } from '@/utils/layout.uts'
 	import { READER_THEME_LIGHT } from '@/utils/theme.uts'
@@ -182,7 +194,7 @@
 	 * 复制：写入剪贴板（微信端系统提示，其他端页面内提示）。
 	 * 划线：本地缓存区间运算（切换式：完全覆盖取消、否则并入），存储 key
 	 *       reader_underlines（云端真源的本地镜像，写入后云端静默跟随）。
-	 * 查询：占位提示。
+	 * 查询：打开 DictionaryPanel 底部抽屉（二维卡片矩阵/简繁多字典/保存图片/分享/帮助卡片）。
 	 * 写想法/查看卡片/分享：经 thoughtPanelRef/shareCardRef 调子组件
 	 *       （openEditor/open/showThoughtView/hideThoughtView）。
 	 * 划线/想法写入后子组件 emit('sync') 通知宿主重读本地存储刷新渲染；
@@ -270,6 +282,7 @@
 	 *  统一用内置 ComponentPublicInstance + $callMethod（方法名为字符串，子组件改名须同步调用点） ===== */
 	const thoughtPanelRef = ref<ComponentPublicInstance | null>(null)
 	const shareCardRef = ref<ComponentPublicInstance | null>(null)
+	const dictionaryPanelRef = ref<ComponentPublicInstance | null>(null)
 
 	/** 气泡定位（px，视口坐标）：体中心跟随焦点（钳制屏幕内），垂直优先上方、空间不足转下方 */
 	const popoverLeft = ref(0)
@@ -1290,7 +1303,7 @@
 		} else if (action == 'underline') {
 			doUnderline()
 		} else if (action == 'query') {
-			emit('toast', t('sel.queryTodo'))
+			dictionaryPanelRef.value?.$callMethod('open', props.text)
 			delayDismiss()
 		} else if (action == 'share') {
 			shareCardRef.value?.$callMethod('open')
@@ -1306,8 +1319,13 @@
 		thoughtPanelRef.value?.$callMethod('hideThoughtView')
 	}
 
-	/** 转发封面路径直读转发（宿主 onShareAppMessage 经 ref 消费；emit 链真机不可靠） */
+	/** 转发封面路径直读转发（宿主 onShareAppMessage 经 ref 消费；emit 链真机不可靠；
+	 *  字典卡片与分享卡片各自维护封面，优先取当前打开的字典面板封面） */
 	function coverImagePath() : string {
+		const dictCover = (dictionaryPanelRef.value?.$callMethod('coverImagePath') as string | null) ?? ''
+		if (dictCover.length > 0) {
+			return dictCover
+		}
 		return (shareCardRef.value?.$callMethod('coverImagePath') as string | null) ?? ''
 	}
 

@@ -1,0 +1,21 @@
+/**
+ * 字典查询接口（直连本项目后端，公共只读接口）
+ * --------------------------------------------------------------------------
+ * - POST /api/v1/dictionary/analyze：划词分析（提取多字词/单字，返回多字典卡片）
+ * - GET  /api/v1/dictionary/sources：字典来源与授权说明（帮助卡片）
+ * - 返回 ApiResponse（code=0 成功，data 为内层业务数据）；解析在 utils/dictionaryParse.uts
+ */
+import type { ApiResponse } from '@/utils/requestDefs.ts'
+import { request, apiOpts } from '@/utils/request.uts'
+
+/** 划词分析（text 为选区文本，最多 200 字；公共只读接口，不依赖登录态） */
+export function analyzeDictionary(text: string) : Promise<ApiResponse> {
+	const data = {} as UTSJSONObject
+	data['text'] = text
+	return request(apiOpts('/api/v1/dictionary/analyze', 'POST', data, 15000, false))
+}
+
+/** 字典来源与授权/使用说明（公共只读接口，不依赖登录态） */
+export function fetchDictionarySources() : Promise<ApiResponse> {
+	return request(apiOpts('/api/v1/dictionary/sources', 'GET', null, 15000, false))
+}

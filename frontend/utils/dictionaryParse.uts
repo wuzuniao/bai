@@ -1,0 +1,153 @@
+/**
+ * 字典接口响应解析（手动逐字段映射）
+ * --------------------------------------------------------------------------
+ * 约束：禁止 JSON.parse<Array<自定义类型>>（微信小程序 UTS 编译器会擦除纯类型导入导致
+ * 运行时 ReferenceError）；统一从 UTSJSONObject 逐字段读取并构造强类型对象。
+ */
+import type { DictCard, DictPronunciation, DictSegment, DictSense, DictSourceInfo } from './dictionaryDefs.ts'
+
+/** 读取字符串数组（缺失/null 返回空数组） */
+function readStringArray(obj : UTSJSONObject, key : string) : string[] {
+	const raw = obj.getArray(key)
+	const out : string[] = [] as string[]
+	if (raw == null) {
+		return out
+	}
+	for (let i = 0; i < raw.length; i++) {
+		const v = raw[i]
+		if (v != null) {
+			out.push(v as string)
+		}
+	}
+	return out
+}
+
+/** 解析单个义项 */
+function parseSense(obj : UTSJSONObject) : DictSense {
+	return {
+		pos: obj.getString('pos') ?? '',
+		definition: obj.getString('definition') ?? '',
+		examples: readStringArray(obj, 'examples'),
+		quotes: readStringArray(obj, 'quotes'),
+		synonyms: obj.getString('synonyms') ?? '',
+		antonyms: obj.getString('antonyms') ?? ''
+	} as DictSense
+}
+
+/** 解析一个读音 */
+function parsePronunciation(obj : UTSJSONObject) : DictPronunciation {
+	const senses : DictSense[] = [] as DictSense[]
+	const rawSenses = obj.getArray('senses')
+	if (rawSenses != null) {
+		for (let i = 0; i < rawSenses.length; i++) {
+			const item = rawSenses[i]
+			if (item != null) {
+				senses.push(parseSense(item as UTSJSONObject))
+			}
+		}
+	}
+	return {
+		pinyin: obj.getString('pinyin') ?? '',
+		zhuyin: obj.getString('zhuyin') ?? '',
+		senses: senses
+	} as DictPronunciation
+}
+
+/** 解析一张字典卡片 */
+function parseCard(obj : UTSJSONObject) : DictCard {
+	const prons : DictPronunciation[] = [] as DictPronunciation[]
+	const rawProns = obj.getArray('pronunciations')
+	if (rawProns != null) {
+		for (let i = 0; i < rawProns.length; i++) {
+			const item = rawProns[i]
+			if (item != null) {
+				prons.push(parsePronunciation(item as UTSJSONObject))
+			}
+		}
+	}
+	return {
+		source: obj.getString('source') ?? '',
+		source_name: obj.getString('source_name') ?? '',
+		lang: obj.getString('lang') ?? 'zh-Hans',
+		word: obj.getString('word') ?? '',
+		word_type: obj.getNumber('word_type') ?? 0,
+		pinyin: obj.getString('pinyin') ?? '',
+		zhuyin: obj.getString('zhuyin') ?? '',
+		radical: obj.getString('radical') ?? '',
+		strokes: obj.getNumber('strokes') ?? 0,
+		traditional: obj.getString('traditional') ?? '',
+		simplified: obj.getString('simplified') ?? '',
+		pronunciations: prons
+	} as DictCard
+}
+
+/** 解析 analyze 接口 data → segments */
+export function parseAnalyzeData(data : UTSJSONObject | null) : DictSegment[] {
+	const out : DictSegment[] = [] as DictSegment[]
+	if (data == null) {
+		return out
+	}
+	const rawSegs = data.getArray('segments')
+	if (rawSegs == null) {
+		return out
+	}
+	for (let i = 0; i < rawSegs.length; i++) {
+		const segRaw = rawSegs[i]
+		if (segRaw == null) {
+			continue
+		}
+		const s = segRaw as UTSJSONObject
+		const cards : DictCard[] = [] as DictCard[]
+		const rawCards = s.getArray('cards')
+		if (rawCards != null) {
+			for (let j = 0; j < rawCards.length; j++) {
+				const c = rawCards[j]
+				if (c != null) {
+					cards.push(parseCard(c as UTSJSONObject))
+				}
+			}
+		}
+		out.push({
+			text: s.getString('text') ?? '',
+			match_key: s.getString('match_key') ?? '',
+			type: s.getNumber('type') ?? 0,
+			type_name: s.getString('type_name') ?? '',
+			input_script: s.getString('input_script') ?? 'zh-Hans',
+			default_card_index: s.getNumber('default_card_index') ?? 0,
+			cards: cards
+		} as DictSegment)
+	}
+	return out
+}
+
+/** 解析 sources 接口 data → 来源列表 */
+export function parseSourcesData(data : UTSJSONObject | null) : DictSourceInfo[] {
+	const out : DictSourceInfo[] = [] as DictSourceInfo[]
+	if (data == null) {
+		return out
+	}
+	const raw = data.getArray('list')
+	if (raw == null) {
+		return out
+	}
+	for (let i = 0; i < raw.length; i++) {
+		const item = raw[i]
+		if (item == null) {
+			continue
+		}
+		const o = item as UTSJSONObject
+		out.push({
+			source_code: o.getString('source_code') ?? '',
+			name: o.getString('name') ?? '',
+			lang: o.getString('lang') ?? '',
+			version: o.getString('version') ?? '',
+			license: o.getString('license') ?? '',
+			license_url: o.getString('license_url') ?? '',
+			attribution: o.getString('attribution') ?? '',
+			usage_notice: o.getString('usage_notice') ?? '',
+			source_url: o.getString('source_url') ?? '',
+			sort_order: o.getNumber('sort_order') ?? 0
+		} as DictSourceInfo)
+	}
+	return out
+}

@@ -24,7 +24,6 @@ const zh = new Map<string, string>([
 	['sel.saveFailPerm', '保存失败，请检查相册权限'],
 	['sel.coverFailCanvas', '转发封面生成失败：画布不可用'],
 	['sel.coverFailExport', '转发封面生成失败：导出失败'],
-	['sel.queryTodo', '查询功能即将上线'],
 	['sel.copyFail', '复制失败，请重试'],
 	['sel.copied', '已复制到剪贴板']
 ])
@@ -49,7 +48,6 @@ const en = new Map<string, string>([
 	['sel.saveFailPerm', 'Save failed, check album permission'],
 	['sel.coverFailCanvas', 'Share cover failed: canvas unavailable'],
 	['sel.coverFailExport', 'Share cover failed: export error'],
-	['sel.queryTodo', 'Lookup coming soon'],
 	['sel.copyFail', 'Copy failed, try again'],
 	['sel.copied', 'Copied to clipboard']
 ])

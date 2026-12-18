@@ -1,0 +1,2115 @@
+<template>
+	<view class="dict-root" :style="rootStyle">
+		<view v-if="panelOpen" class="dict-mask" @click="closePanel">
+			<view class="dict-pop" :style="popStyle" @click.stop>
+				<!-- 卡片外上部操作：保存当前卡片 / 分享当前卡片（深色遮罩上，圆角胶囊） -->
+				<view v-if="segments.length > 0" class="dict-topbar">
+					<view class="dict-action" @click="saveCardImage">
+						<text class="dict-action-text">{{ t('dict.saveImage') }}</text>
+					</view>
+					<!-- #ifdef MP-WEIXIN -->
+					<button class="dict-action dict-action-share" open-type="share" :disabled="!shareActionReady">
+						<text class="dict-action-text dict-action-text-primary">{{ t('dict.share') }}</text>
+					</button>
+					<!-- #endif -->
+				</view>
+				<!-- 底部抽屉卡片：头部按分享卡片设计（头像半出顶缘 + 应用名居中 + 可滑动箭头提示） -->
+				<view
+					class="dict-card"
+					:style="cardStyle"
+					@touchstart="onTouchStart"
+					@touchmove="onTouchMove"
+					@touchend="onTouchEnd"
+					@touchcancel="onTouchEnd"
+				>
+					<scroll-view
+						direction="vertical"
+						class="dict-scroll"
+						:style="scrollStyle"
+						:scroll-top="scrollTopPx"
+						:show-scrollbar="false"
+						@scroll="onBodyScroll"
+						@scrolltoupper="onBodyTop"
+						@scrolltolower="onBodyBottom"
+					>
+						<view class="dict-scroll-inner" :style="scrollInnerStyle">
+							<!-- 卡片头部：应用名居中（与分享卡片同款），左右按需显示可点击切换卡片的滑动箭头 -->
+							<view class="dict-head">
+								<view class="dict-head-side">
+									<view v-if="canSlidePrev" class="dict-head-arrow-btn" @click="switchPrevCard">
+										<text class="dict-head-arrow">‹</text>
+									</view>
+								</view>
+								<text class="dict-head-app">{{ t('sel.appName') }}</text>
+								<view class="dict-head-side">
+									<view v-if="canSlideNext" class="dict-head-arrow-btn" @click="switchNextCard">
+										<text class="dict-head-arrow">›</text>
+									</view>
+								</view>
+							</view>
+
+							<!-- 主体字：拼音在字上方；右侧为可点击中文词典名 -->
+							<view v-if="segments.length > 0" class="dict-word-head">
+								<view class="dict-word-main">
+									<text v-if="wordPinyin.length > 0" class="dict-word-pinyin">{{ wordPinyin }}</text>
+									<rich-text v-if="hasGlyphToken(currentCard.word)" class="dict-word dict-word-rich" :nodes="glyphHtml(currentCard.word, currentCard.source, 68, true)"></rich-text>
+									<text v-else class="dict-word">{{ currentCard.word }}</text>
+								</view>
+								<view class="dict-source-btn" @click.stop="openHelp">
+									<text class="dict-source-text">{{ currentSourceName }}</text>
+								</view>
+							</view>
+							<!-- 词条元信息：部首 / 笔画 / 繁简（去重后的字典字段） -->
+							<view v-if="segments.length > 0 && currentMetaText.length > 0" class="dict-meta">
+								<text class="dict-meta-text">{{ currentMetaText }}</text>
+							</view>
+
+							<!-- 完整查询结果：段落间以空白分隔，不使用横线 -->
+							<view v-if="loading" class="dict-state">
+								<text class="dict-state-text">{{ t('dict.loading') }}</text>
+							</view>
+							<view v-else-if="errorText.length > 0" class="dict-state">
+								<text class="dict-state-text">{{ errorText }}</text>
+								<view class="dict-retry" @click="retry">
+									<text class="dict-retry-text">{{ t('dict.retry') }}</text>
+								</view>
+							</view>
+							<view v-else-if="segments.length == 0" class="dict-state">
+								<text class="dict-state-text">{{ t('dict.empty') }}</text>
+							</view>
+							<view v-else class="dict-results">
+								<view v-for="(pron, pi) in currentCard.pronunciations" :key="pi" class="dict-pron">
+									<!-- 首个读音已在字头拼音区展示，此处不再重复；后续读音保留分组标题 -->
+									<text v-if="pi > 0 && pronTitle(pron).length > 0" class="dict-pron-title">{{ pronTitle(pron) }}</text>
+									<view v-for="(sense, si) in pron.senses" :key="si" class="dict-sense">
+										<view class="dict-sense-head">
+											<text v-if="sense.pos.length > 0" class="dict-pos">{{ sense.pos }}</text>
+											<view v-if="hasGlyphToken(sense.definition)" class="dict-def dict-def-rich-wrap">
+												<rich-text class="dict-rich-text dict-rich-def" :nodes="glyphHtml(sense.definition, currentCard.source, 36, false)"></rich-text>
+											</view>
+											<text v-else class="dict-def">{{ sense.definition }}</text>
+										</view>
+										<view v-if="sense.examples.length > 0" class="dict-block">
+											<text class="dict-block-label">{{ t('dict.examples') }}</text>
+											<view v-for="(ex, ei) in sense.examples" :key="ei" class="dict-block-item">
+												<rich-text v-if="hasGlyphToken(ex)" class="dict-rich-text dict-block-line" :nodes="glyphHtml(ex, currentCard.source, 32, false)"></rich-text>
+												<text v-else class="dict-block-line">{{ ex }}</text>
+											</view>
+										</view>
+										<view v-if="sense.quotes.length > 0" class="dict-block">
+											<text class="dict-block-label">{{ t('dict.quotes') }}</text>
+											<view v-for="(q, qi) in sense.quotes" :key="qi" class="dict-block-item">
+												<rich-text v-if="hasGlyphToken(q)" class="dict-rich-text dict-block-line" :nodes="glyphHtml(q, currentCard.source, 32, false)"></rich-text>
+												<text v-else class="dict-block-line">{{ q }}</text>
+											</view>
+										</view>
+										<view v-if="sense.synonyms.length > 0 || sense.antonyms.length > 0" class="dict-syn-row">
+											<text v-if="sense.synonyms.length > 0" class="dict-syn">{{ t('dict.synonyms') }}：{{ sense.synonyms }}</text>
+											<text v-if="sense.antonyms.length > 0" class="dict-syn">{{ t('dict.antonyms') }}：{{ sense.antonyms }}</text>
+										</view>
+									</view>
+								</view>
+								<view v-if="currentCard.pronunciations.length == 0" class="dict-state-small">
+									<text class="dict-state-text">{{ t('dict.noCards') }}</text>
+								</view>
+							</view>
+						</view>
+					</scroll-view>
+				</view>
+				<!-- 头部头像圆环：圆心落在抽屉顶缘；置于实尺寸 .dict-pop 内避免 App 原生越界裁剪 -->
+				<view class="dict-logo-ring">
+					<image class="dict-logo" :src="logoSrc" />
+				</view>
+			</view>
+
+			<!-- 帮助卡片：一个可滚动卡片，按字典逐个说明正式署名/版本/许可/完整使用说明 -->
+			<view v-if="helpOpen" class="dict-help-mask" @click.stop="closeHelp">
+				<view class="dict-help-card" :style="helpPopStyle" @click.stop>
+					<view class="dict-help-header">
+						<text class="dict-help-title">{{ t('dict.helpTitle') }}</text>
+						<view class="dict-close" @click="closeHelp">
+							<text class="dict-close-text">×</text>
+						</view>
+					</view>
+					<scroll-view direction="vertical" class="dict-help-scroll" :style="helpScrollStyle" :show-scrollbar="false">
+						<view v-if="sourcesLoading" class="dict-state-small">
+							<text class="dict-state-text">{{ t('dict.helpLoading') }}</text>
+						</view>
+						<view v-else-if="sourcesError.length > 0" class="dict-state-small">
+							<text class="dict-state-text">{{ sourcesError }}</text>
+						</view>
+						<view v-for="(src, si) in sources" :key="si" class="dict-help-section">
+							<text class="dict-help-name">{{ src.name }}</text>
+							<text class="dict-help-line">{{ t('dict.version') }}：{{ src.version }}</text>
+							<text class="dict-help-line">{{ t('dict.license') }}：{{ src.license }}</text>
+							<text class="dict-help-line">{{ t('dict.attribution') }}：{{ src.attribution }}</text>
+							<text class="dict-help-line">{{ t('dict.sourceUrl') }}：{{ src.source_url }}</text>
+							<text v-if="src.license_url.length > 0" class="dict-help-line">{{ src.license_url }}</text>
+							<text v-for="(line, li) in noticeLines(src.usage_notice)" :key="li" class="dict-help-notice">{{ line }}</text>
+						</view>
+					</scroll-view>
+				</view>
+			</view>
+		</view>
+
+		<!-- 导出/分享封面用隐藏画布 -->
+		<canvas id="dict-canvas" type="2d" class="dict-canvas"></canvas>
+	</view>
+</template>
+
+<script setup lang="uts">
+	import { getCurrentInstance, ref, computed, watch } from 'vue'
+	import type { DictCard, DictPronunciation, DictSegment, DictSourceInfo } from '@/utils/dictionaryDefs.ts'
+	import { t } from '@/utils/i18n.uts'
+	import { analyzeDictionary, fetchDictionarySources } from '@/api/dictionary.uts'
+	import { parseAnalyzeData, parseSourcesData } from '@/utils/dictionaryParse.uts'
+	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX, rpxToPx, winBottomInset } from '@/utils/layout.uts'
+	import { getAccessToken } from '@/utils/request.uts'
+	import { API_BASE_URL } from '@/utils/config.uts'
+	// 词典注册（字典文案 + 应用名）
+	import '@/utils/locales/dictionary.uts'
+	import '@/utils/locales/selectioncomp.uts'
+
+	/**
+	 * DictionaryPanel —— 划词查询结果底部抽屉（二维卡片矩阵 + 保存图片/分享 + 帮助卡片）
+	 * --------------------------------------------------------------------------
+	 * 纵向：切换不同字/词（segments，去重后按选区顺序）；横向：切换同一字/词的不同字典卡片。
+	 * 横向轨道顺序由后端返回：简体组（次要→主）在前、繁体组（主→次要）在后；
+	 * 默认卡片由输入文本字体决定（default_card_index）；左滑为下一张（输入简体时进入繁体组），
+	 * 右滑为上一张（输入繁体时进入简体组）。
+	 * 卡片整体为页面底部抽屉（至多占屏高 3/4，内容不足时贴合文字高度），内容区滚动；
+	 * 滚到顶/底后继续上下滑动切换词条（touch 事件边界接管）。
+	 * 头部按分享卡片设计（头像圆环半出顶缘 + 应用名居中，左右按需显示可点击切换卡片的滑动箭头），
+	 * 保存/分享按钮同行位于卡片外上部（头像右侧）；主体字按当前卡片字体显示（词条原文），拼音/注音置于字上方，
+	 * 右侧为可点击中文词典名（开源仓库同样显示中文名）；元信息展示部首/笔画/繁简与去重后的释义，
+	 * 点击词典名打开帮助卡片（GET /dictionary/sources 获取正式署名/使用说明）。
+	 * 保存图片/分享仅导出当前卡片（参考 ShareCard 画布/封面链路；App-Android 导出降级提示）。
+	 */
+	const self = getCurrentInstance()
+	const props = defineProps<{
+		/** 页面高度（px，抽屉最大高度/帮助区高度换算） */
+		pageH: number
+		/** 宿主页面是否套了多屏设计画布 */
+		hostScaled: boolean
+		/** 头部头像路径（与分享卡片同源，由宿主按登录态下行） */
+		logoSrc: string
+	}>()
+	const emit = defineEmits(['toast', 'shareImage', 'overlayChanged'])
+
+	/** 空卡片占位（无结果/加载中安全渲染） */
+	const EMPTY_CARD : DictCard = {
+		source: '',
+		source_name: '',
+		lang: '',
+		word: '',
+		word_type: 0,
+		pinyin: '',
+		zhuyin: '',
+		radical: '',
+		strokes: 0,
+		traditional: '',
+		simplified: '',
+		pronunciations: [] as DictPronunciation[]
+	} as DictCard
+
+	/** 抽屉顶部越出卡片的高度（rpx，头像圆环半出 + 卡片外操作条；须与样式 .dict-pop/padding-top、.dict-logo-ring/top 同步） */
+	const DRAWER_TOP_RPX : number = 70
+
+	/** 面板状态 */
+	const panelOpen = ref(false)
+	const loading = ref(false)
+	const errorText = ref('')
+	const segments = ref<DictSegment[]>([] as DictSegment[])
+	const segIndex = ref(0)
+	const cardIndex = ref(0)
+	let queryText = ''
+
+	/** 卡片内容滚动状态（边界接管上下切换） */
+	const scrollTopPx = ref(0)
+	const bodyAtTop = ref(true)
+	const bodyAtBottom = ref(false)
+	let lastBodyScrollTop = 0
+	let contentFits = false
+
+	/** 手势状态 */
+	let touchStartX = 0
+	let touchStartY = 0
+	let lastTouchX = 0
+	let lastTouchY = 0
+	let touchAxis = ''
+	let touchStartAtTop = true
+	let touchStartAtBottom = false
+	const dragOffset = ref(0)
+
+	/** 帮助卡片状态 */
+	const helpOpen = ref(false)
+	const sources = ref<DictSourceInfo[]>([] as DictSourceInfo[])
+	const sourcesLoading = ref(false)
+	const sourcesError = ref('')
+	let sourcesLoaded = false
+
+	/** 微信分享封面状态（仅 MP-WEIXIN 使用） */
+	const coverUrl = ref('')
+	let coverSign = ''
+	let coverReadySign = ''
+	let coverReadyAt : number = 0
+	const COVER_REUSE_WINDOW_MS : number = 600000
+	const coverFailed = ref(false)
+	let coverExportRetried = false
+	const shareActionReady = computed<boolean>(() : boolean => coverUrl.value.length > 0 || coverFailed.value)
+
+	/** 预览/帮助卡片缩放（与 ShareCard 同口径：画布内宿主用画布缩放比，画布外按内容列口径收口） */
+	const popScale = computed<number>(() : number => {
+		if (props.hostScaled) {
+			return canvasScale()
+		}
+		const w = canvasLayoutW()
+		return w <= CONTENT_CAP_PX ? 1 : CONTENT_CAP_PX / w
+	})
+	/** 抽屉自缩放：锚点为底边中点，宽屏缩回内容列宽后仍贴齐页面底部 */
+	const popStyle = computed<string>(() : string => {
+		const k = popScale.value
+		if (k == 1) {
+			return ''
+		}
+		return 'transform:scale(' + k + ');transform-origin:50% 100%'
+	})
+	/** 帮助卡片缩放（居中弹窗，缩放原点居中） */
+	const helpPopStyle = computed<string>(() : string => {
+		const k = popScale.value
+		if (k == 1) {
+			return ''
+		}
+		return 'transform:scale(' + k + ');transform-origin:50% 50%'
+	})
+	/** 组件根内联样式：App 端浮层打开时铺满页面（absolute 遮罩宿主须实尺寸） */
+	const rootStyle = computed<string>(() : string => {
+		// #ifdef APP
+		if (!panelOpen.value) {
+			return ''
+		}
+		return 'width:' + canvasLayoutW() + 'px;height:' + props.pageH + 'px'
+		// #endif
+		return ''
+	})
+	/** 抽屉内容区最大高度（px，布局口径）：整卡（含顶部越出区的 DRAWER_TOP_RPX）至多占屏高 3/4 */
+	const scrollMaxH = computed<number>(() : number => {
+		const k = popScale.value > 0 ? popScale.value : 1
+		const maxTotal = props.pageH * 3 / 4 / k
+		return Math.max(rpxToPx(120), Math.floor(maxTotal - rpxToPx(DRAWER_TOP_RPX)))
+	})
+	const scrollStyle = computed<string>(() : string => 'max-height:' + scrollMaxH.value + 'px')
+	/** 内容底部留白（叠加底部系统安全区，按缩放比还原到布局口径） */
+	const scrollInnerStyle = computed<string>(() : string => {
+		const k = popScale.value > 0 ? popScale.value : 1
+		const safe = Math.round(winBottomInset.value / k)
+		return 'padding-bottom:' + (Math.round(rpxToPx(36)) + safe) + 'px'
+	})
+	const helpScrollStyle = computed<string>(() : string => 'height:' + Math.round(props.pageH * 0.7 / popScale.value) + 'px')
+	const cardStyle = computed<string>(() : string => {
+		if (dragOffset.value == 0) {
+			return ''
+		}
+		return 'transform:translateX(' + dragOffset.value + 'px)'
+	})
+
+	/** 当前词条 / 卡片（边界安全取值） */
+	const currentCards = computed<DictCard[]>(() : DictCard[] => {
+		if (segIndex.value < 0 || segIndex.value >= segments.value.length) {
+			return [] as DictCard[]
+		}
+		return segments.value[segIndex.value].cards
+	})
+	const currentCard = computed<DictCard>(() : DictCard => {
+		const cards = currentCards.value
+		if (cardIndex.value < 0 || cardIndex.value >= cards.length) {
+			return EMPTY_CARD
+		}
+		return cards[cardIndex.value]
+	})
+	const currentPinyin = computed<string>(() : string => {
+		const c = currentCard.value
+		if (c.pinyin.length > 0) {
+			return c.pinyin
+		}
+		if (c.pronunciations.length > 0) {
+			return c.pronunciations[0].pinyin
+		}
+		return ''
+	})
+	const currentZhuyin = computed<string>(() : string => {
+		const c = currentCard.value
+		if (c.zhuyin.length > 0) {
+			return c.zhuyin
+		}
+		if (c.pronunciations.length > 0) {
+			return c.pronunciations[0].zhuyin
+		}
+		return ''
+	})
+	/** 字头拼音（含注音，二者任一为空时只显示另一项；后续读音分组不再重复首读音） */
+	const wordPinyin = computed<string>(() : string => {
+		const py = currentPinyin.value
+		const zy = currentZhuyin.value
+		if (py.length > 0 && zy.length > 0) {
+			return py + ' / ' + zy
+		}
+		return py.length > 0 ? py : zy
+	})
+	/** 当前卡片右侧显示的中文词典名（开源仓库同样显示中文名） */
+	const currentSourceName = computed<string>(() : string => {
+		return currentCard.value.source_name
+	})
+	/** 词条元信息（部首 / 笔画 / 繁体 / 简体；空值与等于主体字的项去重隐藏） */
+	const currentMetaText = computed<string>(() : string => {
+		const parts : string[] = [] as string[]
+		const c = currentCard.value
+		if (c.radical.length > 0) {
+			parts.push(t('dict.radicalLabel') + ' ' + c.radical)
+		}
+		if (c.strokes > 0) {
+			parts.push(t('dict.strokesLabel') + ' ' + c.strokes.toString())
+		}
+		if (c.traditional.length > 0 && c.traditional != c.word) {
+			parts.push(t('dict.traditionalLabel') + ' ' + c.traditional)
+		}
+		if (c.simplified.length > 0 && c.simplified != c.word) {
+			parts.push(t('dict.simplifiedLabel') + ' ' + c.simplified)
+		}
+		return parts.join(' · ')
+	})
+	/** 头部左右切换箭头：按当前词条的字典卡片顺序按需显示（点击切换相邻卡片） */
+	const canSlidePrev = computed<boolean>(() : boolean => {
+		return cardIndex.value > 0
+	})
+	const canSlideNext = computed<boolean>(() : boolean => {
+		return cardIndex.value < currentCards.value.length - 1
+	})
+
+	/** 读音标题（拼音 / 注音） */
+	function pronTitle(pron : DictPronunciation) : string {
+		if (pron.pinyin.length > 0 && pron.zhuyin.length > 0) {
+			return pron.pinyin + ' / ' + pron.zhuyin
+		}
+		return pron.pinyin.length > 0 ? pron.pinyin : pron.zhuyin
+	}
+
+	// ==================== 字形占位符渲染（&xxx.gif;/&xxx.png;/&xxx.jpg;） ====================
+
+	/** 解析 & 起点的字形占位符结束下标（不含返回 -1；扩展名须为 gif/png/jpg/jpeg） */
+	function glyphTokenEnd(text : string, ampIndex : number) : number {
+		const semi = text.indexOf(';', ampIndex + 1)
+		if (semi <= ampIndex + 1 || semi - ampIndex > 80) {
+			return -1
+		}
+		const inner = text.substring(ampIndex + 1, semi)
+		if (inner.length == 0) {
+			return -1
+		}
+		for (let i = 0; i < inner.length; i++) {
+			const c = inner.charAt(i)
+			if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+				return -1
+			}
+		}
+		const dot = inner.lastIndexOf('.')
+		if (dot <= 0) {
+			return -1
+		}
+		const ext = inner.substring(dot + 1).toLowerCase()
+		if (ext == 'gif' || ext == 'png' || ext == 'jpg' || ext == 'jpeg') {
+			return semi + 1
+		}
+		return -1
+	}
+
+	/** 文本是否含可渲染的字形占位符 */
+	function hasGlyphToken(text : string) : boolean {
+		if (text.indexOf('&') < 0) {
+			return false
+		}
+		let pos = text.indexOf('&')
+		while (pos >= 0) {
+			if (glyphTokenEnd(text, pos) > 0) {
+				return true
+			}
+			pos = text.indexOf('&', pos + 1)
+		}
+		return false
+	}
+
+	/** 字形图接口地址（按来源+原文占位符取原版字形图） */
+	function glyphUrl(sourceCode : string, token : string) : string {
+		return API_BASE_URL + '/api/v1/dictionary/glyphs/' + encodeURIComponent(sourceCode) + '?token=' + encodeURIComponent(token)
+	}
+
+	/** HTML 文本转义（保留换行 → <br/>） */
+	function escapeGlyphHtml(raw : string) : string {
+		let out = ''
+		for (let i = 0; i < raw.length; i++) {
+			const c = raw.charAt(i)
+			if (c == '&') {
+				out = out + '&amp;'
+			} else if (c == '<') {
+				out = out + '&lt;'
+			} else if (c == '>') {
+				out = out + '&gt;'
+			} else if (c == '"') {
+				out = out + '&quot;'
+			} else if (c == '\n') {
+				out = out + '<br/>'
+			} else if (c != '\r') {
+				out = out + c
+			}
+		}
+		return out
+	}
+
+	/** 把文本中的字形占位符替换为 <img>（供 rich-text 渲染；bold=true 时文本加粗） */
+	function glyphHtml(text : string, sourceCode : string, glyphRpx : number, bold : boolean) : string {
+		const glyphPx = Math.max(10, Math.round(rpxToPx(glyphRpx)))
+		const sizeStr = glyphPx.toString()
+		let html = ''
+		let buf = ''
+		let i = 0
+		while (i < text.length) {
+			const c = text.charAt(i)
+			if (c == '&') {
+				const end = glyphTokenEnd(text, i)
+				if (end > 0) {
+					if (buf.length > 0) {
+						const body = escapeGlyphHtml(buf)
+						html = html + (bold ? '<strong>' + body + '</strong>' : body)
+						buf = ''
+					}
+					const token = text.substring(i, end)
+					const url = glyphUrl(sourceCode, token)
+					html = html + '<img src="' + url + '" width="' + sizeStr + '" height="' + sizeStr + '" style="width:' + sizeStr + 'px;height:' + sizeStr + 'px;vertical-align:middle;" />'
+					i = end
+					continue
+				}
+			}
+			buf = buf + c
+			i++
+		}
+		if (buf.length > 0) {
+			const body = escapeGlyphHtml(buf)
+			html = html + (bold ? '<strong>' + body + '</strong>' : body)
+		}
+		return html
+	}
+
+	/** 收集文本中的字形占位符（去重、保留出现顺序） */
+	function collectGlyphTokens(text : string, out : string[]) : void {
+		if (text.indexOf('&') < 0) {
+			return
+		}
+		let pos = text.indexOf('&')
+		while (pos >= 0) {
+			const end = glyphTokenEnd(text, pos)
+			if (end > 0) {
+				const token = text.substring(pos, end)
+				if (out.indexOf(token) < 0) {
+					out.push(token)
+				}
+				pos = text.indexOf('&', end)
+			} else {
+				pos = text.indexOf('&', pos + 1)
+			}
+		}
+	}
+
+	/** 收集当前卡片导出所需全部字形占位符 */
+	function collectCardGlyphTokens() : string[] {
+		const out : string[] = [] as string[]
+		const c = currentCard.value
+		collectGlyphTokens(c.word, out)
+		for (let pi = 0; pi < c.pronunciations.length; pi++) {
+			const pron = c.pronunciations[pi]
+			for (let si = 0; si < pron.senses.length; si++) {
+				const sense = pron.senses[si]
+				collectGlyphTokens(sense.definition, out)
+				for (let ei = 0; ei < sense.examples.length; ei++) {
+					collectGlyphTokens(sense.examples[ei], out)
+				}
+				for (let qi = 0; qi < sense.quotes.length; qi++) {
+					collectGlyphTokens(sense.quotes[qi], out)
+				}
+			}
+		}
+		return out
+	}
+
+	/** 加载当前卡片所需字形图（Web 用 Image，小程序/App 用画布 createImage；超时/失败不阻塞导出） */
+	function loadGlyphImages(
+		canvas : any,
+		sourceCode : string,
+		tokens : string[],
+		onDone : (images : Map<string, any>) => void
+	) : void {
+		const images = new Map<string, any>()
+		if (tokens.length == 0) {
+			onDone(images)
+			return
+		}
+		let settled = false
+		let pending = tokens.length
+		const finish = () : void => {
+			if (settled) {
+				return
+			}
+			settled = true
+			onDone(images)
+		}
+		for (let i = 0; i < tokens.length; i++) {
+			const token = tokens[i]
+			let img : any = null
+			// #ifdef WEB
+			img = new Image()
+			// #endif
+			// #ifndef WEB
+			img = canvas.createImage()
+			// #endif
+			if (img == null) {
+				pending--
+				continue
+			}
+			// #ifdef WEB
+			img.crossOrigin = 'anonymous'
+			// #endif
+			img.onload = () : void => {
+				images.set(token, img)
+				pending--
+				if (pending <= 0) {
+					finish()
+				}
+			}
+			img.onerror = () : void => {
+				pending--
+				if (pending <= 0) {
+					finish()
+				}
+			}
+			// 加 canvas=1 区分缓存键：避免复用 rich-text 无 CORS 头的图片缓存，导致 Web 画布跨域污染
+			img.src = glyphUrl(sourceCode, token) + '&canvas=1'
+		}
+		if (pending <= 0) {
+			finish()
+			return
+		}
+		setTimeout(() : void => {
+			finish()
+		}, 1800)
+	}
+
+	/** 使用说明按行拆分为文本节点（帮助卡片逐行渲染，保留原文换行） */
+	function noticeLines(text : string) : string[] {
+		const out : string[] = [] as string[]
+		if (text.length == 0) {
+			return out
+		}
+		const parts = text.split('\n')
+		for (let i = 0; i < parts.length; i++) {
+			const line = parts[i].trim()
+			if (line.length > 0) {
+				out.push(line)
+			}
+		}
+		return out
+	}
+
+
+	/** 面板打开/关闭状态上行（宿主 App 根尺寸与分享封面） */
+	watch(() : boolean => panelOpen.value, (open : boolean) : void => {
+		emit('overlayChanged', open)
+		if (!open) {
+			helpOpen.value = false
+			emit('shareImage', '')
+		}
+	})
+
+	/** 打开查询面板（SelectionPopover 查询动作调用） */
+	function open(text : string) : void {
+		const trimmed = text.trim()
+		if (trimmed.length == 0) {
+			return
+		}
+		queryText = trimmed
+		panelOpen.value = true
+		helpOpen.value = false
+		loading.value = true
+		errorText.value = ''
+		segments.value = [] as DictSegment[]
+		segIndex.value = 0
+		cardIndex.value = 0
+		coverUrl.value = ''
+		coverSign = ''
+		coverReadySign = ''
+		coverFailed.value = false
+		loadAnalyze()
+		// 预取来源/授权信息（帮助卡片 + 导出小字版本；不阻塞主查询）
+		if (!sourcesLoaded && !sourcesLoading.value) {
+			loadSources()
+		}
+	}
+
+	/** 关闭面板 */
+	function closePanel() : void {
+		panelOpen.value = false
+	}
+
+	/** 重试当前查询 */
+	function retry() : void {
+		if (queryText.length == 0) {
+			return
+		}
+		loadAnalyze()
+	}
+
+	/** 查询分析接口并初始化卡片 */
+	function loadAnalyze() : void {
+		loading.value = true
+		errorText.value = ''
+		analyzeDictionary(queryText).then((res) : void => {
+			if (res.code != 0) {
+				errorText.value = res.msg.length > 0 ? res.msg : t('dict.error')
+				loading.value = false
+				return
+			}
+			const segs = parseAnalyzeData(res.data)
+			segments.value = segs
+			loading.value = false
+			if (segs.length > 0) {
+				segIndex.value = 0
+				const cards = segs[0].cards
+				if (cards.length > 0) {
+					const def = segs[0].default_card_index
+					cardIndex.value = Math.max(0, Math.min(def, cards.length - 1))
+				} else {
+					cardIndex.value = 0
+				}
+				resetScroll()
+				scheduleCover()
+			}
+		}, (_err : Error) : void => {
+			errorText.value = t('dict.error')
+			loading.value = false
+		})
+	}
+
+	/** 加载来源/授权信息（帮助卡片） */
+	function loadSources() : void {
+		sourcesLoading.value = true
+		sourcesError.value = ''
+		fetchDictionarySources().then((res) : void => {
+			sourcesLoading.value = false
+			if (res.code != 0) {
+				sourcesError.value = t('dict.helpFail')
+				return
+			}
+			sources.value = parseSourcesData(res.data)
+			sourcesLoaded = true
+		}, (_err : Error) : void => {
+			sourcesLoading.value = false
+			sourcesError.value = t('dict.helpFail')
+		})
+	}
+
+	/** 打开帮助卡片（一个卡片内按字典分节） */
+	function openHelp() : void {
+		helpOpen.value = true
+		if (!sourcesLoaded && !sourcesLoading.value) {
+			loadSources()
+		}
+	}
+
+	function closeHelp() : void {
+		helpOpen.value = false
+	}
+
+	/** 重置卡片内容滚动（切换卡片/词条时回到顶部） */
+	function resetScroll() : void {
+		bodyAtTop.value = true
+		bodyAtBottom.value = false
+		lastBodyScrollTop = 0
+		contentFits = false
+		scrollTopPx.value = 1
+		setTimeout(() : void => {
+			scrollTopPx.value = 0
+		}, 30)
+		measureContentFits()
+	}
+
+	/** 测量内容是否不足一屏（不足时上下都可直接切换词条） */
+	function measureContentFits() : void {
+		setTimeout(() : void => {
+			const proxy = self == null ? null : self.proxy
+			if (proxy == null) {
+				return
+			}
+			uni.createSelectorQuery().in(proxy).select('.dict-scroll').boundingClientRect((res1 : any) : void => {
+				if (res1 == null) {
+					return
+				}
+				const viewRect = res1 as NodeInfo
+				uni.createSelectorQuery().in(proxy).select('.dict-scroll-inner').boundingClientRect((res2 : any) : void => {
+					if (res2 == null) {
+						return
+					}
+					const innerRect = res2 as NodeInfo
+					const viewH = viewRect.height ?? 0
+					const innerH = innerRect.height ?? 0
+					contentFits = innerH <= viewH + 1
+					if (contentFits) {
+						bodyAtTop.value = true
+						bodyAtBottom.value = true
+					}
+				}).exec()
+			}).exec()
+		}, 120)
+	}
+
+	function onBodyScroll(e : UniScrollEvent) : void {
+		const top = e.detail.scrollTop
+		bodyAtTop.value = top <= 1
+		if (top < lastBodyScrollTop) {
+			bodyAtBottom.value = false
+		}
+		if (contentFits) {
+			bodyAtBottom.value = true
+		}
+		lastBodyScrollTop = top
+	}
+
+	function onBodyTop() : void {
+		bodyAtTop.value = true
+	}
+
+	function onBodyBottom() : void {
+		bodyAtBottom.value = true
+	}
+
+	/** 切换横向卡片（同一词条的不同字典；左滑下一张，右滑上一张） */
+	function moveCard(delta : number) : void {
+		const cards = currentCards.value
+		if (cards.length <= 1) {
+			return
+		}
+		const next = cardIndex.value + delta
+		if (next < 0 || next >= cards.length) {
+			return
+		}
+		cardIndex.value = next
+		resetScroll()
+		scheduleCover()
+	}
+
+	/** 头部左箭头：切换到上一张字典卡片 */
+	function switchPrevCard() : void {
+		moveCard(-1)
+	}
+
+	/** 头部右箭头：切换到下一张字典卡片 */
+	function switchNextCard() : void {
+		moveCard(1)
+	}
+
+	/** 切换纵向词条（不同字/词）：优先保持当前字典来源（当前卡片的下一个字），缺失时回落该词条默认卡片 */
+	function moveSegment(delta : number) : void {
+		const next = segIndex.value + delta
+		if (next < 0 || next >= segments.value.length) {
+			return
+		}
+		const preferredSource = currentCard.value.source
+		segIndex.value = next
+		const seg = segments.value[next]
+		const cards = seg.cards
+		let picked = 0
+		if (cards.length > 0) {
+			picked = Math.max(0, Math.min(seg.default_card_index, cards.length - 1))
+			for (let i = 0; i < cards.length; i++) {
+				if (cards[i].source == preferredSource) {
+					picked = i
+					break
+				}
+			}
+		}
+		cardIndex.value = picked
+		resetScroll()
+		scheduleCover()
+	}
+
+	function onTouchStart(e : UniTouchEvent) : void {
+		if (segments.value.length == 0 || e.touches.length == 0) {
+			return
+		}
+		touchStartX = e.touches[0].clientX
+		touchStartY = e.touches[0].clientY
+		lastTouchX = touchStartX
+		lastTouchY = touchStartY
+		touchAxis = ''
+		touchStartAtTop = bodyAtTop.value
+		touchStartAtBottom = bodyAtBottom.value
+		dragOffset.value = 0
+	}
+
+	function onTouchMove(e : UniTouchEvent) : void {
+		if (segments.value.length == 0 || e.touches.length == 0) {
+			return
+		}
+		lastTouchX = e.touches[0].clientX
+		lastTouchY = e.touches[0].clientY
+		const dx = lastTouchX - touchStartX
+		const dy = lastTouchY - touchStartY
+		if (touchAxis.length == 0 && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+			touchAxis = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v'
+		}
+		if (touchAxis == 'h') {
+			dragOffset.value = Math.round(dx * 0.5)
+		}
+	}
+
+	function onTouchEnd() : void {
+		if (segments.value.length == 0) {
+			dragOffset.value = 0
+			touchAxis = ''
+			return
+		}
+		const dx = lastTouchX - touchStartX
+		const dy = lastTouchY - touchStartY
+		const axis = touchAxis
+		dragOffset.value = 0
+		touchAxis = ''
+		if (axis == 'h' && Math.abs(dx) > 40) {
+			// 左滑（dx<0）下一张；右滑（dx>0）上一张
+			// 延迟到本次触摸事件收尾后再切换：避免 touchend 内同步重渲染 scroll-view 导致后续触摸事件丢失
+			const delta = dx < 0 ? 1 : -1
+			setTimeout(() : void => {
+				moveCard(delta)
+			}, 0)
+			return
+		}
+		if (axis == 'v' && Math.abs(dy) > 40) {
+			if (dy < 0 && touchStartAtBottom) {
+				setTimeout(() : void => {
+					moveSegment(1)
+				}, 0)
+			} else if (dy > 0 && touchStartAtTop) {
+				setTimeout(() : void => {
+					moveSegment(-1)
+				}, 0)
+			}
+		}
+	}
+
+	// ==================== 当前卡片导出/分享（参考 ShareCard） ====================
+
+	/** 导出卡片画布常量（与抽屉预览 CSS 逐项换算：rpx ÷ 2 = px，375 基准宽） */
+	const CARD_W = 375.0
+	const CARD_PAD = 15.5
+	const CARD_TEXT_W = CARD_W - CARD_PAD * 2
+	const CARD_TOP = 23.0
+	const CARD_INK = '#0e0f0c'
+	const CARD_INK_DEEP = '#2b2b28'
+	const CARD_BODY = '#454745'
+	const CARD_MUTE = '#868685'
+	const CARD_BG = '#ffffff'
+	const CARD_BAND = '#efefec'
+	const CARD_PILL = '#f4f4f2'
+	const CARD_META = 'rgba(14, 15, 12, 0.45)'
+	const CARD_RING_R = 23.0
+	const CARD_LOGO_R = 20.0
+	const CARD_APP_BASELINE = 68.0
+	const CARD_WORD_TOP = 84.0
+	const CARD_PINYIN_FS = 13.0
+	const CARD_PINYIN_LH = 19.0
+	const CARD_WORD_FS = 34.0
+	const CARD_WORD_LH = 46.0
+	const CARD_WORD_GLYPH = 42.0
+	const CARD_PILL_H = 23.0
+	const CARD_PILL_FS = 10.5
+	const CARD_PILL_PAD_X = 9.0
+	const CARD_PILL_GAP = 8.0
+	const CARD_META_FS = 10.5
+	const CARD_META_LH = 16.0
+	const CARD_META_GAP = 4.0
+	const CARD_RESULT_GAP = 10.0
+	const CARD_BOTTOM_PAD = 18.0
+	const COVER_W = 500.0
+	const COVER_H = 400.0
+	const COVER_PAD = 30.0
+
+	/** 画布行内片段（文本或字形图） */
+	type CanvasRun = {
+		text : string
+		token : string
+		isGlyph : boolean
+		width : number
+	}
+
+	/** 画布折行结果行（runs 依序绘制） */
+	type CanvasLine = {
+		runs : CanvasRun[]
+		width : number
+	}
+
+	/** 画布折行（\n 强制换行；字形占位符按 glyphSize 宽占位） */
+	function layoutCanvasLines(
+		ctx : CanvasRenderingContext2D,
+		text : string,
+		maxW : number,
+		font : string,
+		glyphSize : number
+	) : CanvasLine[] {
+		ctx.font = font
+		const lines : CanvasLine[] = [] as CanvasLine[]
+		let curRuns : CanvasRun[] = [] as CanvasRun[]
+		let curW = 0
+		const pushLine = () : void => {
+			lines.push({ runs: curRuns, width: curW } as CanvasLine)
+			curRuns = [] as CanvasRun[]
+			curW = 0
+		}
+		const appendText = (s : string) : void => {
+			for (let i = 0; i < s.length; i++) {
+				const ch = s.charAt(i)
+				if (ch == '\n') {
+					pushLine()
+					continue
+				}
+				const cw = ctx.measureText(ch).width
+				if (curW + cw > maxW && curRuns.length > 0) {
+					pushLine()
+				}
+				if (curRuns.length > 0 && !curRuns[curRuns.length - 1].isGlyph) {
+					const last = curRuns[curRuns.length - 1]
+					last.text = last.text + ch
+					last.width = last.width + cw
+				} else {
+					curRuns.push({ text: ch, token: '', isGlyph: false, width: cw } as CanvasRun)
+				}
+				curW += cw
+			}
+		}
+		let buf = ''
+		let i = 0
+		while (i < text.length) {
+			const c = text.charAt(i)
+			if (c == '&') {
+				const end = glyphTokenEnd(text, i)
+				if (end > 0) {
+					appendText(buf)
+					buf = ''
+					const token = text.substring(i, end)
+					if (curW + glyphSize > maxW && curRuns.length > 0) {
+						pushLine()
+					}
+					curRuns.push({ text: '', token: token, isGlyph: true, width: glyphSize } as CanvasRun)
+					curW += glyphSize
+					i = end
+					continue
+				}
+			}
+			buf = buf + c
+			i++
+		}
+		appendText(buf)
+		if (curRuns.length > 0) {
+			pushLine()
+		}
+		return lines
+	}
+
+	/** 绘制画布行内片段（字形图按 glyphSize 居中于行高；加载失败画 □ 占位） */
+	function drawCanvasLine(
+		ctx : CanvasRenderingContext2D,
+		line : CanvasLine,
+		x : number,
+		yTop : number,
+		fs : number,
+		lineH : number,
+		glyphSize : number,
+		images : Map<string, any>
+	) : void {
+		let cx = x
+		const baseline = yTop + fs * 1.1
+		for (let i = 0; i < line.runs.length; i++) {
+			const run = line.runs[i]
+			if (run.isGlyph) {
+				const img = images.get(run.token)
+				if (img != null) {
+					ctx.drawImage(img, cx, yTop + (lineH - glyphSize) / 2, glyphSize, glyphSize)
+				} else {
+					ctx.fillText('□', cx, baseline)
+				}
+				cx += run.width
+			} else {
+				ctx.fillText(run.text, cx, baseline)
+				cx += run.width
+			}
+		}
+	}
+
+	/** 画布文本块（字号/加粗/颜色/行高/段前距/行内片段） */
+	type DrawBlock = {
+		lines : CanvasLine[]
+		fs : number
+		bold : boolean
+		color : string
+		lineH : number
+		gapBefore : number
+	}
+
+	/** 完整卡片导出布局（测量阶段产出，绘制阶段消费） */
+	type CardExportLayout = {
+		pinyinLines : CanvasLine[]
+		wordLines : CanvasLine[]
+		metaLines : CanvasLine[]
+		pinyinTop : number
+		wordTop : number
+		wordBottom : number
+		metaTop : number
+		dictName : string
+		dictPillW : number
+		dictPillX : number
+		dictPillTop : number
+		resultsTop : number
+		blocks : DrawBlock[]
+		totalH : number
+	}
+
+	function blockFont(b : DrawBlock) : string {
+		return (b.bold ? 'bold ' : '') + b.fs + 'px sans-serif'
+	}
+
+	/** 构建当前卡片导出文本块（完整释义；不含横线与页脚说明） */
+	function buildResultBlocks(ctx : CanvasRenderingContext2D, c : DictCard) : DrawBlock[] {
+		const blocks : DrawBlock[] = [] as DrawBlock[]
+		const addBlock = (text : string, fs : number, bold : boolean, color : string, gapBefore : number) : void => {
+			const trimmed = text.trim()
+			if (trimmed.length == 0) {
+				return
+			}
+			const font = (bold ? 'bold ' : '') + fs + 'px sans-serif'
+			const glyphSize = Math.round(fs * 1.25)
+			const lines = layoutCanvasLines(ctx, trimmed, CARD_TEXT_W, font, glyphSize)
+			if (lines.length > 0) {
+				blocks.push({ lines: lines, fs: fs, bold: bold, color: color, lineH: Math.round(fs * 1.55), gapBefore: gapBefore } as DrawBlock)
+			}
+		}
+		if (c.pronunciations.length == 0) {
+			addBlock(t('dict.noCards'), 12, false, CARD_MUTE, 0)
+			return blocks
+		}
+		let first = true
+		for (let pi = 0; pi < c.pronunciations.length; pi++) {
+			const pron = c.pronunciations[pi]
+			const title = pronTitle(pron)
+			// 首个读音已画在字头拼音区，此处不再重复；后续读音保留分组标题
+			if (pi > 0 && title.length > 0) {
+				addBlock(title, 13.5, true, CARD_INK, first ? 0 : 10)
+				first = false
+			}
+			for (let si = 0; si < pron.senses.length; si++) {
+				const sense = pron.senses[si]
+				const defText = (sense.pos.length > 0 ? '[' + sense.pos + '] ' : '') + sense.definition
+				addBlock(defText, 13, false, CARD_INK_DEEP, first ? 0 : 4)
+				first = false
+				if (sense.examples.length > 0) {
+					addBlock(t('dict.examples'), 10.5, false, CARD_MUTE, 3)
+					for (let ei = 0; ei < sense.examples.length; ei++) {
+						addBlock(sense.examples[ei], 12, false, CARD_BODY, 1)
+					}
+				}
+				if (sense.quotes.length > 0) {
+					addBlock(t('dict.quotes'), 10.5, false, CARD_MUTE, 3)
+					for (let qi = 0; qi < sense.quotes.length; qi++) {
+						addBlock(sense.quotes[qi], 12, false, CARD_BODY, 1)
+					}
+				}
+				if (sense.synonyms.length > 0) {
+					addBlock(t('dict.synonyms') + '：' + sense.synonyms, 11, false, CARD_MUTE, 3)
+				}
+				if (sense.antonyms.length > 0) {
+					addBlock(t('dict.antonyms') + '：' + sense.antonyms, 11, false, CARD_MUTE, 3)
+				}
+			}
+		}
+		return blocks
+	}
+
+	function drawBlocks(
+		ctx : CanvasRenderingContext2D,
+		blocks : DrawBlock[],
+		x : number,
+		yStart : number,
+		images : Map<string, any>
+	) : number {
+		let y = yStart
+		for (let i = 0; i < blocks.length; i++) {
+			const b = blocks[i]
+			y += b.gapBefore
+			ctx.font = blockFont(b)
+			ctx.fillStyle = b.color
+			ctx.textAlign = 'left'
+			const glyphSize = Math.round(b.fs * 1.25)
+			for (let li = 0; li < b.lines.length; li++) {
+				drawCanvasLine(ctx, b.lines[li], x, y, b.fs, b.lineH, glyphSize, images)
+				y += b.lineH
+			}
+		}
+		return y
+	}
+
+	/** 绘制胶囊底（词典名标签用） */
+	function drawPill(
+		ctx : CanvasRenderingContext2D,
+		x : number,
+		y : number,
+		w : number,
+		h : number,
+		color : string
+	) : void {
+		const r = h / 2
+		ctx.fillStyle = color
+		ctx.fillRect(x + r, y, w - 2 * r, h)
+		ctx.beginPath()
+		ctx.arc(x + r, y + r, r, 0, Math.PI * 2)
+		ctx.fill()
+		ctx.beginPath()
+		ctx.arc(x + w - r, y + r, r, 0, Math.PI * 2)
+		ctx.fill()
+	}
+
+	/** 绘制头像（白环包裹；withLogo=false 时以浅色圆替代） */
+	function drawCardAvatar(
+		ctx : CanvasRenderingContext2D,
+		cx : number,
+		cy : number,
+		ringR : number,
+		logoR : number,
+		logo : any,
+		withLogo : boolean
+	) : void {
+		ctx.fillStyle = CARD_BG
+		ctx.beginPath()
+		ctx.arc(cx, cy, ringR, 0, Math.PI * 2)
+		ctx.fill()
+		if (withLogo && logo != null) {
+			ctx.save()
+			ctx.beginPath()
+			ctx.arc(cx, cy, logoR, 0, Math.PI * 2)
+			ctx.clip()
+			ctx.drawImage(logo as UniImageElementImpl, cx - logoR, cy - logoR, logoR * 2, logoR * 2)
+			ctx.restore()
+		} else {
+			ctx.fillStyle = '#d9d9d5'
+			ctx.beginPath()
+			ctx.arc(cx, cy, logoR, 0, Math.PI * 2)
+			ctx.fill()
+		}
+	}
+
+	/** 测量完整卡片导出布局（头部应用名 / 拼音+字头+词典名胶囊 / 释义块） */
+	function layoutFullCard(ctx : CanvasRenderingContext2D) : CardExportLayout {
+		const c = currentCard.value
+		const dictName = currentSourceName.value
+		const pillFont = CARD_PILL_FS + 'px sans-serif'
+		ctx.font = pillFont
+		const pillTextW = ctx.measureText(dictName).width
+		const pillW = pillTextW + CARD_PILL_PAD_X * 2
+		const leftW = Math.max(110.0, CARD_TEXT_W - pillW - CARD_PILL_GAP)
+		const py = wordPinyin.value
+		let pinyinLines : CanvasLine[] = [] as CanvasLine[]
+		if (py.length > 0) {
+			pinyinLines = layoutCanvasLines(ctx, py, leftW, CARD_PINYIN_FS + 'px sans-serif', 16.0)
+		}
+		const pinyinTop = CARD_WORD_TOP
+		const wordTop = pinyinTop + pinyinLines.length * CARD_PINYIN_LH
+		const wordLines = layoutCanvasLines(ctx, c.word, leftW, 'bold ' + CARD_WORD_FS + 'px sans-serif', CARD_WORD_GLYPH)
+		const wordLineCount = wordLines.length > 0 ? wordLines.length : 1
+		const wordBottom = wordTop + wordLineCount * CARD_WORD_LH
+		const dictPillX = CARD_W - CARD_PAD - pillW
+		const dictPillTop = wordBottom - CARD_PILL_H
+		const metaText = currentMetaText.value
+		let metaLines : CanvasLine[] = [] as CanvasLine[]
+		if (metaText.length > 0) {
+			metaLines = layoutCanvasLines(ctx, metaText, CARD_TEXT_W, CARD_META_FS + 'px sans-serif', 14.0)
+		}
+		const metaTop = wordBottom + CARD_META_GAP
+		const metaBottom = metaTop + metaLines.length * CARD_META_LH
+		const resultsTop = metaBottom + CARD_RESULT_GAP
+		const blocks = buildResultBlocks(ctx, c)
+		let blocksH = 0.0
+		for (let i = 0; i < blocks.length; i++) {
+			blocksH += blocks[i].gapBefore + blocks[i].lines.length * blocks[i].lineH
+		}
+		const totalH = resultsTop + blocksH + CARD_BOTTOM_PAD
+		return {
+			pinyinLines: pinyinLines,
+			wordLines: wordLines,
+			metaLines: metaLines,
+			pinyinTop: pinyinTop,
+			wordTop: wordTop,
+			wordBottom: wordBottom,
+			metaTop: metaTop,
+			dictName: dictName,
+			dictPillW: pillW,
+			dictPillX: dictPillX,
+			dictPillTop: dictPillTop,
+			resultsTop: resultsTop,
+			blocks: blocks,
+			totalH: totalH
+		} as CardExportLayout
+	}
+
+	/** 绘制完整卡片（保存图片；头部与预览同构：头像圆环 + 应用名居中） */
+	function drawFullCard(
+		ctx : CanvasRenderingContext2D,
+		canvas : any,
+		dpr : number,
+		images : Map<string, any>,
+		logo : any,
+		withLogo : boolean
+	) : void {
+		const layout = layoutFullCard(ctx)
+		canvas.width = CARD_W * dpr
+		canvas.height = layout.totalH * dpr
+		ctx.scale(dpr, dpr)
+		ctx.fillStyle = CARD_BG
+		ctx.fillRect(0, 0, CARD_W, layout.totalH)
+		ctx.fillStyle = CARD_BAND
+		ctx.fillRect(0, 0, CARD_W, CARD_TOP)
+		ctx.fillStyle = CARD_META
+		ctx.font = '12.5px sans-serif'
+		ctx.textAlign = 'center'
+		ctx.fillText(t('sel.appName'), CARD_W / 2, CARD_APP_BASELINE)
+		ctx.textAlign = 'left'
+		let y = layout.pinyinTop
+		ctx.fillStyle = CARD_MUTE
+		ctx.font = CARD_PINYIN_FS + 'px sans-serif'
+		for (let i = 0; i < layout.pinyinLines.length; i++) {
+			drawCanvasLine(ctx, layout.pinyinLines[i], CARD_PAD, y, CARD_PINYIN_FS, CARD_PINYIN_LH, 16.0, images)
+			y += CARD_PINYIN_LH
+		}
+		y = layout.wordTop
+		ctx.fillStyle = CARD_INK
+		ctx.font = 'bold ' + CARD_WORD_FS + 'px sans-serif'
+		for (let i = 0; i < layout.wordLines.length; i++) {
+			drawCanvasLine(ctx, layout.wordLines[i], CARD_PAD, y, CARD_WORD_FS, CARD_WORD_LH, CARD_WORD_GLYPH, images)
+			y += CARD_WORD_LH
+		}
+		drawPill(ctx, layout.dictPillX, layout.dictPillTop, layout.dictPillW, CARD_PILL_H, CARD_PILL)
+		ctx.fillStyle = CARD_BODY
+		ctx.font = CARD_PILL_FS + 'px sans-serif'
+		ctx.fillText(layout.dictName, layout.dictPillX + CARD_PILL_PAD_X, layout.dictPillTop + CARD_PILL_H / 2 + CARD_PILL_FS * 0.36)
+		let my = layout.metaTop
+		ctx.fillStyle = CARD_MUTE
+		ctx.font = CARD_META_FS + 'px sans-serif'
+		for (let i = 0; i < layout.metaLines.length; i++) {
+			drawCanvasLine(ctx, layout.metaLines[i], CARD_PAD, my, CARD_META_FS, CARD_META_LH, 14.0, images)
+			my += CARD_META_LH
+		}
+		drawBlocks(ctx, layout.blocks, CARD_PAD, layout.resultsTop, images)
+		drawCardAvatar(ctx, CARD_W / 2, CARD_TOP, CARD_RING_R, CARD_LOGO_R, logo, withLogo)
+	}
+
+	/** 绘制 5:4 转发封面（微信端；拼音在字上方，左下为中文词典名） */
+	function drawCover(
+		ctx : CanvasRenderingContext2D,
+		canvas : any,
+		dpr : number,
+		images : Map<string, any>
+	) : void {
+		const c = currentCard.value
+		canvas.width = COVER_W * dpr
+		canvas.height = COVER_H * dpr
+		ctx.scale(dpr, dpr)
+		ctx.fillStyle = CARD_BG
+		ctx.fillRect(0, 0, COVER_W, COVER_H)
+		ctx.fillStyle = CARD_BAND
+		ctx.fillRect(0, 0, COVER_W, 70)
+		ctx.fillStyle = CARD_META
+		ctx.font = '14px sans-serif'
+		ctx.textAlign = 'center'
+		ctx.fillText(t('sel.appName'), COVER_W / 2, 44)
+		ctx.textAlign = 'left'
+		const textW = COVER_W - COVER_PAD * 2
+		let y = 96.0
+		// 拼音（字上方）
+		const py = wordPinyin.value
+		let pinyinLines : CanvasLine[] = [] as CanvasLine[]
+		if (py.length > 0) {
+			pinyinLines = layoutCanvasLines(ctx, py, textW, '16px sans-serif', 20.0)
+		}
+		ctx.fillStyle = CARD_MUTE
+		ctx.font = '16px sans-serif'
+		for (let i = 0; i < pinyinLines.length; i++) {
+			drawCanvasLine(ctx, pinyinLines[i], COVER_PAD, y, 16.0, 24.0, 20.0, images)
+			y += 24.0
+		}
+		// 字头（含字形图，最多两行）
+		const wordFont = 'bold 42px sans-serif'
+		const wordLines = layoutCanvasLines(ctx, c.word, textW, wordFont, 50.0)
+		ctx.fillStyle = CARD_INK
+		ctx.font = wordFont
+		const wordMax = Math.min(2, wordLines.length)
+		for (let i = 0; i < wordMax; i++) {
+			drawCanvasLine(ctx, wordLines[i], COVER_PAD, y, 42.0, 56.0, 50.0, images)
+			y += 56.0
+		}
+		if (wordMax > 0) {
+			y += 12.0
+		}
+		// 首义项摘要（超出可用高度截断）
+		let defText = ''
+		if (c.pronunciations.length > 0 && c.pronunciations[0].senses.length > 0) {
+			defText = c.pronunciations[0].senses[0].definition
+		}
+		const defFont = '17px sans-serif'
+		const defLines = layoutCanvasLines(ctx, defText, textW, defFont, 21.0)
+		const maxLines = Math.min(5, Math.max(1, Math.floor((COVER_H - 46.0 - y) / 26.0)))
+		ctx.fillStyle = CARD_BODY
+		ctx.font = defFont
+		const defCount = Math.min(defLines.length, maxLines)
+		for (let i = 0; i < defCount; i++) {
+			drawCanvasLine(ctx, defLines[i], COVER_PAD, y, 17.0, 26.0, 21.0, images)
+			if (i == maxLines - 1 && defLines.length > maxLines) {
+				ctx.fillText('…', COVER_PAD + defLines[i].width, y + 17.0 * 1.1)
+			}
+			y += 26.0
+		}
+		ctx.fillStyle = CARD_MUTE
+		ctx.font = '12px sans-serif'
+		ctx.fillText(currentSourceName.value, COVER_PAD, COVER_H - 24.0)
+	}
+
+	/** 导出画布（Web 下载 PNG；小程序/App 保存相册或上传封面） */
+	function exportCanvas(canvas : any, forShare : boolean) : void {
+		// #ifdef WEB
+		try {
+			const url = (canvas as any).toDataURL('image/png')
+			const now = new Date()
+			const pad2 = (n : number) : string => (n < 10 ? '0' + n.toString() : n.toString())
+			const dateStr = now.getFullYear().toString() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '_' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds())
+			const a = document.createElement('a') as HTMLAnchorElement
+			a.href = url
+			a.download = t('sel.appName') + '_' + dateStr + '.png'
+			document.body.appendChild(a)
+			a.click()
+			a.remove()
+			emit('toast', t('dict.savedDownloads'))
+		} catch (e) {
+			emit('toast', t('dict.saveFail'))
+		}
+		return
+		// #endif
+		// #ifndef WEB
+		uni.canvasToTempFilePath({
+			canvas: canvas,
+			success: (res2) => {
+				if (forShare) {
+					uploadCover(res2.tempFilePath, coverSign)
+					return
+				}
+				uni.saveImageToPhotosAlbum({
+					filePath: res2.tempFilePath,
+					success: () => {
+						emit('toast', t('dict.savedAlbum'))
+					},
+					fail: () => {
+						emit('toast', t('dict.saveFailPerm'))
+					}
+				})
+			},
+			fail: (err : any) => {
+				if (forShare) {
+					if (!coverExportRetried) {
+						coverExportRetried = true
+						console.warn('字典封面导出失败，自动重试', err != null ? err.errMsg : '')
+						setTimeout(() : void => {
+							preGenerateCover()
+						}, 400)
+						return
+					}
+					coverFailed.value = true
+					emit('toast', t('dict.coverFailExport'))
+					emit('shareImage', '')
+					return
+				}
+				emit('toast', t('dict.saveFail'))
+			}
+		})
+		// #endif
+	}
+
+	/** 加载头像图（失败/超时按浅色圆兜底，不阻塞导出） */
+	function loadLogoImage(canvas : any, onDone : (logo : any, withLogo : boolean) => void) : void {
+		let img : any = null
+		if (props.logoSrc.length > 0) {
+			// #ifdef WEB
+			img = new Image()
+			// #endif
+			// #ifndef WEB
+			img = canvas.createImage()
+			// #endif
+		}
+		if (img == null) {
+			onDone(img, false)
+			return
+		}
+		const logoImg : any = img
+		let settled = false
+		const finish = (withLogo : boolean) : void => {
+			if (settled) {
+				return
+			}
+			settled = true
+			onDone(logoImg, withLogo)
+		}
+		logoImg.onload = () : void => {
+			finish(true)
+		}
+		logoImg.onerror = () : void => {
+			finish(false)
+		}
+		logoImg.src = props.logoSrc
+		setTimeout(() : void => {
+			finish(false)
+		}, 1200)
+	}
+
+	/** 绘制并导出（forShare=false 保存图片；true 生成分享封面） */
+	function drawAndExport(canvas : any, forShare : boolean) : void {
+		// #ifdef APP-ANDROID
+		emit('toast', t('dict.shareTodo'))
+		if (forShare) {
+			emit('shareImage', '')
+		}
+		return
+		// #endif
+		const dpr = uni.getWindowInfo().pixelRatio
+		const ctx = canvas.getContext('2d')
+		if (ctx == null) {
+			emit('toast', t('dict.saveFail'))
+			return
+		}
+		const drawNow = (images : Map<string, any>) : void => {
+			if (forShare) {
+				drawCover(ctx, canvas, dpr, images)
+				exportCanvas(canvas, true)
+				return
+			}
+			loadLogoImage(canvas, (logo : any, withLogo : boolean) : void => {
+				drawFullCard(ctx, canvas, dpr, images, logo, withLogo)
+				exportCanvas(canvas, false)
+			})
+		}
+		const tokens = collectCardGlyphTokens()
+		if (tokens.length == 0) {
+			drawNow(new Map<string, any>())
+			return
+		}
+		loadGlyphImages(canvas, currentCard.value.source, tokens, drawNow)
+	}
+
+	/** 保存当前卡片为图片（Web 下载；App/小程序存相册） */
+	function saveCardImage() : void {
+		if (currentCard.value.word.length == 0) {
+			return
+		}
+		// #ifdef WEB
+		let canvas : any = document.querySelector('#dict-canvas canvas')
+		if (canvas == null) {
+			canvas = document.querySelector('#dict-canvas')
+		}
+		if (canvas == null) {
+			emit('toast', t('dict.saveFail'))
+			return
+		}
+		drawAndExport(canvas, false)
+		return
+		// #endif
+		// #ifndef WEB
+		const proxy = self == null ? null : self.proxy
+		if (proxy == null) {
+			emit('toast', t('dict.saveFail'))
+			return
+		}
+		uni.createSelectorQuery().in(proxy).select('#dict-canvas').fields({ node: true, size: true }, (res : any) : void => {
+			if (res == null) {
+				emit('toast', t('dict.saveFail'))
+				return
+			}
+			const r = res as UTSJSONObject
+			const node = r['node']
+			if (node == null) {
+				emit('toast', t('dict.saveFail'))
+				return
+			}
+			drawAndExport(node, false)
+		}).exec()
+		// #endif
+	}
+
+	/** 当前卡片内容签名（封面复用判据） */
+	function cardCoverSign() : string {
+		const c = currentCard.value
+		let def = ''
+		if (c.pronunciations.length > 0 && c.pronunciations[0].senses.length > 0) {
+			def = c.pronunciations[0].senses[0].definition
+		}
+		return c.source + '|' + c.word + '|' + c.pinyin + '|' + def
+	}
+
+	/** 调度生成当前卡片分享封面（仅微信端；卡片切换时重算） */
+	function scheduleCover() : void {
+		// #ifdef MP-WEIXIN
+		const sign = cardCoverSign()
+		const reusable = coverUrl.value.length > 0 && sign.length > 0 && coverReadySign == sign && Date.now() - coverReadyAt < COVER_REUSE_WINDOW_MS
+		if (reusable) {
+			coverSign = sign
+			emit('shareImage', coverUrl.value)
+			return
+		}
+		coverSign = sign
+		coverFailed.value = false
+		coverUrl.value = ''
+		emit('shareImage', '')
+		coverExportRetried = false
+		setTimeout(() : void => {
+			preGenerateCover()
+		}, 180)
+		// #endif
+	}
+
+	// #ifdef MP-WEIXIN
+	function preGenerateCover() : void {
+		const proxy = self == null ? null : self.proxy
+		if (proxy == null) {
+			coverFailed.value = true
+			emit('toast', t('dict.coverFailCanvas'))
+			return
+		}
+		uni.createSelectorQuery().in(proxy).select('#dict-canvas').fields({ node: true, size: true }, (res : any) : void => {
+			if (res == null || res.node == null) {
+				coverFailed.value = true
+				emit('toast', t('dict.coverFailCanvas'))
+				return
+			}
+			drawAndExport(res.node, true)
+		}).exec()
+	}
+	// #endif
+
+	/** 封面定格并上行宿主（供 onShareAppMessage 取图） */
+	function settleCover(path : string, sign : string) : void {
+		coverUrl.value = path
+		coverReadySign = sign
+		coverReadyAt = Date.now()
+		coverFailed.value = false
+		emit('shareImage', path)
+	}
+
+	/** 服务端封面回取本地临时文件（失败回落服务端 URL） */
+	function settleServerCover(url : string, sign : string) : void {
+		uni.downloadFile({
+			url: url,
+			timeout: 5000,
+			success: (res) => {
+				if (res.statusCode >= 200 && res.statusCode < 300 && res.tempFilePath.length > 0) {
+					settleCover(res.tempFilePath, sign)
+					return
+				}
+				settleCover(url, sign)
+			},
+			fail: (_err) => {
+				settleCover(url, sign)
+			}
+		})
+	}
+
+	/** 上传封面到后端换取 URL（未登录/失败回落本地路径） */
+	function uploadCover(localPath : string, sign : string) : void {
+		const token = getAccessToken()
+		if (token.length == 0) {
+			settleCover(localPath, sign)
+			return
+		}
+		const header = {} as UTSJSONObject
+		header['Authorization'] = 'Bearer ' + token
+		uni.uploadFile({
+			url: API_BASE_URL + '/api/v1/share-covers',
+			filePath: localPath,
+			name: 'file',
+			header: header,
+			timeout: 8000,
+			success: (res) => {
+				if (res.statusCode >= 200 && res.statusCode < 300) {
+					try {
+						const obj = JSON.parse<UTSJSONObject>(res.data)
+						if (obj != null && (obj.getNumber('code') ?? 1) == 0) {
+							const data = obj['data']
+							const dataObj = data == null ? null : data as UTSJSONObject
+							const p = dataObj == null ? '' : (dataObj.getString('path') ?? '')
+							if (p.length > 0) {
+								settleServerCover(API_BASE_URL + p, sign)
+								return
+							}
+						}
+					} catch (e) {
+						console.warn('字典封面响应解析失败', e)
+					}
+				}
+				settleCover(localPath, sign)
+			},
+			fail: (_err) => {
+				settleCover(localPath, sign)
+			}
+		})
+	}
+
+	/** 当前分享封面路径（宿主 ref 直读兜底） */
+	function coverImagePath() : string {
+		return panelOpen.value ? coverUrl.value : ''
+	}
+
+	defineExpose({
+		open,
+		closePanel,
+		coverImagePath
+	})
+</script>
+
+<style lang="scss">
+	/* 组件根：零尺寸占位；App 端面板打开时经 rootStyle 铺满实尺寸（absolute 遮罩宿主须实尺寸）；
+	   z-index 高于手柄(61)/气泡(60)/想法(90)/分享卡(96) */
+	.dict-root {
+		/* #ifdef APP */
+		position: absolute;
+		left: 0;
+		top: 0;
+		z-index: 98;
+		/* #endif */
+		width: 0;
+		height: 0;
+	}
+
+	.dict-mask {
+		/* #ifndef APP */
+		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		background-color: rgba($bai-ink, 0.6);
+		z-index: 98;
+		justify-content: flex-end;
+		align-items: center;
+	}
+
+	/* 抽屉容器：顶部 70rpx 透明区承接头像越出顶缘与卡片外操作条（同步脚本 DRAWER_TOP_RPX）；
+	   置于实尺寸父层内，避免 App 原生越界裁剪 */
+	.dict-pop {
+		position: relative;
+		width: 750rpx;
+		padding-top: 70rpx;
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	/* 卡片外上部操作条（深色遮罩上）：保存为图片 / 分享同一行，位于头像右侧、卡片顶缘之上 */
+	.dict-topbar {
+		position: absolute;
+		top: 8rpx;
+		right: 31rpx;
+		width: 256rpx;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-end;
+		z-index: 3;
+	}
+
+	/* 头部头像圆环（与分享卡片同款：白环包裹，圆心落在抽屉顶缘 70rpx 处） */
+	.dict-logo-ring {
+		position: absolute;
+		top: 24rpx;
+		left: 50%;
+		margin-left: -46rpx;
+		width: 92rpx;
+		height: 92rpx;
+		border-radius: $bai-rounded-pill;
+		background-color: $bai-canvas;
+		padding: 6rpx;
+		z-index: 2;
+	}
+
+	.dict-logo {
+		width: 80rpx;
+		height: 80rpx;
+		border-radius: $bai-rounded-pill;
+	}
+
+	.dict-card {
+		width: 750rpx;
+		background-color: $bai-canvas;
+		border-top-left-radius: $bai-rounded-xl;
+		border-top-right-radius: $bai-rounded-xl;
+		flex-direction: column;
+	}
+
+	.dict-scroll {
+		width: 100%;
+	}
+
+	.dict-scroll-inner {
+		flex-direction: column;
+		padding-left: 31rpx;
+		padding-right: 31rpx;
+	}
+
+	/* 卡片头部（分享卡片同款：应用名居中；左右等宽槽位放次要滑动箭头，保证标题始终居中） */
+	.dict-head {
+		padding-top: 62rpx;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dict-head-side {
+		width: 56rpx;
+		height: 48rpx;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dict-head-arrow-btn {
+		width: 56rpx;
+		height: 48rpx;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dict-head-arrow {
+		font-size: 32rpx;
+		line-height: 40rpx;
+		color: rgba($bai-ink, 0.32);
+	}
+
+	.dict-head-app {
+		flex: 1;
+		font-size: 25rpx;
+		line-height: 36rpx;
+		color: rgba($bai-ink, 0.45);
+		text-align: center;
+	}
+
+	.dict-action {
+		width: 152rpx;
+		height: 56rpx;
+		margin: 0;
+		padding: 0;
+		border-radius: $bai-rounded-pill;
+		background-color: $bai-canvas;
+		border: 1px solid rgba($bai-ink, 0.15);
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dict-action-share {
+		width: 96rpx;
+		margin-left: 8rpx;
+		background-color: $bai-ink;
+		border-color: $bai-ink;
+	}
+
+	.dict-action-text {
+		font-size: 21rpx;
+		line-height: 30rpx;
+		color: $bai-ink;
+	}
+
+	.dict-action-text-primary {
+		color: $bai-on-primary;
+	}
+
+	/* 主体字：拼音在字上方，右侧为可点击词典名胶囊 */
+	.dict-word-head {
+		flex-direction: row;
+		align-items: flex-end;
+		margin-top: 26rpx;
+	}
+
+	.dict-word-main {
+		flex: 1;
+		flex-direction: column;
+	}
+
+	.dict-word-pinyin {
+		font-size: 26rpx;
+		line-height: 38rpx;
+		color: $bai-mute;
+		letter-spacing: 1rpx;
+		margin-bottom: 2rpx;
+	}
+
+	.dict-word {
+		font-size: 68rpx;
+		line-height: 92rpx;
+		color: $bai-ink;
+		font-weight: $bai-font-weight-strong;
+	}
+
+	.dict-word-rich {
+		flex-shrink: 1;
+	}
+
+	.dict-source-btn {
+		flex-shrink: 0;
+		margin-left: 16rpx;
+		padding: 8rpx 18rpx;
+		border-radius: $bai-rounded-pill;
+		background-color: $bai-canvas-soft;
+	}
+
+	.dict-source-text {
+		font-size: 21rpx;
+		line-height: 30rpx;
+		color: $bai-body;
+	}
+
+	/* 词条元信息（部首 / 笔画 / 繁简） */
+	.dict-meta {
+		margin-top: 8rpx;
+	}
+
+	.dict-meta-text {
+		font-size: 21rpx;
+		line-height: 32rpx;
+		color: $bai-mute;
+	}
+
+	/* 查询结果：段落间以空白分隔，无横线 */
+	.dict-results {
+		flex-direction: column;
+		padding-top: 20rpx;
+	}
+
+	.dict-pron {
+		flex-direction: column;
+		margin-bottom: 26rpx;
+	}
+
+	.dict-pron-title {
+		font-size: 27rpx;
+		line-height: 40rpx;
+		color: $bai-ink;
+		font-weight: $bai-font-weight-strong;
+		margin-bottom: 8rpx;
+	}
+
+	.dict-sense {
+		flex-direction: column;
+		margin-bottom: 16rpx;
+	}
+
+	.dict-sense-head {
+		flex-direction: row;
+		align-items: flex-start;
+	}
+
+	.dict-pos {
+		font-size: 22rpx;
+		line-height: 44rpx;
+		color: $bai-positive;
+		margin-right: 8rpx;
+	}
+
+	.dict-def {
+		font-size: 27rpx;
+		line-height: 44rpx;
+		color: $bai-ink-deep;
+		flex: 1;
+	}
+
+	.dict-def-rich-wrap {
+		flex: 1;
+		flex-direction: column;
+	}
+
+	.dict-rich-text {
+		width: 100%;
+	}
+
+	.dict-rich-def {
+		font-size: 27rpx;
+		line-height: 44rpx;
+		color: $bai-ink-deep;
+	}
+
+	.dict-block-item {
+		flex-direction: column;
+	}
+
+	.dict-block {
+		flex-direction: column;
+		margin-top: 8rpx;
+		padding-left: 12rpx;
+	}
+
+	.dict-block-label {
+		font-size: 21rpx;
+		line-height: 32rpx;
+		color: $bai-mute;
+	}
+
+	.dict-block-line {
+		font-size: 24rpx;
+		line-height: 40rpx;
+		color: $bai-body;
+	}
+
+	.dict-syn-row {
+		flex-direction: column;
+		margin-top: 8rpx;
+		padding-left: 12rpx;
+	}
+
+	.dict-syn {
+		font-size: 22rpx;
+		line-height: 34rpx;
+		color: $bai-mute;
+	}
+
+	.dict-state {
+		padding: 40rpx 0 56rpx 0;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dict-state-small {
+		padding: 30rpx 0 20rpx 0;
+		align-items: center;
+	}
+
+	.dict-state-text {
+		font-size: 26rpx;
+		line-height: 40rpx;
+		color: $bai-mute;
+		text-align: center;
+	}
+
+	.dict-retry {
+		margin-top: 24rpx;
+		padding: 12rpx 36rpx;
+		border-radius: $bai-rounded-pill;
+		background-color: $bai-ink;
+	}
+
+	.dict-retry-text {
+		font-size: 25rpx;
+		line-height: 34rpx;
+		color: $bai-on-primary;
+	}
+
+	.dict-close {
+		width: 56rpx;
+		height: 56rpx;
+		border-radius: $bai-rounded-pill;
+		background-color: $bai-canvas-soft;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dict-close-text {
+		font-size: 38rpx;
+		line-height: 48rpx;
+		color: $bai-ink-deep;
+	}
+
+	/* 帮助卡片（一个可滚动卡片，按字典分节） */
+	.dict-help-mask {
+		/* #ifndef APP */
+		position: fixed;
+		/* #endif */
+		/* #ifdef APP */
+		position: absolute;
+		/* #endif */
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		background-color: rgba($bai-ink, 0.72);
+		z-index: 99;
+		justify-content: center;
+		align-items: center;
+	}
+
+	.dict-help-card {
+		width: 620rpx;
+		max-width: 620rpx;
+		background-color: $bai-canvas;
+		border-radius: $bai-rounded-xl;
+		padding: 28rpx 30rpx;
+		flex-direction: column;
+	}
+
+	.dict-help-header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: 14rpx;
+	}
+
+	.dict-help-title {
+		font-size: 28rpx;
+		line-height: 40rpx;
+		color: $bai-ink;
+		font-weight: $bai-font-weight-strong;
+	}
+
+	.dict-help-scroll {
+		width: 100%;
+	}
+
+	.dict-help-section {
+		flex-direction: column;
+		padding-bottom: 8rpx;
+		margin-bottom: 30rpx;
+	}
+
+	.dict-help-name {
+		font-size: 26rpx;
+		line-height: 38rpx;
+		color: $bai-ink;
+		font-weight: $bai-font-weight-strong;
+		margin-bottom: 6rpx;
+	}
+
+	.dict-help-line {
+		font-size: 21rpx;
+		line-height: 32rpx;
+		color: $bai-body;
+	}
+
+	.dict-help-notice {
+		font-size: 20rpx;
+		line-height: 31rpx;
+		color: $bai-mute;
+		margin-top: 4rpx;
+	}
+
+	/* 隐藏画布：移出屏幕外，仅用于导出图片/封面 */
+	.dict-canvas {
+		position: fixed;
+		left: -9999px;
+		top: 0;
+		width: 375px;
+		height: 500px;
+	}
+</style>
