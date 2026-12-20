@@ -85,8 +85,8 @@
 							</view>
 							<view v-else class="dict-results">
 								<view v-for="(pron, pi) in currentCard.pronunciations" :key="pi" class="dict-pron">
-									<!-- 首个读音已在字头拼音区展示，此处不再重复；后续读音保留分组标题 -->
-									<text v-if="pi > 0 && pronTitle(pron).length > 0" class="dict-pron-title">{{ pronTitle(pron) }}</text>
+									<!-- 每个读音分节均显示读音标题（无读音信息时省略标题） -->
+									<text v-if="pronTitle(pron).length > 0" class="dict-pron-title">{{ pronTitle(pron) }}</text>
 									<view v-for="(sense, si) in pron.senses" :key="si" class="dict-sense">
 										<view class="dict-sense-head">
 											<text v-if="sense.pos.length > 0" class="dict-pos">{{ sense.pos }}</text>
@@ -359,30 +359,28 @@
 		}
 		return cards[cardIndex.value]
 	})
-	const currentPinyin = computed<string>(() : string => {
-		const c = currentCard.value
-		if (c.pinyin.length > 0) {
-			return c.pinyin
+	/** 读音标题（拼音 / 注音） */
+	function pronTitle(pron : DictPronunciation) : string {
+		if (pron.pinyin.length > 0 && pron.zhuyin.length > 0) {
+			return pron.pinyin + ' / ' + pron.zhuyin
 		}
-		if (c.pronunciations.length > 0) {
-			return c.pronunciations[0].pinyin
-		}
-		return ''
-	})
-	const currentZhuyin = computed<string>(() : string => {
-		const c = currentCard.value
-		if (c.zhuyin.length > 0) {
-			return c.zhuyin
-		}
-		if (c.pronunciations.length > 0) {
-			return c.pronunciations[0].zhuyin
-		}
-		return ''
-	})
-	/** 字头拼音（含注音，二者任一为空时只显示另一项；后续读音分组不再重复首读音） */
+		return pron.pinyin.length > 0 ? pron.pinyin : pron.zhuyin
+	}
+	/** 字头拼音区：列出全部读音（同一读音仅显示一次，全角空格分隔；无读音时回退词条字段） */
 	const wordPinyin = computed<string>(() : string => {
-		const py = currentPinyin.value
-		const zy = currentZhuyin.value
+		const c = currentCard.value
+		const titles : string[] = [] as string[]
+		for (let i = 0; i < c.pronunciations.length; i++) {
+			const title = pronTitle(c.pronunciations[i])
+			if (title.length > 0 && titles.indexOf(title) < 0) {
+				titles.push(title)
+			}
+		}
+		if (titles.length > 0) {
+			return titles.join('　')
+		}
+		const py = c.pinyin
+		const zy = c.zhuyin
 		if (py.length > 0 && zy.length > 0) {
 			return py + ' / ' + zy
 		}
@@ -417,14 +415,6 @@
 	const canSlideNext = computed<boolean>(() : boolean => {
 		return cardIndex.value < currentCards.value.length - 1
 	})
-
-	/** 读音标题（拼音 / 注音） */
-	function pronTitle(pron : DictPronunciation) : string {
-		if (pron.pinyin.length > 0 && pron.zhuyin.length > 0) {
-			return pron.pinyin + ' / ' + pron.zhuyin
-		}
-		return pron.pinyin.length > 0 ? pron.pinyin : pron.zhuyin
-	}
 
 	// ==================== 字形占位符渲染（&xxx.gif;/&xxx.png;/&xxx.jpg;） ====================
 
@@ -1390,16 +1380,19 @@
 		for (let pi = 0; pi < c.pronunciations.length; pi++) {
 			const pron = c.pronunciations[pi]
 			const title = pronTitle(pron)
-			// 首个读音已画在字头拼音区，此处不再重复；后续读音保留分组标题
-			if (pi > 0 && title.length > 0) {
-				addBlock(title, 13.5, true, CARD_INK, first ? 0 : 10)
+			// 每个读音分节均画分组标题；分节之间留出明显间隔（空标题时由该节首义项承担间隔）
+			let leadGap = first ? 0 : 24
+			if (title.length > 0) {
+				addBlock(title, 13.5, true, CARD_INK, leadGap)
 				first = false
+				leadGap = 4
 			}
 			for (let si = 0; si < pron.senses.length; si++) {
 				const sense = pron.senses[si]
 				const defText = (sense.pos.length > 0 ? '[' + sense.pos + '] ' : '') + sense.definition
-				addBlock(defText, 13, false, CARD_INK_DEEP, first ? 0 : 4)
+				addBlock(defText, 13, false, CARD_INK_DEEP, leadGap)
 				first = false
+				leadGap = 4
 				if (sense.examples.length > 0) {
 					addBlock(t('dict.examples'), 10.5, false, CARD_MUTE, 3)
 					for (let ei = 0; ei < sense.examples.length; ei++) {
@@ -2313,7 +2306,7 @@
 
 	.dict-pron {
 		flex-direction: column;
-		margin-bottom: 26rpx;
+		margin-bottom: 56rpx;
 	}
 
 	.dict-pron-title {
