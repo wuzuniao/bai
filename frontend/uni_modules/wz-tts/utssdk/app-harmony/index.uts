@@ -237,7 +237,8 @@ function mergeChunks(): ArrayBuffer | null {
 		}
 		total += chunk.byteLength
 	}
-	const merged = new Uint8Array(total)
+	const mergedAb = new ArrayBuffer(total)
+	const merged = new Uint8Array(mergedAb)
 	let offset = 0
 	for (let i = 0; i < seqs.length; i++) {
 		const chunk = synthChunks.get(seqs[i])
@@ -247,7 +248,7 @@ function mergeChunks(): ArrayBuffer | null {
 		merged.set(new Uint8Array(chunk), offset)
 		offset += chunk.byteLength
 	}
-	return merged.buffer
+	return mergedAb
 }
 
 /** 先写临时文件再原子改名，避免异常退出留下的半截 wav 被当作有效缓存 */
@@ -754,10 +755,12 @@ export function initTts(rate: number, pitch: number): void {
 					if (!synthMode || requestId != currentRequestId) {
 						return
 					}
-					const seq = response.sequence
-					const copy = new Uint8Array(audio.byteLength)
-					copy.set(new Uint8Array(audio))
-					synthChunks.set(seq, copy.buffer)
+				const seq = response.sequence
+				// 显式建 ArrayBuffer 再包 Uint8Array：copy.buffer 是 ArrayBufferLike，ArkTS 结构化类型不允许赋给 ArrayBuffer
+				const ab = new ArrayBuffer(audio.byteLength)
+				const copy = new Uint8Array(ab)
+				copy.set(new Uint8Array(audio))
+				synthChunks.set(seq, ab)
 				},
 				onComplete: (requestId: string, response: textToSpeech.CompleteResponse) => {
 					if (requestId != currentRequestId) {
