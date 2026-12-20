@@ -4,7 +4,15 @@
 			"path": "pages/index/index",
 			"style": {
 				"navigationStyle": "custom",
+				// H5 端浏览器标签标题与 index.html / manifest.json 的 web.title（SEO 完整标题）保持一致：
+				// uni-app H5 运行时会用 navigationBarTitleText 覆盖 document.title，故 WEB 端直接给完整标题；
+				// App / 小程序仍用带页面语义的短标题
+				// #ifdef WEB
+				"navigationBarTitleText": "无足鸟古诗词学习助手 | 古诗词阅读与个人书架"
+				// #endif
+				// #ifndef WEB
 				"navigationBarTitleText": "首页 - 无足鸟古诗词"
+				// #endif
 			}
 		}
 	],

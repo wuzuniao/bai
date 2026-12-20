@@ -966,10 +966,19 @@ build_frontend() {
     return 0
   fi
 
-  # 构建产物已存在则跳过（npm 构建消耗 CPU/内存较大；需强制重建时设 FORCE_FRONTEND_BUILD=1）
+  # 构建产物已存在且前端源码无更新则跳过（npm 构建消耗 CPU/内存较大；需强制重建时设 FORCE_FRONTEND_BUILD=1）。
+  # 不能只看 index.html 是否存在：git pull 更新前端代码后旧产物仍在，直接跳过会导致线上 H5 停留在旧版本
+  # （例如标题/页面配置修改不生效），故以 index.html 的 mtime 为基准检查是否有更新的前端源码。
   if [[ "$FORCE_FRONTEND_BUILD" != "1" && -f "$h5_dist/index.html" ]]; then
-    log_ok "检测到已有构建产物 $h5_dist，跳过前端构建（FORCE_FRONTEND_BUILD=1 可强制重建）"
-    return 0
+    local newer_src
+    newer_src=$(find "$frontend_dir" \
+      \( -path "$frontend_dir/node_modules" -o -path "$frontend_dir/dist" -o -path "$frontend_dir/unpackage" \) -prune \
+      -o -type f -newer "$h5_dist/index.html" -print -quit 2>/dev/null || true)
+    if [[ -z "$newer_src" ]]; then
+      log_ok "检测到已有构建产物且前端源码无更新 $h5_dist，跳过前端构建（FORCE_FRONTEND_BUILD=1 可强制重建）"
+      return 0
+    fi
+    log_info "检测到前端源码有更新（${newer_src#"$frontend_dir"/}），重新构建 H5 前端 ..."
   fi
 
   local node_image="${DOCKER_REGISTRY}node:${NODE_VERSION}-slim"
