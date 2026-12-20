@@ -248,12 +248,12 @@
 		}
 	}
 
-	/** 保存字体选择（收起列表并持久化当前预览字体） */
+	/** 保存字体选择（收起列表并持久化当前预览字体；经 saveSettings 同步本地设置与云端偏好） */
 	function saveFont() : void {
 		fontListOpen.value = false
 		fontKey.value = pendingFontKey.value
 		savedFontKey.value = pendingFontKey.value
-		uni.setStorageSync('reader_font', pendingFontKey.value)
+		saveSettings({ fontSize: fontSize.value, pageTurn: pageTurn.value, theme: themeKey.value, fontKey: pendingFontKey.value } as ReaderSettings)
 	}
 
 	/** 取消字体选择：放弃预览并收起列表 */

@@ -1,7 +1,7 @@
 """
 用户阅读偏好路由（/api/v1/preferences）
 --------------------------------------------------------------------------
-- 单行 JSON 整包读写：键值集由前端定义（阅读设置 + 书架卡片样式），后端不感知内部结构
+- 单行 JSON 整包读写：键值集由前端定义（阅读设置 + 书架卡片样式 + 书架排序模式），后端不感知内部结构
   （写入值经 schemas 层 SecuritySanitizer.clean_dict 递归净化）
 - 读取从未保存过时 prefs 为 null（前端走本地默认值）
 - 响应统一经 core/response.py 的 response_service 包装 {code, msg, data}

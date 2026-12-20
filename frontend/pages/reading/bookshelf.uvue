@@ -232,7 +232,7 @@
 	import { PLACEHOLDER_STYLE } from '@/utils/theme.uts'
 	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
 	import { loadBooks, saveBooks, syncBookOrder, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
-	import { saveBookshelfStyle, loadBookshelfStyle } from '@/utils/readerTypes.uts'
+	import { saveBookshelfStyle, loadBookshelfStyle, saveBookshelfSort, loadBookshelfSort } from '@/utils/readerTypes.uts'
 	import { importBook, runBookSync, restoreEmptyShelfFromCloud } from '@/pages/reading/utils/bookparse.uts'
 	import { convertDocToDocx, cleanupDocConvertTemp, setDocConvertHost, setDocConvertHostReady, handleDocConvertMessage, handleDocConvertError } from '@/pages/reading/utils/docconvert.uts'
 	// #ifdef APP-HARMONY
@@ -267,11 +267,11 @@
 
 	const books = ref<LocalBook[]>([])
 
-	/** 排序下拉选项与当前模式（内部键：manual/recent/added，文案经 sortLabel 取词；置于 books 之后：排序视图 computed 依赖此声明） */
+	/** 排序下拉选项与当前模式（内部键：manual/recent/added，文案经 sortLabel 取词；置于 books 之后：排序视图 computed 依赖此声明；模式持久化于本地与云端偏好） */
 
 	const sortOptions = ref<string[]>(['manual', 'recent', 'added'])
 
-	const currentSort = ref('manual')
+	const currentSort = ref(loadBookshelfSort())
 
 	/** 排序选项文案（渲染期取词，随语言切换刷新） */
 
@@ -504,6 +504,7 @@
 		books.value = await fetchBooksFromCloud()
 		todayMinutes.value = getTodayMinutes()
 		readStyleFromCache()
+		currentSort.value = loadBookshelfSort()
 		await refreshTierStates()
 		await autoRestoreFromCloud()
 	}
@@ -1337,7 +1338,10 @@
 	}
 
 	function onSelectSort(opt: string) : void {
-		currentSort.value = opt
+		if (currentSort.value != opt) {
+			currentSort.value = opt
+			saveBookshelfSort(opt)
+		}
 		menuOpen.value = false
 	}
 

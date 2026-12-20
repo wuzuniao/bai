@@ -19,6 +19,7 @@
  */
 import { syncAuthCookie, clearAuthCookie, restoreAuthFromCookie, onAuthRestored } from '../utils/authCookie'
 import type { SyncAuthCookieOptions, RestoredAuthState } from '../utils/authCookieDefs.ts'
+import { pullCloudPreferencesQuiet } from '../utils/readerTypes.uts'
 // 共享类型抽离到 user.ts：UTS 编译器对 type-only 导入会改写为 *.ts 路径（HBuilderX 5.33），
 // 类型留在 .uts 会报“未导出”。本文件导入供内部使用并再导出给调用方。
 import type { UserInfo } from './userDefs.ts'
@@ -153,6 +154,8 @@ export const useUserStore = defineStore('user', () => {
 			}
 		}
 		saveUserLocal()
+		// 登录成功后拉取云端偏好（阅读设置/书架样式/排序模式）落本地缓存
+		pullCloudPreferencesQuiet()
 		// 同步登录态到父域 SSO Cookie（WEB 端）：其他子域据此实现「一处登录，处处通行」
 		syncAuthCookie({
 			access_token: at ?? '',
@@ -349,6 +352,8 @@ export class UserStore extends PiniaStoreBase {
 			}
 		}
 		this.saveUserLocal()
+		// 登录成功后拉取云端偏好（阅读设置/书架样式/排序模式）落本地缓存
+		pullCloudPreferencesQuiet()
 		// 同步登录态到父域 SSO Cookie（WEB 端）：其他子域据此实现「一处登录，处处通行」
 		syncAuthCookie({
 			access_token: at ?? '',
