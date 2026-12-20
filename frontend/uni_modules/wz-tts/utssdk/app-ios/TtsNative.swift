@@ -13,6 +13,8 @@ import UIKit
  * - AVAudioSession .playback + Info.plist UIBackgroundModes audio：锁屏/后台持续朗读；
  * - MPRemoteCommandCenter 停止命令 + MPNowPlayingInfoCenter 锁屏信息；来电等音频中断按停止处理；
  * - 文件播放无逐字回调，字级进度由页面按文本估算兜底；回退直接播报时保留 willSpeakRange 精确回调；
+ * - enqueue 第 4 参 mode：0=合成落盘缓存（听书），1=流式直接播报（短文本，首字更快、不落缓存）；
+ *   缓存段播放期间后台预合成队列下一段（播放中预取），当前段播完直接命中缓存续播，预合成失败回退直接播报；
  * - 事件串协议见插件根 index.uts；状态字段读取与回前台同步走 getState。
  */
 class TtsNative {
@@ -31,8 +33,8 @@ class TtsNative {
         shared.setMeta(bookTitle, chapterTitle)
     }
 
-    static func enqueue(_ id: String, _ text: String, _ chapterTitle: String) {
-        shared.enqueue(id, text, chapterTitle)
+    static func enqueue(_ id: String, _ text: String, _ chapterTitle: String, _ mode: Double) {
+        shared.enqueue(id, text, chapterTitle, mode)
     }
 
     static func stopPlayback() {
@@ -53,6 +55,8 @@ class TtsNative {
             let id: String
             let text: String
             let title: String
+            /** 流式直接播报（短文本，不落缓存） */
+            let stream: Bool
         }
 
         /** 合成写文件过程的中间态（仅在 synthQueue 上访问） */
@@ -87,6 +91,13 @@ class TtsNative {
         private var writeGen = 0
         private var writing = false
         private var currentTempURL: URL?
+        // 播放中预合成下一段（缓存模式，独立代次/临时文件）
+        private var pfGen = 0
+        private var pfWriting = false
+        private var pfItem: Item?
+        private var pfTempURL: URL?
+        private var pfCacheURL: URL?
+        private var waitingPrefetch = false
 
         private let cacheMaxBytes: Int64 = 32 * 1024 * 1024
         private let cacheMaxFiles = 300
@@ -309,7 +320,7 @@ class TtsNative {
             return utterance
         }
 
-        func enqueue(_ id: String, _ text: String, _ chapterTitleValue: String) {
+        func enqueue(_ id: String, _ text: String, _ chapterTitleValue: String, _ mode: Double) {
             if text.isEmpty {
                 emit("done|\(id)")
                 return
@@ -317,61 +328,26 @@ class TtsNative {
             if status == "stopped" || status == "error" {
                 return
             }
-            queue.append(Item(id: id, text: text, title: chapterTitleValue))
-            if current == nil && !writing && audioPlayer == nil && directUtterance == nil && !synth.isSpeaking {
+            queue.append(Item(id: id, text: text, title: chapterTitleValue, stream: mode == 1.0))
+            if current == nil && !writing && !pfWriting && audioPlayer == nil && directUtterance == nil && !synth.isSpeaking {
                 startNext()
             }
         }
 
-        /** 取下一段：命中缓存直接播放；未命中先合成写缓存文件再播放；写文件失败/低系统版本降级直接播报 */
-        private func startNext() {
-            if current != nil || writing {
-                return
-            }
-            guard !queue.isEmpty else {
-                finishDrained()
-                return
-            }
-            let item = queue.removeFirst()
-            current = item
-            currentId = item.id
-            rangeStart = 0
-            rangeEnd = 0
-            status = "speaking"
-            stoppedAtMs = 0
-            stopReason = ""
-            if !item.title.isEmpty {
-                chapterTitle = item.title
-            }
-            configureAudioSession()
-            updateNowPlaying()
-            guard let cacheURL = cacheFileURL(for: item) else {
-                fallbackDirectSpeak(item)
-                return
-            }
+        /** 把文本合成写入临时音频文件；完成时主线程回调是否成功；代次失效（被停止/作废）时静默丢弃 */
+        private func beginWrite(_ text: String, tempURL: URL, gen: Int, isPrefetch: Bool, onFinish: @escaping (Bool) -> Void) {
             let fm = FileManager.default
-            if let attrs = try? fm.attributesOfItem(atPath: cacheURL.path),
-               let size = attrs[.size] as? NSNumber,
-               size.int64Value > 0 {
-                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: cacheURL.path)
-                playFile(cacheURL, item: item)
-                return
-            }
-            let tempURL = cacheURL.deletingPathExtension().appendingPathExtension("tmp.caf")
             try? fm.removeItem(at: tempURL)
-            writing = true
-            currentTempURL = tempURL
-            writeGen += 1
-            let gen = writeGen
-            let utterance = makeUtterance(item.text)
+            let state = WriteState()
+            let utterance = makeUtterance(text)
             if #available(iOS 13.0, *) {
-                let state = WriteState()
                 synth.write(utterance) { [weak self] buffer in
                     guard let self = self else {
                         return
                     }
                     self.synthQueue.async {
-                        if gen != self.writeGen {
+                        let valid = isPrefetch ? (gen == self.pfGen) : (gen == self.writeGen)
+                        if !valid {
                             return
                         }
                         guard let pcm = buffer as? AVAudioPCMBuffer else {
@@ -380,29 +356,15 @@ class TtsNative {
                         if pcm.frameLength == 0 {
                             state.file = nil
                             DispatchQueue.main.async {
-                                if gen != self.writeGen {
+                                let stillValid = isPrefetch ? (gen == self.pfGen) : (gen == self.writeGen)
+                                if !stillValid {
                                     return
                                 }
-                                self.writing = false
-                                self.currentTempURL = nil
-                                if state.failed || !fm.fileExists(atPath: tempURL.path) {
+                                let ok = !state.failed && fm.fileExists(atPath: tempURL.path)
+                                if !ok {
                                     try? fm.removeItem(at: tempURL)
-                                    self.fallbackDirectSpeak(item)
-                                    return
                                 }
-                                do {
-                                    if fm.fileExists(atPath: cacheURL.path) {
-                                        try? fm.removeItem(at: cacheURL)
-                                    }
-                                    try fm.moveItem(at: tempURL, to: cacheURL)
-                                    try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: cacheURL.path)
-                                } catch {
-                                    try? fm.removeItem(at: tempURL)
-                                    self.fallbackDirectSpeak(item)
-                                    return
-                                }
-                                self.cleanupCacheBackground(keep: cacheURL)
-                                self.playFile(cacheURL, item: item)
+                                onFinish(ok)
                             }
                             return
                         }
@@ -424,6 +386,173 @@ class TtsNative {
                             state.file = nil
                         }
                     }
+                }
+            } else {
+                onFinish(false)
+            }
+        }
+
+        /** 当前段播放期间后台预合成队列下一段（缓存模式）；已命中缓存/流式段/合成忙时不触发 */
+        private func schedulePrefetch() {
+            if pfWriting || writing || current == nil || status != "speaking" {
+                return
+            }
+            guard let next = queue.first else {
+                return
+            }
+            if next.stream {
+                return
+            }
+            guard let cacheURL = cacheFileURL(for: next) else {
+                return
+            }
+            let fm = FileManager.default
+            if let attrs = try? fm.attributesOfItem(atPath: cacheURL.path),
+               let size = attrs[.size] as? NSNumber,
+               size.int64Value > 0 {
+                return
+            }
+            if #available(iOS 13.0, *) {
+                pfGen += 1
+                let gen = pfGen
+                let tempURL = cacheURL.deletingPathExtension().appendingPathExtension("pftmp.caf")
+                pfWriting = true
+                pfItem = next
+                pfTempURL = tempURL
+                pfCacheURL = cacheURL
+                beginWrite(next.text, tempURL: tempURL, gen: gen, isPrefetch: true) { [weak self] ok in
+                    guard let self = self else {
+                        return
+                    }
+                    if gen != self.pfGen {
+                        return
+                    }
+                    self.handlePrefetchFinish(ok: ok)
+                }
+            }
+        }
+
+        /** 预合成收尾：临时文件转正为缓存；若当前段在等它续播则命中即播、失败回退直接播报 */
+        private func handlePrefetchFinish(ok: Bool) {
+            pfWriting = false
+            let item = pfItem
+            let tempURL = pfTempURL
+            let cacheURL = pfCacheURL
+            pfItem = nil
+            pfTempURL = nil
+            pfCacheURL = nil
+            let waiting = waitingPrefetch && item != nil && current?.id == item?.id
+            if waiting {
+                waitingPrefetch = false
+            }
+            let fm = FileManager.default
+            var finalOK = ok
+            if finalOK, let t = tempURL, let c = cacheURL {
+                do {
+                    if fm.fileExists(atPath: c.path) {
+                        try? fm.removeItem(at: c)
+                    }
+                    try fm.moveItem(at: t, to: c)
+                    try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: c.path)
+                } catch {
+                    try? fm.removeItem(at: t)
+                    finalOK = false
+                }
+            } else if let t = tempURL {
+                try? fm.removeItem(at: t)
+            }
+            if finalOK {
+                if let c = cacheURL {
+                    cleanupCacheBackground(keep: c)
+                }
+                if waiting, let item = item, let c = cacheURL {
+                    playFile(c, item: item)
+                    schedulePrefetch()
+                }
+            } else if waiting, let item = item {
+                fallbackDirectSpeak(item)
+            }
+        }
+
+        /** 取下一段：命中缓存直接播放；流式段直接播报；未命中先合成写缓存再播放（预合成在途则等它完成） */
+        private func startNext() {
+            if current != nil || writing {
+                return
+            }
+            guard !queue.isEmpty else {
+                finishDrained()
+                return
+            }
+            let item = queue.removeFirst()
+            current = item
+            currentId = item.id
+            rangeStart = 0
+            rangeEnd = 0
+            status = "speaking"
+            stoppedAtMs = 0
+            stopReason = ""
+            waitingPrefetch = false
+            if !item.title.isEmpty {
+                chapterTitle = item.title
+            }
+            configureAudioSession()
+            updateNowPlaying()
+            if item.stream {
+                // 流式短文本：系统引擎直接播报（首字更快，不落缓存）
+                fallbackDirectSpeak(item)
+                return
+            }
+            guard let cacheURL = cacheFileURL(for: item) else {
+                fallbackDirectSpeak(item)
+                return
+            }
+            let fm = FileManager.default
+            if let attrs = try? fm.attributesOfItem(atPath: cacheURL.path),
+               let size = attrs[.size] as? NSNumber,
+               size.int64Value > 0 {
+                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: cacheURL.path)
+                playFile(cacheURL, item: item)
+                schedulePrefetch()
+                return
+            }
+            if pfWriting, let pItem = pfItem, pItem.id == item.id, let pCache = pfCacheURL, pCache.path == cacheURL.path {
+                // 上一段播放期间的预合成仍在途：等它完成后直接续播（失败回退直接播报）
+                waitingPrefetch = true
+                return
+            }
+            let tempURL = cacheURL.deletingPathExtension().appendingPathExtension("tmp.caf")
+            writing = true
+            currentTempURL = tempURL
+            writeGen += 1
+            let gen = writeGen
+            if #available(iOS 13.0, *) {
+                beginWrite(item.text, tempURL: tempURL, gen: gen, isPrefetch: false) { [weak self] ok in
+                    guard let self = self else {
+                        return
+                    }
+                    if gen != self.writeGen {
+                        return
+                    }
+                    self.writing = false
+                    self.currentTempURL = nil
+                    if !ok {
+                        self.fallbackDirectSpeak(item)
+                        return
+                    }
+                    do {
+                        if fm.fileExists(atPath: cacheURL.path) {
+                            try? fm.removeItem(at: cacheURL)
+                        }
+                        try fm.moveItem(at: tempURL, to: cacheURL)
+                        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: cacheURL.path)
+                    } catch {
+                        try? fm.removeItem(at: tempURL)
+                        self.fallbackDirectSpeak(item)
+                        return
+                    }
+                    self.cleanupCacheBackground(keep: cacheURL)
+                    self.playFile(cacheURL, item: item)
+                    self.schedulePrefetch()
                 }
             } else {
                 writing = false
@@ -491,6 +620,15 @@ class TtsNative {
                 try? FileManager.default.removeItem(at: t)
             }
             currentTempURL = nil
+            pfGen += 1
+            pfWriting = false
+            if let t = pfTempURL {
+                try? FileManager.default.removeItem(at: t)
+            }
+            pfTempURL = nil
+            pfItem = nil
+            pfCacheURL = nil
+            waitingPrefetch = false
             directId = ""
             directUtterance = nil
             audioPlayer?.stop()

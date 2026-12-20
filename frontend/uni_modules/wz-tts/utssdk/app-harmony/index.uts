@@ -12,6 +12,8 @@
  *     实测返回 3（是 soundChannel 场景通道号而非声道数），若原样写入 WAV 头会被 AVPlayer 按 3 声道
  *     错误解交错播放成 3 倍速（2026-12-20 鸿蒙模拟器实测）；
  *   - createEngine extraParams 带 isBackStage: true；播放期间申请 AUDIO_PLAYBACK 长时任务与通知；
+ *   - enqueue 第 4 参 mode：0=合成落盘缓存（听书），1=流式直接播报（playType=1，短文本首字更快、不落缓存）；
+ *     缓存段播放期间后台预合成队列下一段（播放中预取），当前段播完直接命中缓存续播，预合成失败回退流式直读；
  *   - 停止/错误/卸载时停引擎、停播放器并 stopBackgroundRunning，避免长时任务与通知残留；
  *   - 长时任务与通知须在工程 module.json5 声明 KEEP_BACKGROUND_RUNNING + backgroundModes audioPlayback。
  *
@@ -28,6 +30,8 @@ type TtsSegment = {
 	id: string
 	text: string
 	title: string
+	/** 流式直接播报（短文本，不落缓存） */
+	stream: boolean
 }
 
 const NOTIFICATION_ID = 4011
@@ -73,6 +77,14 @@ let audioPlayer: media.AVPlayer | null = null
 let playerFd = -1
 let generating = false
 let directMode = false
+
+// 播放中预合成下一段（缓存模式）：独立于当前合成状态
+let prefetchActive = false
+let prefetchRequestId = ''
+let prefetchSegId = ''
+let prefetchCachePath = ''
+let prefetchChunks: Map<number, ArrayBuffer> = new Map<number, ArrayBuffer>()
+let waitingPrefetch = false
 
 function emit(event: string): void {
 	const l = listener
@@ -222,13 +234,13 @@ function buildWav(pcm: ArrayBuffer): ArrayBuffer {
 	return buf
 }
 
-/** 拼接 onData 分片（按 sequence 升序并要求序号连续，防止乱序导致音频错位） */
-function mergeChunks(): ArrayBuffer | null {
-	if (synthChunks.size == 0) {
+/** 拼接 onData 分片（按 sequence 升序并要求序号连续，防止乱序导致音频错位；chunks 由调用方区分当前段/预合成） */
+function mergeChunks(chunks: Map<number, ArrayBuffer>): ArrayBuffer | null {
+	if (chunks.size == 0) {
 		return null
 	}
 	const seqs: number[] = []
-	synthChunks.forEach((_v: ArrayBuffer, k: number) => {
+	chunks.forEach((_v: ArrayBuffer, k: number) => {
 		seqs.push(k)
 	})
 	seqs.sort((a: number, b: number): number => a - b)
@@ -237,7 +249,7 @@ function mergeChunks(): ArrayBuffer | null {
 		if (seqs[i] != i) {
 			return null
 		}
-		const chunk = synthChunks.get(seqs[i])
+		const chunk = chunks.get(seqs[i])
 		if (chunk == null) {
 			return null
 		}
@@ -247,7 +259,7 @@ function mergeChunks(): ArrayBuffer | null {
 	const merged = new Uint8Array(mergedAb)
 	let offset = 0
 	for (let i = 0; i < seqs.length; i++) {
-		const chunk = synthChunks.get(seqs[i])
+		const chunk = chunks.get(seqs[i])
 		if (chunk == null) {
 			return null
 		}
@@ -496,6 +508,7 @@ function publishNotification(): void {
 
 function finishDrained(): void {
 	releasePlayer()
+	resetPrefetch()
 	current = null
 	currentId = ''
 	rangeStart = 0
@@ -515,6 +528,7 @@ function handleError(code: string): void {
 	directMode = false
 	currentRequestId = ''
 	synthChunks.clear()
+	resetPrefetch()
 	releasePlayer()
 	queue = []
 	current = null
@@ -534,13 +548,77 @@ function handleError(code: string): void {
 	emit('error|' + errId + '|' + code)
 }
 
+/** 清理在途预合成（停止/错误/播完/释放时调用；引擎迟到回调按 prefetchActive=false 忽略） */
+function resetPrefetch(): void {
+	prefetchActive = false
+	prefetchRequestId = ''
+	prefetchSegId = ''
+	prefetchCachePath = ''
+	prefetchChunks.clear()
+	waitingPrefetch = false
+}
+
+/** 当前段播放期间后台预合成队列下一段（缓存模式）；已命中缓存/流式段/引擎忙时不触发 */
+function schedulePrefetch(): void {
+	if (prefetchActive || generating || current == null || status != 'speaking') {
+		return
+	}
+	const eng = engine
+	if (!engineReady || eng == null) {
+		return
+	}
+	if (queue.length == 0) {
+		return
+	}
+	const next = queue[0]
+	if (next.stream) {
+		return
+	}
+	const dir = ensureCacheDir()
+	if (dir.length == 0) {
+		return
+	}
+	const path = dir + '/' + cacheKey(next.text) + '.wav'
+	try {
+		const st = fs.statSync(path)
+		if (st.size > 44) {
+			return
+		}
+	} catch (e) {
+	}
+	prefetchActive = true
+	prefetchSegId = next.id
+	prefetchCachePath = path
+	prefetchChunks.clear()
+	requestSeq++
+	prefetchRequestId = 'wzpf_' + requestSeq.toString()
+	const extra: Record<string, Object> = {
+		'queueMode': 0,
+		'speed': rateValue,
+		'volume': 2,
+		'pitch': pitchValue,
+		'languageContext': 'zh-CN',
+		'audioType': 'pcm',
+		'playType': 0
+	}
+	const params: textToSpeech.SpeakParams = {
+		requestId: prefetchRequestId,
+		extraParams: extra
+	}
+	try {
+		eng.speak(next.text, params)
+	} catch (e) {
+		resetPrefetch()
+	}
+}
+
 /** 合成完成：拼接 PCM → 写 WAV 缓存文件 → 播放缓存文件；失败回退直接播报 */
 function saveSynthAndPlay(): void {
 	const seg = current
 	if (seg == null) {
 		return
 	}
-	const wav = mergeChunks()
+	const wav = mergeChunks(synthChunks)
 	synthChunks.clear()
 	const dir = ensureCacheDir()
 	const path = dir + '/' + cacheKey(seg.text) + '.wav'
@@ -558,9 +636,10 @@ function saveSynthAndPlay(): void {
 	}
 	cleanupCache(path)
 	playFile(path, seg.id)
+	schedulePrefetch()
 }
 
-/** 直接播报（playType=1）：仅在写缓存失败时回退使用 */
+/** 直接播报（playType=1）：流式短文本（stream）走此路径，写缓存失败时也作回退 */
 function startDirectSpeak(seg: TtsSegment): void {
 	const eng = engine
 	if (!engineReady || eng == null) {
@@ -587,6 +666,34 @@ function startDirectSpeak(seg: TtsSegment): void {
 		eng.speak(seg.text, params)
 	} catch (e) {
 		handleError('speak_failed')
+	}
+}
+
+/** 预合成收尾：完成按 PCM 写 WAV 缓存；失败静默；若当前段在等它续播则命中即播、失败回退流式直读 */
+function settlePrefetch(type: number, failed: boolean): void {
+	const segId = prefetchSegId
+	const cachePath = prefetchCachePath
+	const reqId = prefetchRequestId
+	const waiting = waitingPrefetch && current != null && currentId == segId
+	let ok = false
+	if (!failed && type == 0) {
+		const pcm = mergeChunks(prefetchChunks)
+		if (pcm != null && pcm.byteLength > 0 && cachePath.length > 0) {
+			ok = writeCacheFile(cachePath, buildWav(pcm), reqId)
+		}
+	}
+	resetPrefetch()
+	if (ok) {
+		cleanupCache(cachePath)
+		if (waiting) {
+			playFile(cachePath, segId)
+			schedulePrefetch()
+		}
+	} else if (waiting) {
+		const seg = current
+		if (seg != null) {
+			startDirectSpeak(seg)
+		}
 	}
 }
 
@@ -644,6 +751,7 @@ function startNext(): void {
 	directMode = false
 	currentRequestId = ''
 	generating = false
+	waitingPrefetch = false
 	rangeStart = 0
 	rangeEnd = 0
 	status = 'speaking'
@@ -653,6 +761,11 @@ function startNext(): void {
 		chapterTitle = seg.title
 	}
 	startBackground()
+	if (seg.stream) {
+		// 流式短文本：引擎直接播报（playType=1，不写缓存）
+		startDirectSpeak(seg)
+		return
+	}
 	const dir = ensureCacheDir()
 	if (dir.length > 0) {
 		const path = dir + '/' + cacheKey(seg.text) + '.wav'
@@ -660,10 +773,16 @@ function startNext(): void {
 			const st = fs.statSync(path)
 			if (st.size > 44) {
 				playFile(path, seg.id)
+				schedulePrefetch()
 				return
 			}
 		} catch (e) {
 			// 缓存不存在/不可读：继续合成
+		}
+		if (prefetchActive && prefetchSegId == seg.id && prefetchCachePath == path) {
+			// 上一段播放期间的预合成仍在途：等它完成后直接续播（失败回退流式直读）
+			waitingPrefetch = true
+			return
 		}
 	}
 	generating = true
@@ -676,6 +795,7 @@ function clearPlaybackState(): void {
 	directMode = false
 	currentRequestId = ''
 	synthChunks.clear()
+	resetPrefetch()
 	releasePlayer()
 	queue = []
 	current = null
@@ -769,6 +889,15 @@ export function initTts(rate: number, pitch: number): void {
 					}
 				},
 				onData: (requestId: string, audio: ArrayBuffer, response: textToSpeech.SynthesisResponse) => {
+					if (prefetchActive && requestId == prefetchRequestId) {
+						const seq = response.sequence
+						// 显式建 ArrayBuffer 再包 Uint8Array：copy.buffer 是 ArrayBufferLike，ArkTS 结构化类型不允许赋给 ArrayBuffer
+						const ab = new ArrayBuffer(audio.byteLength)
+						const copy = new Uint8Array(ab)
+						copy.set(new Uint8Array(audio))
+						prefetchChunks.set(seq, ab)
+						return
+					}
 					if (!synthMode || requestId != currentRequestId) {
 						return
 					}
@@ -780,6 +909,10 @@ export function initTts(rate: number, pitch: number): void {
 				synthChunks.set(seq, ab)
 				},
 				onComplete: (requestId: string, response: textToSpeech.CompleteResponse) => {
+					if (prefetchActive && requestId == prefetchRequestId) {
+						settlePrefetch(response.type, false)
+						return
+					}
 					if (requestId != currentRequestId) {
 						return
 					}
@@ -815,6 +948,11 @@ export function initTts(rate: number, pitch: number): void {
 				onStop: (_requestId: string, _response: textToSpeech.StopResponse) => {
 				},
 				onError: (requestId: string, errorCode: number, _message: string) => {
+					if (prefetchActive && requestId == prefetchRequestId) {
+						// 预合成失败静默：若当前段正等它续播则回退流式直读
+						settlePrefetch(0, true)
+						return
+					}
 					if (requestId != currentRequestId) {
 						return
 					}
@@ -857,7 +995,7 @@ export function setMeta(bookTitleValue: string, chapterTitleValue: string): void
 	}
 }
 
-export function enqueue(id: string, text: string, title: string): void {
+export function enqueue(id: string, text: string, title: string, mode: number): void {
 	if (text.length == 0) {
 		emit('done|' + id)
 		return
@@ -865,7 +1003,7 @@ export function enqueue(id: string, text: string, title: string): void {
 	if (status == 'stopped' || status == 'error') {
 		return
 	}
-	queue.push({ id: id, text: text, title: title } as TtsSegment)
+	queue.push({ id: id, text: text, title: title, stream: mode == 1 } as TtsSegment)
 	if (!engineReady) {
 		return
 	}

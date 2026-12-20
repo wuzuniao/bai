@@ -253,7 +253,8 @@ export function setMeta(bookTitleValue: string, chapterTitleValue: string): void
 	chapterTitle = chapterTitleValue
 }
 
-export function enqueue(id: string, text: string, title: string): void {
+/** mode 仅对文件缓存端有意义（Web Speech API 本身即流式），签名对齐保留 */
+export function enqueue(id: string, text: string, title: string, _mode: number): void {
 	if (text.length == 0) {
 		return
 	}

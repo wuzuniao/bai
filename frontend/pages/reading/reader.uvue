@@ -328,6 +328,7 @@
 			:settings-open="settingsOpen"
 			:drawer-open="drawerOpen"
 			:listening="listening"
+			:listen-preparing="listenPreparing"
 			:book-title="bookTitle"
 			:book-id="bookId"
 			:chapters="chapters"
@@ -809,6 +810,8 @@
 	 *  App 端高亮走浮层条带（speakBands + JS 驱动透明度淡入淡出），非 App（H5）走正文分段样式（.para-speaking，CSS 动画）。
 	 *  声明必须先于 paragraphSegments/segClass 等渲染函数（UTS 顶层先定义后使用）。 */
 	const listening = ref(false)
+	/** 听书预热态（点击起播到首个 start/位置回调之间为 true；听书球外圈呼吸环据此显示） */
+	const listenPreparing = ref(false)
 	const speakPos = ref<TtsPosition | null>(null)
 	const speakPrevPos = ref<TtsPosition | null>(null)
 	const speakCurOpacity = ref(1.0)
@@ -5932,6 +5935,10 @@
 	/** 听书进度回调：记录逻辑位置；前台时推进高亮（旧位置短留淡出）并跟随翻页/滚动；后台只累计位置 */
 	function updateListenPosition(pos : TtsPosition) : void {
 		lastListenPos = pos
+		if (listenPreparing.value) {
+			// 首个位置回调即原生 start（真正出声）到达：退出预热态（后台期间到达也清除）
+			listenPreparing.value = false
+		}
 		if (!pageShown) {
 			return
 		}
@@ -6016,6 +6023,7 @@
 			return
 		}
 		listening.value = false
+		listenPreparing.value = false
 		listenStartSeq++
 		if (listenHeartbeatTimer >= 0) {
 			clearInterval(listenHeartbeatTimer)
@@ -6106,6 +6114,7 @@
 		return
 		// #endif
 		listening.value = true
+		listenPreparing.value = true
 		pageShown = true
 		lastListenPos = null
 		clearSpeakHighlight()

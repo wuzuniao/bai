@@ -8,7 +8,8 @@
  *   onTtsEvent(callback)            注册持续事件回调（方法名 on 开头且单回调参数，框架保活）
  *   initTts(rate, pitch)            初始化引擎（异步就绪经事件 ready / initfail / langmissing 通知）
  *   setMeta(bookTitle, chapterTitle) 设置媒体展示标题（通知/锁屏）
- *   enqueue(id, text, chapterTitle) 追加待播片段（原生/端侧队列串行播放）
+ *   enqueue(id, text, chapterTitle, mode) 追加待播片段（原生/端侧队列串行播放；
+ *                                    mode=0 合成落盘缓存（听书，支持下一句预合成），mode=1 流式直接播报（短文本）
  *   stopTts()                       停止当前并清空队列
  *   releaseTts()                    停止并释放引擎
  *   getTtsState()                   返回状态串：status|currentId|rangeStart|rangeEnd|queueRemaining|stoppedAtMs|stopReason
@@ -44,7 +45,7 @@ export function initTts(_rate: number, _pitch: number): void {
 export function setMeta(_bookTitle: string, _chapterTitle: string): void {
 }
 
-export function enqueue(_id: string, _text: string, _chapterTitle: string): void {
+export function enqueue(_id: string, _text: string, _chapterTitle: string, _mode: number): void {
 }
 
 export function stopTts(): void {

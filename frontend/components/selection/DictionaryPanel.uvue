@@ -55,9 +55,9 @@
 									<view class="dict-word-row">
 										<rich-text v-if="hasGlyphToken(currentCard.word)" class="dict-word dict-word-rich" :nodes="glyphHtml(currentCard.word, currentCard.source, 68, true)"></rich-text>
 										<text v-else class="dict-word">{{ currentCard.word }}</text>
-										<!-- 当前选中字右侧语音按钮：点击播放当前字（听书同源端侧 TTS 插件） -->
-										<view v-if="currentCard.word.length > 0" class="dict-speak-btn" :class="dictSpeaking ? 'dict-speak-btn-active' : ''" @click.stop="speakCurrentWord">
-											<image class="dict-speak-icon" src="/static/icons/dict-speak.svg" />
+										<!-- 当前选中字右侧语音按钮：点击播放当前字（预热中图标置灰、播放中声波图标轮播；听书同源端侧 TTS 插件） -->
+										<view v-if="currentCard.word.length > 0" class="dict-speak-btn" :class="dictPreparing ? 'dict-speak-btn-preparing' : ''" @click.stop="speakCurrentWord">
+											<image class="dict-speak-icon" :src="dictSpeakIcon" />
 										</view>
 									</view>
 								</view>
@@ -170,7 +170,7 @@
 	import { analyzeDictionary, fetchDictionarySources } from '@/api/dictionary.uts'
 	import { parseAnalyzeData, parseSourcesData } from '@/utils/dictionaryParse.uts'
 	import { initTts, enqueue, stopTts } from '@/uni_modules/wz-tts'
-	import { subscribeTtsEvent, unsubscribeTtsEvent } from '@/utils/ttsHub.uts'
+	import { subscribeTtsEvent, unsubscribeTtsEvent, TTS_ENQUEUE_STREAM } from '@/utils/ttsHub.uts'
 	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX, rpxToPx, winBottomInset } from '@/utils/layout.uts'
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
@@ -650,13 +650,48 @@
 
 
 	/** ==================== 字头语音播放（端侧 TTS，经 ttsHub 与阅读页听书共用事件总线） ==================== */
-	/** 当前字是否正在播放（按钮高亮态） */
+	/** 预热态（点击后到 start 前：喇叭图标置灰）/ 播放态（start 后：声波图标轮播，满色） */
+	const dictPreparing = ref(false)
 	const dictSpeaking = ref(false)
+	/** 声波图标帧序号（0/1/2 对应 dict-speak-wave-1..3.svg）与轮播计时器 */
+	const dictWaveFrame = ref(0)
+	let dictWaveTimer = -1
 	/** 本次语音片段 id（事件按 id 过滤，避免与阅读页听书事件串扰）与序号 */
 	let dictSpeechId = ''
 	let dictSpeechSeq = 0
 	let dictSpeechTimer = -1
 	let dictTtsToken = -1
+	const DICT_SPEAK_ICON_IDLE = '/static/icons/dict-speak.svg'
+	const DICT_WAVE_FRAME_MS = 180
+
+	/** 语音按钮图标：空闲/预热态为原喇叭（预热态另由样式置灰），播放中按帧轮播声波图标 */
+	const dictSpeakIcon = computed<string>(() : string => {
+		if (!dictSpeaking.value) {
+			return DICT_SPEAK_ICON_IDLE
+		}
+		return '/static/icons/dict-speak-wave-' + (dictWaveFrame.value + 1).toString() + '.svg'
+	})
+
+	/** 停止声波图标轮播并复位首帧 */
+	function stopDictWave() : void {
+		if (dictWaveTimer >= 0) {
+			clearInterval(dictWaveTimer)
+			dictWaveTimer = -1
+		}
+		dictWaveFrame.value = 0
+	}
+
+	/** 启动声波图标轮播（播放态期间三帧循环） */
+	function startDictWave() : void {
+		stopDictWave()
+		dictWaveTimer = setInterval(() : void => {
+			if (!dictSpeaking.value) {
+				stopDictWave()
+				return
+			}
+			dictWaveFrame.value = (dictWaveFrame.value + 1) % 3
+		}, DICT_WAVE_FRAME_MS)
+	}
 
 	/** 语音播放结束/兜底超时：清理计时器与播放态 */
 	function finishDictSpeech() : void {
@@ -665,7 +700,9 @@
 			dictSpeechTimer = -1
 		}
 		dictSpeechId = ''
+		dictPreparing.value = false
 		dictSpeaking.value = false
+		stopDictWave()
 	}
 
 	/** 停止字典语音（卡片/词条切换、关闭面板、卸载时调用；仅在本组件发起播放时停插件队列） */
@@ -674,9 +711,11 @@
 			clearTimeout(dictSpeechTimer)
 			dictSpeechTimer = -1
 		}
-		const had = dictSpeechId.length > 0 || dictSpeaking.value
+		const had = dictSpeechId.length > 0 || dictPreparing.value || dictSpeaking.value
 		dictSpeechId = ''
+		dictPreparing.value = false
 		dictSpeaking.value = false
+		stopDictWave()
 		if (had) {
 			stopTts()
 		}
@@ -695,7 +734,9 @@
 			}
 		}
 		if (kind == 'start') {
+			dictPreparing.value = false
 			dictSpeaking.value = true
+			startDictWave()
 			return
 		}
 		if (kind == 'done') {
@@ -734,9 +775,11 @@
 		dictSpeechSeq++
 		const id = 'dict_' + dictSpeechSeq + '_' + Date.now()
 		dictSpeechId = id
-		dictSpeaking.value = true
+		dictPreparing.value = true
+		dictSpeaking.value = false
 		initTts(1.0, 1.0)
-		enqueue(id, word, '')
+		// 短文本流式直读：首字出声快于整段合成落盘，且不占用缓存目录
+		enqueue(id, word, '', TTS_ENQUEUE_STREAM)
 		// 兜底复位：个别环境语音引擎无任何回调时按字数上限自动收回播放态，避免按钮常亮
 		const maxMs = Math.max(3000, word.length * 1500 + 1500)
 		const curId = id
@@ -2118,7 +2161,7 @@
 		justify-content: center;
 	}
 
-	.dict-speak-btn-active {
+	.dict-speak-btn-preparing {
 		opacity: 0.45;
 	}
 

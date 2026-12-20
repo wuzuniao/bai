@@ -4,7 +4,8 @@
  * 职责：
  *   1. 保偏移切句：按段落把正文切成 ≤150 字的片段（句末标点 → 逗号 → 硬切，不切代理对），
  *      每段记录 {id, cid, origin, start, end}，进度事件据此映射回段内字符区间；
- *   2. 入队与预取：起始章整章入队后异步预取下一章（原生队列自持，后台 JS 挂起时播到预取边界）；
+ *   2. 入队与预取：起始章整章入队（缓存模式，插件在当前段播放中后台预合成队列下一句）；仅首批同步入队（保 H5 点击手势栈），
+ *      其余分批异步入队（避免数百次跨桥 enqueue 同步阻塞首帧，预热态呼吸环得以在等待期绘制），原生队列自持，后台 JS 挂起时播到预取边界；
  *   3. 进度解析：插件 range 事件（字/词范围）直出位置；无 range 事件时按字耗时估算推进（标点权重、
  *      段起止重同步，供鸿蒙/Web 兜底）；鸿蒙缓存文件播放的 start 事件附带真实音频时长（ms），
  *      估算器以其作为本片段总时长，进度在片尾精确对齐（避免估算滞后在句子间跳字）；
@@ -15,7 +16,7 @@
  */
 import type { ReaderTtsBridge, ReaderTtsController, TtsPosition } from './ttsDefs.ts'
 import { initTts, enqueue, setMeta, stopTts, releaseTts, getTtsState } from '@/uni_modules/wz-tts'
-import { subscribeTtsEvent, unsubscribeTtsEvent, resetTtsEventBinding } from '@/utils/ttsHub.uts'
+import { subscribeTtsEvent, unsubscribeTtsEvent, resetTtsEventBinding, TTS_ENQUEUE_CACHE } from '@/utils/ttsHub.uts'
 
 /** 单片段最大字符数（系统 TTS 长句分段上限；同时控制一次合成的首包延迟） */
 const MAX_CHUNK_CHARS = 150
@@ -27,6 +28,11 @@ const FALLBACK_TICK_MS = 90
 const CHAR_DURATION_MS = 210
 /** 预取领先章节数：当前播放章之外原生队列保持至少下一章（后台 JS 挂起时可续播至该边界） */
 const PREFETCH_AHEAD_CHAPTERS = 1
+/** 章节分批入队：首批同步入队句数（须在点击手势栈内入队首句，H5 Web Speech 才允许出声），其余异步分批
+ *  ——整章数百次跨桥 enqueue 同步执行会阻塞首帧，导致预热态呼吸环在等待期内从未绘制 */
+const ENQUEUE_FIRST_BATCH = 1
+/** 异步分批每批句数：单批跨桥耗时控制在数十毫秒内，批次间让出主线程以绘制预热动画与响应触摸 */
+const ENQUEUE_BATCH_SIZE = 4
 
 /** 段内切片（闭区间，段内字符坐标） */
 type ChunkSpan = {
@@ -198,6 +204,14 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 	let lastQueuedCid = -1
 	let loadingCid = -1
 	let playingCid = -1
+	/** 异步分批入队状态（整章未入队完前 lastQueuedCid 不推进，且禁止预取下一章/提前判定播完） */
+	let pendingEnqueue: TtsChunkEntry[] = []
+	let pendingEnqueueIndex = 0
+	let pendingEnqueueCid = -1
+	let enqueueTimer = -1
+	let enqueueing = false
+	/** 整章入队完成后的续预取回调（maybePrefetch 定义在本节之后，经回调调用以保持先定义后使用） */
+	let onChapterQueued: (() => void) | null = null
 	let currentPos: TtsPosition | null = null
 	let lastEmittedKey = ''
 	/** 本会话是否收到过原生字级 range 事件（回前台同步时决定是否启动无 range 估算兜底） */
@@ -330,16 +344,67 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 		}, delayMs)
 	}
 
+	/** 清理未完成的异步分批入队（停止/出错/播完/重新开播） */
+	function clearPendingEnqueue() : void {
+		if (enqueueTimer >= 0) {
+			clearTimeout(enqueueTimer)
+			enqueueTimer = -1
+		}
+		pendingEnqueue = []
+		pendingEnqueueIndex = 0
+		pendingEnqueueCid = -1
+		enqueueing = false
+	}
+
 	function finishRunning() : void {
 		running = false
+		clearPendingEnqueue()
 		clearFallback()
 	}
 
-	/** 整章切句并入队（从 startOrigin/startOffset 起；更新 lastQueuedCid 后由 maybePrefetch 续预取） */
+	/** 入队一批待播分片（自身续调度下一批；全部完成后推进 lastQueuedCid 并续预取下一章） */
+	function flushPendingEnqueue() : void {
+		enqueueTimer = -1
+		if (!running || !enqueueing) {
+			return
+		}
+		const myGen = sessionGen
+		let end = pendingEnqueueIndex + ENQUEUE_BATCH_SIZE
+		if (end > pendingEnqueue.length) {
+			end = pendingEnqueue.length
+		}
+		for (let i = pendingEnqueueIndex; i < end; i++) {
+			const c = pendingEnqueue[i]
+			enqueue(c.id, c.text, c.title, TTS_ENQUEUE_CACHE)
+		}
+		pendingEnqueueIndex = end
+		if (pendingEnqueueIndex < pendingEnqueue.length) {
+			enqueueTimer = setTimeout(() : void => {
+				if (!running || myGen != sessionGen) {
+					return
+				}
+				flushPendingEnqueue()
+			}, 0)
+			return
+		}
+		lastQueuedCid = pendingEnqueueCid
+		pendingEnqueue = []
+		pendingEnqueueIndex = 0
+		pendingEnqueueCid = -1
+		enqueueing = false
+		const cb = onChapterQueued
+		if (cb != null) {
+			cb()
+		}
+	}
+
+	/** 整章切句并入队（从 startOrigin/startOffset 起；首句同步入队保手势栈，其余异步分批避免阻塞首帧） */
 	function enqueueChapter(cid: number, startOrigin: number, startOffset: number) : void {
+		clearPendingEnqueue()
 		const texts = bridge.chapterTexts(cid)
 		const title = bridge.chapterTitle(cid)
 		const firstOrigin = startOrigin < 0 ? 0 : startOrigin
+		const list: TtsChunkEntry[] = []
 		for (let o = firstOrigin; o < texts.length; o++) {
 			const text = texts[o]
 			if (text.length == 0) {
@@ -357,10 +422,41 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 				const chunkText = text.substring(sp.start, sp.end + 1)
 				const chunk = { id: id, cid: cid, origin: o, start: sp.start, end: sp.end, text: chunkText, title: title } as TtsChunkEntry
 				chunks.set(id, chunk)
-				enqueue(id, chunkText, title)
+				list.push(chunk)
 			}
 		}
-		lastQueuedCid = cid
+		if (list.length == 0) {
+			lastQueuedCid = cid
+			const cb0 = onChapterQueued
+			if (cb0 != null) {
+				cb0()
+			}
+			return
+		}
+		const firstEnd = list.length < ENQUEUE_FIRST_BATCH ? list.length : ENQUEUE_FIRST_BATCH
+		for (let i = 0; i < firstEnd; i++) {
+			const c = list[i]
+			enqueue(c.id, c.text, c.title, TTS_ENQUEUE_CACHE)
+		}
+		if (firstEnd >= list.length) {
+			lastQueuedCid = cid
+			const cb1 = onChapterQueued
+			if (cb1 != null) {
+				cb1()
+			}
+			return
+		}
+		pendingEnqueue = list
+		pendingEnqueueIndex = firstEnd
+		pendingEnqueueCid = cid
+		enqueueing = true
+		const myGen = sessionGen
+		enqueueTimer = setTimeout(() : void => {
+			if (!running || myGen != sessionGen) {
+				return
+			}
+			flushPendingEnqueue()
+		}, 0)
 	}
 
 	function handleComplete(stoppedAtMs: number) : void {
@@ -393,7 +489,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 
 	/** 预取下一章：当前播放章之外原生队列保持至少 PREFETCH_AHEAD_CHAPTERS 章（后台 JS 挂起时的续播边界） */
 	function maybePrefetch() : void {
-		if (!running || loadingCid >= 0) {
+		if (!running || loadingCid >= 0 || enqueueing) {
 			return
 		}
 		const total = bridge.chapterCount()
@@ -424,6 +520,10 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 			loadingCid = -1
 			handleError('chapter_load')
 		})
+	}
+
+	onChapterQueued = () : void => {
+		maybePrefetch()
 	}
 
 	/** durationMs 为 start 事件附带的本片段真实音频时长（0=未知，按字权重估算总时长） */
@@ -470,7 +570,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 			return
 		}
 		const total = bridge.chapterCount()
-		if (lastQueuedCid >= total - 1 && loadingCid < 0) {
+		if (!enqueueing && lastQueuedCid >= total - 1 && loadingCid < 0) {
 			handleComplete(stoppedAtMs)
 			return
 		}
@@ -524,6 +624,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 	function stop() : void {
 		running = false
 		sessionGen++
+		clearPendingEnqueue()
 		clearFallback()
 		chunks.clear()
 		lastQueuedCid = -1
@@ -550,6 +651,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 		if (running) {
 			stop()
 		}
+		clearPendingEnqueue()
 		sessionGen++
 		seq = 0
 		chunks.clear()

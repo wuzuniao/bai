@@ -71,14 +71,22 @@
 		</view>
 		<!-- 听书悬浮球（Stitch: 纯色底圆，无描边阴影；独立 fixed 悬浮于底部控制栏上方一点，不随面板卡片——
 		     未听书时呼出态且设置/抽屉未展开才显示；听书态常显（保证随时可点“停”，压在控制面板之上）；
+		     预热态由外层包裹容器内的外圈呼吸环提示（比球体四周外扩一环间距，子层不越出包裹层）；
 		     底色/文字色随日夜主题反相，听/停文案随 listening 切换） -->
 		<view
 			v-if="listening || (visible && !settingsOpen && !drawerOpen)"
-			class="listen-btn"
-			:style="'background-color:' + theme.listenBallBg + ';' + listenBtnStyle"
+			class="listen-wrap"
+			:style="listenWrapStyle"
 			@click="onListen"
 		>
-			<text class="listen-text" :style="'color:' + theme.listenBallText + ';' + listenTextStyle">{{ listening ? t('readercomp.stop') : t('readercomp.listen') }}</text>
+			<view
+				v-if="listenPreparing"
+				class="listen-ring"
+				:style="'border-color:' + theme.titleColor + ';opacity:' + listenRingOpacity + ';' + listenRingStyle"
+			></view>
+			<view class="listen-btn" :style="'background-color:' + theme.listenBallBg + ';' + listenBtnStyle">
+				<text class="listen-text" :style="'color:' + theme.listenBallText + ';' + listenTextStyle">{{ listening ? t('readercomp.stop') : t('readercomp.listen') }}</text>
+			</view>
 		</view>
 	</view>
 </template>
@@ -119,6 +127,8 @@
 		drawerOpen: boolean
 		/** 听书态（听/停文案切换；听书态听书球常显，不受控制栏呼出/设置/抽屉状态影响） */
 		listening: boolean
+		/** 听书预热态（点击起播到首个位置/start 回调之间；true 时听书球外圈显示呼吸环） */
+		listenPreparing: boolean
 		/** 顶部导航书名 */
 		bookTitle: string
 		/** 当前书籍云端 id（书签面板按其变化重载缓存；0=未锁定） */
@@ -210,9 +220,49 @@
 		const k = colK.value
 		return k < 1 ? navTop.value / k : navTop.value
 	})
-	/** 听书球（fixed 独立于控制栏自缩放）尺寸内联：rpx 设计值经列宽口径收口 */
-	const listenBtnStyle = computed(() : string => 'right:' + columnRpxToPx(38) + 'px;bottom:' + columnRpxToPx(190) + 'px;width:' + columnRpxToPx(123) + 'px;height:' + columnRpxToPx(123) + 'px')
+	/** 听书球（fixed 独立于控制栏自缩放）尺寸内联：rpx 设计值经列宽口径收口。
+	 *  包裹层比球体四周外扩 listenRingGap（呼吸环占位），子元素不越出包裹层边界（App 端越界会被裁且不可触摸） */
+	const listenRingGap = computed<number>(() : number => columnRpxToPx(14))
+	const listenBallSize = computed<number>(() : number => columnRpxToPx(123))
+	const listenWrapSize = computed<number>(() : number => listenBallSize.value + listenRingGap.value * 2)
+	const listenWrapStyle = computed(() : string => 'right:' + (columnRpxToPx(38) - listenRingGap.value) + 'px;bottom:' + (columnRpxToPx(190) - listenRingGap.value) + 'px;width:' + listenWrapSize.value + 'px;height:' + listenWrapSize.value + 'px')
+	const listenBtnStyle = computed(() : string => 'width:' + listenBallSize.value + 'px;height:' + listenBallSize.value + 'px')
+	const listenRingStyle = computed(() : string => 'width:' + listenWrapSize.value + 'px;height:' + listenWrapSize.value + 'px')
 	const listenTextStyle = computed(() : string => 'font-size:' + columnRpxToPx(54) + 'px')
+
+	/** 预热态外圈呼吸环：JS 定时器驱动透明度（0.2↔0.85，1.2s 周期；App 端过渡动画不可靠故走计时器） */
+	const LISTEN_RING_PERIOD_MS = 1200
+	const listenRingOpacity = ref(0.85)
+	let listenRingTimer = -1
+	function stopListenRing() : void {
+		if (listenRingTimer >= 0) {
+			clearInterval(listenRingTimer)
+			listenRingTimer = -1
+		}
+	}
+	function startListenRing() : void {
+		stopListenRing()
+		const startMs = Date.now()
+		const tick = () : void => {
+			const p = (Date.now() - startMs) % LISTEN_RING_PERIOD_MS / LISTEN_RING_PERIOD_MS
+			const tri = p < 0.5 ? p * 2 : (1 - p) * 2
+			listenRingOpacity.value = 0.2 + 0.65 * tri
+		}
+		tick()
+		listenRingTimer = setInterval(() : void => {
+			tick()
+		}, 60)
+	}
+	watch(() : boolean => props.listenPreparing, (preparing : boolean) : void => {
+		if (preparing) {
+			startListenRing()
+		} else {
+			stopListenRing()
+		}
+	})
+	onUnmounted(() : void => {
+		stopListenRing()
+	})
 	/** 目录抽屉高度（px，布局口径）：视觉恒为页面高度的三分之二（缩放比 <1 时须除以缩放比） */
 	const drawerPanelHeight = ref(500)
 	const winInfo = uni.getWindowInfo()
@@ -366,9 +416,9 @@
 	}
 
 	/* 听书悬浮球（Stitch: 纯色底圆，无描边无阴影；fixed 相对视口独立悬浮——0×0 组件根下 absolute
-	   会失效（浮层一律 fixed，规范 3.4-17）；偏移/尺寸/字号由 listenBtnStyle 按列宽口径内联下发
-	   （bottom = 三项导航高约 150rpx + 间距 40rpx）；底色/文字色随日夜主题内联绑定反相 */
-	.listen-btn {
+	   会失效（浮层一律 fixed，规范 3.4-17）；偏移/尺寸/字号由 listenWrapStyle/listenBtnStyle 按列宽口径内联下发
+	   （bottom = 三项导航高约 150rpx + 间距 40rpx）；包裹层承担定位与呼吸环，球体在其中居中；底色/文字色随日夜主题内联绑定反相 */
+	.listen-wrap {
 		position: fixed;
 		border-radius: $bai-rounded-pill;
 		flex-direction: row;
@@ -376,6 +426,24 @@
 		justify-content: center;
 		/* 听书态常显：压在顶部菜单(40)/底部控制面板(30)之上，设置/抽屉展开时仍可点“停” */
 		z-index: 45;
+	}
+
+	/* 预热态外圈呼吸环：铺满包裹层、描边色随主题（theme.titleColor）由内联下发，透明度由 JS 定时器驱动 */
+	.listen-ring {
+		position: absolute;
+		left: 0;
+		top: 0;
+		border-radius: $bai-rounded-pill;
+		border-width: 2px;
+		border-style: solid;
+		box-sizing: border-box;
+	}
+
+	.listen-btn {
+		border-radius: $bai-rounded-pill;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
 	}
 
 	/* 「听」字用宋体栈（思源宋体优先、回落标准宋体）：App 端 font-family 不支持逗号回退栈、

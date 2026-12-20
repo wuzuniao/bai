@@ -12,24 +12,40 @@
 					<!-- 标题区（设计令牌 poem-title / poem-meta：标题一行、时间与作者一行，置于诗句上方） -->
 					<view class="poem-head" :style="headStyle">
 						<!-- 标题区两行按字符单元渲染（每字一个 view：与诗句同一套划词协议）——
-						     长按起选/拖动吸附/选区高亮/划线想法条带都按字符单元 id 与实测矩形工作 -->
+						     长按起选/拖动吸附/选区高亮/划线想法条带都按字符单元 id 与实测矩形工作。
+						     标题行右侧带朗读喇叭（左侧等宽占位，使标题保持居中） -->
 						<view
 							v-for="(hl, hi) in headLines"
 							:key="hi"
-							class="poem-head-line"
-							:id="'poem-head-line-' + hi"
-							@longpress="onHeadLongPress(hi, $event)"
-							@click="onHeadTap(hi, $event)"
+							class="poem-head-row"
 						>
+							<view v-if="hi == 0" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
 							<view
-								v-for="(hu, ui) in hl.units"
-								:key="ui"
-								class="poem-head-unit"
-								:id="'poem-head-unit-' + hi + '-' + ui"
+								class="poem-head-line"
+								:id="'poem-head-line-' + hi"
+								@longpress="onHeadLongPress(hi, $event)"
+								@click="onHeadTap(hi, $event)"
 							>
-								<view v-if="hu.sel" class="poem-sel-band poem-head-sel"></view>
-								<view v-if="hu.decoClass != ''" :class="hu.decoClass"></view>
-								<text :class="hl.textClass" :style="hl.textStyle">{{ hu.char }}</text>
+								<view
+									v-for="(hu, ui) in hl.units"
+									:key="ui"
+									class="poem-head-unit"
+									:id="'poem-head-unit-' + hi + '-' + ui"
+								>
+									<view v-if="hu.sel" class="poem-sel-band poem-head-sel"></view>
+									<view v-if="hu.decoClass != ''" :class="hu.decoClass"></view>
+									<text :class="hl.textClass" :style="hl.textStyle">{{ hu.char }}</text>
+								</view>
+							</view>
+							<!-- 标题右侧喇叭：点击朗读诗文正文，播放中再次点击停止（预热中图标置灰、播放中声波图标轮播） -->
+							<view
+								v-if="hi == 0"
+								class="poem-speak-btn"
+								:class="poemPreparing ? 'poem-speak-btn-preparing' : ''"
+								:style="speakBtnStyle"
+								@click.stop="togglePoemSpeech"
+							>
+								<image class="poem-speak-icon" :style="speakIconStyle" :src="poemSpeakIcon" />
 							</view>
 						</view>
 					</view>
@@ -134,12 +150,16 @@
 	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX, winBottomInset, bottomInsetLayoutPx, viewportHeightPx, navSinkEnabled } from '@/utils/layout.uts'
 	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
+	import { initTts, enqueue, stopTts } from '@/uni_modules/wz-tts'
+	import { subscribeTtsEvent, unsubscribeTtsEvent, TTS_ENQUEUE_STREAM } from '@/utils/ttsHub.uts'
 	// #ifdef MP-WEIXIN
 	import { buildShareAppContent } from '@/utils/shareCover.uts'
 	// #endif
 	// 词典注册（首页文案；诗词内容不翻译）
 	import '@/utils/locales/index.uts'
 	import '@/utils/locales/common.uts'
+	// 语音提示文案（复用词典朗读的「不支持/失败」提示，避免重复词条）
+	import '@/utils/locales/dictionary.uts'
 
 	/** 诗文内容（8 联 16 行，逐字拼音取自设计稿，数据真源 utils/poem.uts） */
 	const poemLines = ref<PoemLine[]>(POEM_LINES)
@@ -373,6 +393,26 @@
 	const headStyle = computed<string>(() : string => 'margin-bottom:' + headGap.value + 'px')
 	const titleStyle = computed<string>(() : string => 'font-size:' + titleFont.value + 'px;line-height:' + titleLH.value + 'px')
 	const metaStyle = computed<string>(() : string => 'font-size:' + metaFont.value + 'px;line-height:' + metaLH.value + 'px')
+	/** 标题右侧朗读喇叭（px 随标题字号派生）：图标 = 标题字号 0.85 倍，
+	 *  点击热区比图标四周各扩 6px，左侧同宽占位使标题字视觉居中于卡片。
+	 *  底对齐（喇叭可见底缘贴齐标题字底）：行盒与喇叭均底对齐后，再用 margin-bottom 微调——
+	 *  正值上提、负值下压。App 原生端实测文字字底距行盒底约 0.38×字号
+	 *  （与 H5 不同：原生 TextView 行盒底部留白更大），故按 0.2×字号 - 6 计算；
+	 *  H5/小程序字底距行盒底约 0.26×字号，按旧口径（图标盒底部留白 0.25 倍图标高 + 热区下扩 6px - 下半行距）取负 */
+	const speakIconSize = computed<number>(() : number => Math.max(16, Math.round(titleFont.value * 0.85)))
+	const speakBtnSize = computed<number>(() : number => speakIconSize.value + 12)
+	const speakGap = computed<number>(() : number => Math.max(2, Math.round(unitW.value * 0.15)))
+	const speakBottomMargin = computed<number>(() : number => {
+		// #ifdef APP
+		return Math.round(titleFont.value * 0.2 - 6)
+		// #endif
+		// #ifndef APP
+		return -Math.max(0, Math.round(6 + speakIconSize.value * 0.25 - (titleLH.value - titleFont.value) / 2))
+		// #endif
+	})
+	const speakIconStyle = computed<string>(() : string => 'width:' + speakIconSize.value + 'px;height:' + speakIconSize.value + 'px')
+	const speakBtnStyle = computed<string>(() : string => 'width:' + speakBtnSize.value + 'px;height:' + speakBtnSize.value + 'px;margin-left:' + speakGap.value + 'px;margin-bottom:' + speakBottomMargin.value + 'px')
+	const speakSpacerStyle = computed<string>(() : string => 'width:' + (speakBtnSize.value + speakGap.value) + 'px;height:1px')
 
 	/** 行间留白（px）：固定密度行距，首行不留（卡片高度由内容决定，不再靠均分剩余高度） */
 	function gapTopOf(k : number) : number {
@@ -1263,12 +1303,6 @@
 		window.addEventListener('mousemove', onWebLineMouseMove)
 		window.addEventListener('mouseup', onWebLineMouseUp)
 	})
-
-	onUnload(() => {
-		document.removeEventListener('mousedown', onWebLineMouseDown)
-		window.removeEventListener('mousemove', onWebLineMouseMove)
-		window.removeEventListener('mouseup', onWebLineMouseUp)
-	})
 	// #endif
 
 	/** 行点击：选区打开时清除（长按松手不触发 click，无冲突）；无选区时行级预筛想法后
@@ -1447,6 +1481,179 @@
 		toastRef.value?.$callMethod('show', msg)
 	}
 
+	/** ===== 标题喇叭朗读（端侧 TTS 插件，经 ttsHub 与阅读页听书/字典语音共用事件总线） ===== */
+	/** 预热态（点击后到 start 前：喇叭图标置灰）/ 播放态（start 后：声波图标轮播，满色） */
+	const poemPreparing = ref(false)
+	const poemSpeaking = ref(false)
+	/** 声波图标帧序号（0/1/2 对应 dict-speak-wave-1..3.svg）与轮播计时器 */
+	const poemWaveFrame = ref(0)
+	let poemWaveTimer = -1
+	/** 本次朗读片段 id（事件按 id 过滤，避免与其他业务语音串扰）与序号 */
+	let poemSpeechId = ''
+	let poemSpeechSeq = 0
+	let poemSpeechTimer = -1
+	let poemTtsToken = -1
+	const POEM_SPEAK_ICON_IDLE = '/static/icons/dict-speak.svg'
+	const POEM_WAVE_FRAME_MS = 180
+
+	/** 喇叭图标：空闲/预热态为原喇叭（预热态另由样式置灰），播放中按帧轮播声波图标 */
+	const poemSpeakIcon = computed<string>(() : string => {
+		if (!poemSpeaking.value) {
+			return POEM_SPEAK_ICON_IDLE
+		}
+		return '/static/icons/dict-speak-wave-' + (poemWaveFrame.value + 1).toString() + '.svg'
+	})
+
+	/** 停止声波图标轮播并复位首帧 */
+	function stopPoemWave() : void {
+		if (poemWaveTimer >= 0) {
+			clearInterval(poemWaveTimer)
+			poemWaveTimer = -1
+		}
+		poemWaveFrame.value = 0
+	}
+
+	/** 启动声波图标轮播（播放态期间三帧循环） */
+	function startPoemWave() : void {
+		stopPoemWave()
+		poemWaveTimer = setInterval(() : void => {
+			if (!poemSpeaking.value) {
+				stopPoemWave()
+				return
+			}
+			poemWaveFrame.value = (poemWaveFrame.value + 1) % 3
+		}, POEM_WAVE_FRAME_MS)
+	}
+
+	/** 诗文正文（16 句按行拼接，含句末标点；共 128 字符，单片段入队） */
+	function poemSpeechText() : string {
+		let out = ''
+		for (let i = 0; i < poemLines.value.length; i++) {
+			out += lineText(i)
+		}
+		return out
+	}
+
+	/** 朗读结束/兜底超时：清理计时器与播放态 */
+	function finishPoemSpeech() : void {
+		if (poemSpeechTimer >= 0) {
+			clearTimeout(poemSpeechTimer)
+			poemSpeechTimer = -1
+		}
+		poemSpeechId = ''
+		poemPreparing.value = false
+		poemSpeaking.value = false
+		stopPoemWave()
+	}
+
+	/** 停止朗读（再次点击、切走页面、卸载时调用；仅本页发起过朗读时才停插件队列） */
+	function stopPoemSpeech() : void {
+		if (poemSpeechTimer >= 0) {
+			clearTimeout(poemSpeechTimer)
+			poemSpeechTimer = -1
+		}
+		const had = poemSpeechId.length > 0 || poemPreparing.value || poemSpeaking.value
+		poemSpeechId = ''
+		poemPreparing.value = false
+		poemSpeaking.value = false
+		stopPoemWave()
+		if (had) {
+			stopTts()
+		}
+	}
+
+	/** wz-tts 事件：仅处理本页发起片段；失败/不支持时提示 */
+	function onPoemTtsEvent(ev : string) : void {
+		const sep = ev.indexOf('|')
+		const kind = sep >= 0 ? ev.substring(0, sep) : ev
+		const rest = sep >= 0 ? ev.substring(sep + 1) : ''
+		if (kind == 'start' || kind == 'range' || kind == 'done' || kind == 'error') {
+			const idEnd = rest.indexOf('|')
+			const id = idEnd >= 0 ? rest.substring(0, idEnd) : rest
+			if (id != poemSpeechId) {
+				return
+			}
+		}
+		if (kind == 'start') {
+			poemPreparing.value = false
+			poemSpeaking.value = true
+			startPoemWave()
+			return
+		}
+		if (kind == 'done') {
+			finishPoemSpeech()
+			return
+		}
+		if (kind == 'initfail' || kind == 'langmissing') {
+			stopPoemSpeech()
+			showToast(t('dict.speakUnsupported'))
+			return
+		}
+		if (kind == 'error') {
+			stopPoemSpeech()
+			showToast(t('dict.speakFail'))
+			return
+		}
+	}
+
+	/** 点击标题喇叭：未播放时朗读诗文正文，播放中再次点击停止（微信端无系统 TTS 提示不支持） */
+	function togglePoemSpeech() : void {
+		if (poemSpeaking.value || poemPreparing.value) {
+			stopPoemSpeech()
+			return
+		}
+		// #ifdef MP-WEIXIN
+		showToast(t('dict.speakUnsupported'))
+		return
+		// #endif
+		const text = poemSpeechText()
+		if (text.length == 0) {
+			return
+		}
+		if (poemTtsToken < 0) {
+			poemTtsToken = subscribeTtsEvent((ev : string) : void => {
+				onPoemTtsEvent(ev)
+			})
+		}
+		stopPoemSpeech()
+		poemSpeechSeq++
+		const id = 'poem_' + poemSpeechSeq + '_' + Date.now()
+		poemSpeechId = id
+		poemPreparing.value = true
+		poemSpeaking.value = false
+		initTts(1.0, 1.0)
+		// 短文本流式直读：首字出声快于整段合成落盘，且不占用缓存目录
+		enqueue(id, text, '无题', TTS_ENQUEUE_STREAM)
+		// 兜底复位：个别环境语音引擎无任何回调时按字数上限自动收回播放态，避免按钮常亮
+		const maxMs = Math.max(8000, text.length * 500 + 5000)
+		const curId = id
+		poemSpeechTimer = setTimeout(() : void => {
+			poemSpeechTimer = -1
+			if (poemSpeechId == curId) {
+				finishPoemSpeech()
+			}
+		}, maxMs)
+	}
+
+	/** 切走页面停止朗读（不后台残留语音） */
+	onHide(() : void => {
+		stopPoemSpeech()
+	})
+
+	/** 卸载释放朗读订阅与播放态（ttsHub 订阅常驻模块，页面销毁后必须退订；全页唯一 onUnload） */
+	onUnload(() : void => {
+		stopPoemSpeech()
+		if (poemTtsToken >= 0) {
+			unsubscribeTtsEvent(poemTtsToken)
+			poemTtsToken = -1
+		}
+		// #ifdef WEB
+		document.removeEventListener('mousedown', onWebLineMouseDown)
+		window.removeEventListener('mousemove', onWebLineMouseMove)
+		window.removeEventListener('mouseup', onWebLineMouseUp)
+		// #endif
+	})
+
 	onShow(() => {
 		syncViewport()
 		// App 端无 onResize：启动与回前台后窗口尺寸可能仍在变化（鸿蒙折叠切换/启动旋转），延时补读几次兜底
@@ -1520,6 +1727,26 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
+	}
+
+	/* 标题区行容器：标题行左侧占位 + 标题文本 + 右侧朗读喇叭整体居中；元信息行仅一行文本。
+	   交叉轴底对齐，喇叭再由内联 margin-bottom 按端微调贴齐标题字底 */
+	.poem-head-row {
+		flex-direction: row;
+		align-items: flex-end;
+		justify-content: center;
+	}
+
+	/* 标题右侧朗读喇叭：宽高/间距由内联样式按标题字号派生 */
+	.poem-speak-btn {
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.poem-speak-btn-preparing {
+		opacity: 0.45;
 	}
 
 	/* 标题区字符单元：relative 作为选区高亮/划线想法条带的定位基准（自然字宽，不设固定宽） */

@@ -19,8 +19,8 @@ export function setMeta(bookTitle: string, chapterTitle: string): void {
 	TtsNative.setMeta(bookTitle, chapterTitle)
 }
 
-export function enqueue(id: string, text: string, chapterTitle: string): void {
-	TtsNative.enqueue(id, text, chapterTitle)
+export function enqueue(id: string, text: string, chapterTitle: string, mode: number): void {
+	TtsNative.enqueue(id, text, chapterTitle, mode)
 }
 
 export function stopTts(): void {
