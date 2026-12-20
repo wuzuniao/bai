@@ -1,0 +1,68 @@
+/**
+ * 导出图片文件名构建（分享卡 / 词典卡共用）
+ * --------------------------------------------------------------------------
+ * 命名格式：品牌全名_卡片类型_内容_日期_时间.png（内容为空或清洗后为空时省略该段）
+ * 适用：H5 浏览器下载文件名；鸿蒙缓存文件名（存相册后最终名称仍由系统决定，其余端平台不提供自定义命名能力）。
+ */
+import { t } from './i18n'
+
+/** 内容段最大字符数（防超长书名撑爆文件名） */
+const MAX_SUBJECT_CHARS = 30
+
+/** 清洗内容片段：剔除非法文件名字符与控制字符、空白折叠为单下划线、去首尾下划线并截断超长 */
+export function sanitizeFileNamePart(raw : string) : string {
+	let out = ''
+	let lastSep = false
+	for (let i = 0; i < raw.length; i++) {
+		const code = raw.charCodeAt(i) ?? 0
+		if (code < 0x20 || code == 0x7F) {
+			continue
+		}
+		const ch = raw.charAt(i)
+		if (ch == '\\' || ch == '/' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+			continue
+		}
+		if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '　') {
+			if (out.length > 0 && !lastSep) {
+				out += '_'
+				lastSep = true
+			}
+			continue
+		}
+		out += ch
+		lastSep = false
+	}
+	while (out.length > 0 && out.charAt(out.length - 1) == '_') {
+		out = out.substring(0, out.length - 1)
+	}
+	if (out.length > MAX_SUBJECT_CHARS) {
+		let cut = MAX_SUBJECT_CHARS
+		const c = out.charCodeAt(cut - 1) ?? 0
+		if (c >= 0xD800 && c <= 0xDBFF) {
+			cut--
+		}
+		out = out.substring(0, cut)
+	}
+	return out
+}
+
+function pad2(n : number) : string {
+	return n < 10 ? '0' + n.toString() : n.toString()
+}
+
+/** 导出时刻串：yyyyMMdd_HHmmss（精确到秒，连续保存不互相覆盖） */
+export function exportFileTimestamp() : string {
+	const now = new Date()
+	return now.getFullYear().toString() + pad2(now.getMonth() + 1) + pad2(now.getDate()) +
+		'_' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds())
+}
+
+/** 构建导出图片文件名（typeLabelKey 为 i18n 键，如 sel.fileShare / sel.fileDict；subject 为书名或词条） */
+export function buildExportImageFileName(typeLabelKey : string, subject : string) : string {
+	const part = sanitizeFileNamePart(subject)
+	let name = t('sel.appName') + '_' + t(typeLabelKey)
+	if (part.length > 0) {
+		name += '_' + part
+	}
+	return name + '_' + exportFileTimestamp() + '.png'
+}

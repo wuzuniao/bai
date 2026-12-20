@@ -164,7 +164,7 @@
 </template>
 
 <script setup lang="uts">
-	import { getCurrentInstance, ref, computed, watch, onUnmounted } from 'vue'
+	import { getCurrentInstance, ref, computed, watch, onMounted, onUnmounted } from 'vue'
 	import type { DictCard, DictPronunciation, DictSegment, DictSourceInfo } from '@/utils/dictionaryDefs.ts'
 	import { t } from '@/utils/i18n.uts'
 	import { analyzeDictionary, fetchDictionarySources } from '@/api/dictionary.uts'
@@ -172,8 +172,12 @@
 	import { initTts, enqueue, stopTts } from '@/uni_modules/wz-tts'
 	import { subscribeTtsEvent, unsubscribeTtsEvent, TTS_ENQUEUE_STREAM } from '@/utils/ttsHub.uts'
 	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX, rpxToPx, winBottomInset } from '@/utils/layout.uts'
+	import { buildExportImageFileName } from '@/utils/exportFile.uts'
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
+	// #ifdef WEB
+	import { staticAssetUrl } from '@/pages/reading/utils/webasset'
+	// #endif
 	// 词典注册（字典文案 + 应用名）
 	import '@/utils/locales/dictionary.uts'
 	import '@/utils/locales/selectioncomp.uts'
@@ -1048,26 +1052,27 @@
 		scheduleCover()
 	}
 
-	function onTouchStart(e : UniTouchEvent) : void {
-		if (segments.value.length == 0 || e.touches.length == 0) {
+	/** 手势核心：触摸与 Web 鼠标拖动共用（起点/移动/结束） */
+	function gestureStart(x : number, y : number) : void {
+		if (segments.value.length == 0) {
 			return
 		}
-		touchStartX = e.touches[0].clientX
-		touchStartY = e.touches[0].clientY
-		lastTouchX = touchStartX
-		lastTouchY = touchStartY
+		touchStartX = x
+		touchStartY = y
+		lastTouchX = x
+		lastTouchY = y
 		touchAxis = ''
 		touchStartAtTop = bodyAtTop.value
 		touchStartAtBottom = bodyAtBottom.value
 		dragOffset.value = 0
 	}
 
-	function onTouchMove(e : UniTouchEvent) : void {
-		if (segments.value.length == 0 || e.touches.length == 0) {
+	function gestureMove(x : number, y : number) : void {
+		if (segments.value.length == 0) {
 			return
 		}
-		lastTouchX = e.touches[0].clientX
-		lastTouchY = e.touches[0].clientY
+		lastTouchX = x
+		lastTouchY = y
 		const dx = lastTouchX - touchStartX
 		const dy = lastTouchY - touchStartY
 		if (touchAxis.length == 0 && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
@@ -1078,7 +1083,7 @@
 		}
 	}
 
-	function onTouchEnd() : void {
+	function gestureEnd() : void {
 		if (segments.value.length == 0) {
 			dragOffset.value = 0
 			touchAxis = ''
@@ -1111,7 +1116,78 @@
 		}
 	}
 
+	function onTouchStart(e : UniTouchEvent) : void {
+		if (e.touches.length == 0) {
+			return
+		}
+		gestureStart(e.touches[0].clientX, e.touches[0].clientY)
+	}
+
+	function onTouchMove(e : UniTouchEvent) : void {
+		if (e.touches.length == 0) {
+			return
+		}
+		gestureMove(e.touches[0].clientX, e.touches[0].clientY)
+	}
+
+	function onTouchEnd() : void {
+		gestureEnd()
+	}
+
+	// #ifdef WEB
+	/** 桌面 H5 无 touch 事件：鼠标拖动桥接卡片左右/词条上下切换（与触摸共用 gesture 核心）；
+	 *  点击类按钮不参与拖动，避免拖动触发后叠加按钮 click 二次切换 */
+	let webCardDragging = false
+
+	function onWebCardMouseDown(e : MouseEvent) : void {
+		if (!panelOpen.value || e.button != 0) {
+			return
+		}
+		const target = e.target as Element
+		if (target == null || target.closest == null) {
+			return
+		}
+		if (target.closest('.dict-card') == null) {
+			return
+		}
+		if (
+			target.closest('.dict-head-arrow-btn') != null ||
+			target.closest('.dict-source-btn') != null ||
+			target.closest('.dict-speak-btn') != null
+		) {
+			return
+		}
+		e.preventDefault()
+		webCardDragging = true
+		gestureStart(e.clientX, e.clientY)
+	}
+
+	function onWebCardMouseMove(e : MouseEvent) : void {
+		if (!webCardDragging) {
+			return
+		}
+		gestureMove(e.clientX, e.clientY)
+	}
+
+	function onWebCardMouseUp(_e : MouseEvent) : void {
+		if (!webCardDragging) {
+			return
+		}
+		webCardDragging = false
+		gestureEnd()
+	}
+
+	onMounted(() => {
+		document.addEventListener('mousedown', onWebCardMouseDown)
+		window.addEventListener('mousemove', onWebCardMouseMove)
+		window.addEventListener('mouseup', onWebCardMouseUp)
+	})
+	// #endif
+
 	// ==================== 当前卡片导出/分享（参考 ShareCard） ====================
+
+	/** 导出像素倍率下限：桌面 H5 dpr=1 时导出仅 375px 宽过窄，最低按 3x 输出（1125px）；手机 dpr≥3 不受影响 */
+	const EXPORT_MIN_SCALE = 3.0
 
 	/** 导出卡片画布常量（与抽屉预览 CSS 逐项换算：rpx ÷ 2 = px，375 基准宽） */
 	const CARD_W = 375.0
@@ -1615,7 +1691,7 @@
 			emit('toast', t('dict.saveFail'))
 			return
 		}
-		const filePath = uni.env.CACHE_PATH + '/dict_card_' + Date.now().toString() + '.png'
+		const filePath = uni.env.CACHE_PATH + '/' + buildExportImageFileName('sel.fileDict', currentCard.value.word)
 		uni.getFileSystemManager().writeFile({
 			filePath: filePath,
 			data: b64,
@@ -1644,7 +1720,7 @@
 			emit('toast', t('dict.saveFail'))
 			return
 		}
-		const dpr = uni.getWindowInfo().pixelRatio
+		const dpr = Math.max(uni.getWindowInfo().pixelRatio, EXPORT_MIN_SCALE)
 		const layout = layoutFullCard(ctx)
 		exportCanvasHeightPx.value = Math.max(1, Math.ceil(layout.totalH))
 		// 等隐藏画布按新高度完成布局后再绘制
@@ -1694,12 +1770,9 @@
 		// #ifdef WEB
 		try {
 			const url = (canvas as any).toDataURL('image/png')
-			const now = new Date()
-			const pad2 = (n : number) : string => (n < 10 ? '0' + n.toString() : n.toString())
-			const dateStr = now.getFullYear().toString() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '_' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds())
 			const a = document.createElement('a') as HTMLAnchorElement
 			a.href = url
-			a.download = t('sel.appName') + '_' + dateStr + '.png'
+			a.download = buildExportImageFileName('sel.fileDict', currentCard.value.word)
 			document.body.appendChild(a)
 			a.click()
 			a.remove()
@@ -1748,6 +1821,19 @@
 		// #endif
 	}
 
+	/** 画布绘制用头像地址：H5 站点部署在 /h5/ 子路径，预览 <image> 由框架 getRealPath 自动补 router.base，
+	 *  但原生 Image 直接加载 /static/... 会落到域名根（本地开发或根路径未兜底时 404 → onerror 只画浅色圆，
+	 *  导出图片缺头像），需经 staticAssetUrl 按站点根 + base 拼接；其余端原样返回 */
+	function canvasLogoSrc() : string {
+		// #ifdef WEB
+		const s = props.logoSrc
+		if (s.startsWith('/static/')) {
+			return staticAssetUrl(s.substring('/static/'.length))
+		}
+		// #endif
+		return props.logoSrc
+	}
+
 	/** 加载头像图（失败/超时按浅色圆兜底，不阻塞导出；Android 端暂不支持画布导出，整函数不参与编译） */
 	// #ifndef APP-ANDROID
 	function loadLogoImage(canvas : any, onDone : (logo : any, withLogo : boolean) => void) : void {
@@ -1779,7 +1865,7 @@
 		logoImg.onerror = () : void => {
 			finish(false)
 		}
-		logoImg.src = props.logoSrc
+		logoImg.src = canvasLogoSrc()
 		setTimeout(() : void => {
 			finish(false)
 		}, 1200)
@@ -1795,7 +1881,7 @@
 		}
 		return
 		// #endif
-		const dpr = uni.getWindowInfo().pixelRatio
+		const dpr = Math.max(uni.getWindowInfo().pixelRatio, EXPORT_MIN_SCALE)
 		const ctx = canvas.getContext('2d')
 		if (ctx == null) {
 			emit('toast', t('dict.saveFail'))
@@ -1960,6 +2046,11 @@
 			unsubscribeTtsEvent(dictTtsToken)
 			dictTtsToken = -1
 		}
+		// #ifdef WEB
+		document.removeEventListener('mousedown', onWebCardMouseDown)
+		window.removeEventListener('mousemove', onWebCardMouseMove)
+		window.removeEventListener('mouseup', onWebCardMouseUp)
+		// #endif
 	})
 
 	defineExpose({

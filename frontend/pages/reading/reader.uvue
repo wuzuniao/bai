@@ -6593,6 +6593,9 @@
 		background-color: rgba($bai-mute, 0.28);
 	}
 
+	/* 听书高亮渐入/渐出只动画 background-color 的透明度，禁止用 opacity：
+	   H5 的高亮锚在承载文字本身的 <text> 上，opacity 会连文字一起变透明——逐词边界更新时当前词从透明淡入、
+	   上一词淡出到全透明后 240ms 又被清空突然恢复，用户看到的就是「部分文字闪烁」 */
 	/* #ifndef APP */
 	.para-speaking {
 		background-color: rgba($bai-mute, 0.28);
@@ -6608,19 +6611,19 @@
 
 	@keyframes speakFadeIn {
 		0% {
-			opacity: 0;
+			background-color: rgba($bai-mute, 0);
 		}
 		100% {
-			opacity: 1;
+			background-color: rgba($bai-mute, 0.28);
 		}
 	}
 
 	@keyframes speakFadeOut {
 		0% {
-			opacity: 1;
+			background-color: rgba($bai-mute, 0.28);
 		}
 		100% {
-			opacity: 0;
+			background-color: rgba($bai-mute, 0);
 		}
 	}
 	/* #endif */

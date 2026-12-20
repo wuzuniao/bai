@@ -59,6 +59,10 @@
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
 	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX } from '@/utils/layout.uts'
+	import { buildExportImageFileName } from '@/utils/exportFile.uts'
+	// #ifdef WEB
+	import { staticAssetUrl } from '@/pages/reading/utils/webasset'
+	// #endif
 	// 词典注册（划词子系统文案）
 	import '@/utils/locales/selectioncomp.uts'
 	import '@/utils/locales/common.uts'
@@ -302,6 +306,9 @@
 	function coverImagePath() : string {
 		return shareOpen.value ? coverUrl.value : ''
 	}
+
+	/** 导出像素倍率下限：桌面 H5 dpr=1 时导出仅 295px 宽过窄，最低按 3x 输出（885px）；手机 dpr≥3 不受影响 */
+	const EXPORT_MIN_SCALE = 3.0
 
 	/** 绘制排版常量（与预览 CSS 逐项换算：rpx 值减半为 px） */
 	const SHARE_CARD_W = 295.0
@@ -578,6 +585,19 @@
 		ctx.fillText('《' + shareData.value.bookTitle + '》 · ' + shareData.value.source, SHARE_TEXT_X, top + SHARE_BASE10)
 	}
 
+	/** 画布绘制用头像地址：H5 站点部署在 /h5/ 子路径，预览 <image> 由框架 getRealPath 自动补 router.base，
+	 *  但原生 Image 直接加载 /static/... 会落到域名根（本地开发或根路径未兜底时 404 → onerror 只画浅色圆，
+	 *  导出图片缺头像），需经 staticAssetUrl 按站点根 + base 拼接；其余端原样返回 */
+	function canvasLogoSrc() : string {
+		// #ifdef WEB
+		const s = props.logoSrc
+		if (s.startsWith('/static/')) {
+			return staticAssetUrl(s.substring('/static/'.length))
+		}
+		// #endif
+		return props.logoSrc
+	}
+
 	/** 绘制头像（白环包裹，圆心/半径由调用方传入；withLogo=false 时以浅色圆替代）——分享卡与转发封面共用 */
 	function drawAvatar(ctx : CanvasRenderingContext2D, cx : number, cy : number, ringR : number, logoR : number, logo : any, withLogo : boolean) : void {
 		ctx.fillStyle = SHARE_CANVAS_BG
@@ -603,16 +623,13 @@
 	 *  forShare=true 仅导出临时图并经 emit('shareImage') 上行（供页面转发封面，Web 端无此场景） */
 	function exportShareCanvas(canvas : any, forShare : boolean) : void {
 		// #ifdef WEB
-		// Web 端无相册能力：画布导出 PNG 数据，经临时 <a download> 触发浏览器下载；文件名=应用名_日期_时间到秒
+		// Web 端无相册能力：画布导出 PNG 数据，经临时 <a download> 触发浏览器下载；
+		// 文件名=品牌全名_分享_书名_日期_时间到秒（见 utils/exportFile.uts）
 		try {
 			const url = (canvas as any).toDataURL('image/png')
-			const now = new Date()
-			const pad2 = (n : number) : string => (n < 10 ? '0' + n.toString() : n.toString())
-			const dateStr = now.getFullYear().toString() + pad2(now.getMonth() + 1) + pad2(now.getDate()) +
-				'_' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds())
 			const a = document.createElement('a') as HTMLAnchorElement
 			a.href = url
-			a.download = t('sel.appName') + '_' + dateStr + '.png'
+			a.download = buildExportImageFileName('sel.fileShare', shareData.value.bookTitle)
 			document.body.appendChild(a)
 			a.click()
 			a.remove()
@@ -687,7 +704,7 @@
 			emit('toast', t('sel.saveFail'))
 			return
 		}
-		const filePath = uni.env.CACHE_PATH + '/share_card_' + Date.now().toString() + '.png'
+		const filePath = uni.env.CACHE_PATH + '/' + buildExportImageFileName('sel.fileShare', shareData.value.bookTitle)
 		uni.getFileSystemManager().writeFile({
 			filePath: filePath,
 			data: b64,
@@ -717,7 +734,7 @@
 			emit('toast', t('sel.saveFail'))
 			return
 		}
-		const dpr = uni.getWindowInfo().pixelRatio
+		const dpr = Math.max(uni.getWindowInfo().pixelRatio, EXPORT_MIN_SCALE)
 		const quoteParas = layoutShareParas(ctx, buildShareQuoteRuns(), SHARE_TEXT_W, quoteStartsAtParaStart())
 		const thL = shareData.value.thoughtText.length > 0 ? wrapCanvasLines(ctx, shareData.value.thoughtText, SHARE_TEXT_W, '12.5px sans-serif') : ([] as string[])
 		const layout = layoutShareCard(quoteParas, thL)
@@ -868,7 +885,7 @@
 		}
 		return
 		// #endif
-		const dpr = uni.getWindowInfo().pixelRatio
+		const dpr = Math.max(uni.getWindowInfo().pixelRatio, EXPORT_MIN_SCALE)
 		const ctx = canvas.getContext('2d')
 		if (ctx == null) {
 			emit('toast', t('sel.saveFail'))
@@ -951,7 +968,7 @@
 		// #ifndef WEB
 		logo = canvas.createImage()
 		// #endif
-		logo.src = props.logoSrc
+		logo.src = canvasLogoSrc()
 		logo.onload = () => {
 			drawLogo(true)
 			exportCanvas()

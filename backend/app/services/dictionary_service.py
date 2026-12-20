@@ -433,6 +433,14 @@ class DictionaryService:
                 pronunciations = senses_map.get(entry.id, [])
                 first_pinyin = pronunciations[0]["pinyin"] if pronunciations else ""
                 first_zhuyin = pronunciations[0]["zhuyin"] if pronunciations else ""
+                # 教育部字典入库不带繁简字段、部分开源词条仅单侧有值：缺省按来源字体与 OpenCC 补齐展示口径
+                is_hans = source.lang == "zh-Hans"
+                traditional = entry.traditional
+                if not traditional:
+                    traditional = self._s2t.convert(entry.word) if is_hans else entry.word
+                simplified = entry.simplified
+                if not simplified:
+                    simplified = entry.word if is_hans else self._t2s.convert(entry.word)
                 cards.append(
                     {
                         "source": source.source_code,
@@ -444,8 +452,8 @@ class DictionaryService:
                         "zhuyin": first_zhuyin,
                         "radical": entry.radical,
                         "strokes": entry.strokes,
-                        "traditional": entry.traditional,
-                        "simplified": entry.simplified,
+                        "traditional": traditional,
+                        "simplified": simplified,
                         "pronunciations": pronunciations,
                     }
                 )
