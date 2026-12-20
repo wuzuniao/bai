@@ -1,0 +1,65 @@
+/**
+ * wz-tts 事件分发中枢（主包共享层：阅读页听书控制器与浮层字典语音按钮共用）
+ * --------------------------------------------------------------------------
+ * wz-tts 插件的 onTtsEvent 为单监听（同端原生/网页仅保留一个回调），若各业务各自注册会互相覆盖：
+ * 本模块统一向插件注册一次总监听，按 token 维护订阅列表并向各订阅者广播事件串。
+ * 约定：
+ *   - subscribeTtsEvent 返回数字 token，取消订阅/页面卸载时用它调用 unsubscribeTtsEvent；
+ *   - 调用方释放引擎（releaseTts）会导致部分端清空插件监听，释放后须调用 resetTtsEventBinding()，
+ *     下次订阅时自动重新绑定；
+ *   - 各订阅者自行按事件里的片段 id 过滤归属（不同业务 id 前缀不同即可互不干扰）。
+ */
+import { onTtsEvent } from '@/uni_modules/wz-tts'
+
+type TtsEventListener = (event: string) => void
+
+type TtsSubscription = {
+	token: number
+	listener: TtsEventListener
+}
+
+let subscriptions: TtsSubscription[] = []
+let nextToken = 1
+let bound = false
+
+/** 广播事件（快照遍历：回调内取消订阅不影响本轮其余订阅者） */
+function dispatchTtsEvent(event: string) : void {
+	const current = subscriptions.slice()
+	for (let i = 0; i < current.length; i++) {
+		const sub = current[i]
+		if (sub != null) {
+			sub.listener(event)
+		}
+	}
+}
+
+/** 订阅 wz-tts 事件（首次调用向插件注册总监听）；返回订阅 token */
+export function subscribeTtsEvent(listener: TtsEventListener) : number {
+	const token = nextToken
+	nextToken++
+	subscriptions.push({ token: token, listener: listener } as TtsSubscription)
+	if (!bound) {
+		bound = true
+		// 插件导出函数名 on 开头且仅单回调参数：框架自动保活持续回调
+		onTtsEvent((event: string) : void => {
+			dispatchTtsEvent(event)
+		})
+	}
+	return token
+}
+
+/** 取消订阅（按 token 精确移除；不主动解绑插件监听，避免影响其他订阅者） */
+export function unsubscribeTtsEvent(token: number) : void {
+	const next : TtsSubscription[] = []
+	for (let i = 0; i < subscriptions.length; i++) {
+		if (subscriptions[i].token != token) {
+			next.push(subscriptions[i])
+		}
+	}
+	subscriptions = next
+}
+
+/** 插件释放（releaseTts）后调用：标记监听已解绑，下次订阅时重新注册总监听 */
+export function resetTtsEventBinding() : void {
+	bound = false
+}

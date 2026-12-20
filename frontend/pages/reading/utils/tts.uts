@@ -1,0 +1,623 @@
+/**
+ * 阅读页听书控制器（wz-tts 插件之上的业务封装）
+ * --------------------------------------------------------------------------
+ * 职责：
+ *   1. 保偏移切句：按段落把正文切成 ≤150 字的片段（句末标点 → 逗号 → 硬切，不切代理对），
+ *      每段记录 {id, cid, origin, start, end}，进度事件据此映射回段内字符区间；
+ *   2. 入队与预取：起始章整章入队后异步预取下一章（原生队列自持，后台 JS 挂起时播到预取边界）；
+ *   3. 进度解析：插件 range 事件（字/词范围）直出位置；无 range 事件时按字耗时估算推进（标点权重、
+ *      段起止重同步，供鸿蒙/Web 兜底）；
+ *   4. 状态同步：getTtsState() 解析供回前台对齐（被通知/锁屏停止、播完、出错按原生时间戳上行）。
+ *
+ * 依赖方向：reader.uvue 传入 ReaderTtsBridge（章节取文/加载与上行回调），本模块不直接依赖页面状态。
+ * 实现注意：本文件函数严格按「先定义后使用」顺序排列（UTS 顶层/局部函数无提升），互调用只允许向后引用。
+ */
+import type { ReaderTtsBridge, ReaderTtsController, TtsPosition } from './ttsDefs.ts'
+import { initTts, enqueue, setMeta, stopTts, releaseTts, getTtsState } from '@/uni_modules/wz-tts'
+import { subscribeTtsEvent, unsubscribeTtsEvent, resetTtsEventBinding } from '@/utils/ttsHub.uts'
+
+/** 单片段最大字符数（系统 TTS 长句分段上限；同时控制一次合成的首包延迟） */
+const MAX_CHUNK_CHARS = 150
+/** 片段开始后等待原生 range 回调的宽限期（超时未收到则启动估算进度） */
+const FALLBACK_RANGE_WAIT_MS = 250
+/** 估算进度定时器间隔 */
+const FALLBACK_TICK_MS = 90
+/** 估算基准：1 字权重的朗读耗时（ms，正常语速约 4.8 字/秒；标点权重放大停顿） */
+const CHAR_DURATION_MS = 210
+/** 预取领先章节数：当前播放章之外原生队列保持至少下一章（后台 JS 挂起时可续播至该边界） */
+const PREFETCH_AHEAD_CHAPTERS = 1
+
+/** 段内切片（闭区间，段内字符坐标） */
+type ChunkSpan = {
+	start: number
+	end: number
+}
+
+/** 片段元数据（id → 章节/段/字符区间/切句文本） */
+type TtsChunkEntry = {
+	id: string
+	cid: number
+	origin: number
+	start: number
+	end: number
+	text: string
+	title: string
+}
+
+function isSentenceEnd(code: number): boolean {
+	// 。！？；!?;\n…（英文句点不在此列，避免切小数/英文缩写）
+	return code == 0x3002 || code == 0xFF01 || code == 0xFF1F || code == 0xFF1B ||
+		code == 0x0021 || code == 0x003F || code == 0x003B || code == 0x000A || code == 0x2026
+}
+
+function isClosingQuote(code: number): boolean {
+	return code == 0x201D || code == 0x2019 || code == 0x300D || code == 0x300F || code == 0x300B || code == 0xFF09 || code == 0x0022
+}
+
+function isCommaBreak(code: number): boolean {
+	return code == 0xFF0C || code == 0x3001 || code == 0x003A || code == 0xFF1A || code == 0x002C
+}
+
+function isSpaceChar(code: number): boolean {
+	return code == 0x20 || code == 0x09 || code == 0x0A || code == 0x0D || code == 0x3000 || code == 0xA0
+}
+
+function isHighSurrogate(code: number): boolean {
+	return code >= 0xD800 && code <= 0xDBFF
+}
+
+function isLowSurrogate(code: number): boolean {
+	return code >= 0xDC00 && code <= 0xDFFF
+}
+
+/** 长片段再切（优先靠近上限的逗号，其次硬切并避开代理对） */
+function splitLongSpan(text: string, s: number, e: number, out: ChunkSpan[]) : void {
+	let a = s
+	while (a <= e) {
+		const limit = a + MAX_CHUNK_CHARS - 1
+		if (limit >= e) {
+			out.push({ start: a, end: e } as ChunkSpan)
+			break
+		}
+		let cut = -1
+		for (let k = limit; k > a + 8; k--) {
+			if (isCommaBreak(text.charCodeAt(k))) {
+				cut = k
+				break
+			}
+		}
+		if (cut < 0) {
+			cut = limit
+			if (cut > a && isHighSurrogate(text.charCodeAt(cut)) && isLowSurrogate(text.charCodeAt(cut + 1))) {
+				cut--
+			}
+		}
+		if (cut < a) {
+			cut = a
+		}
+		out.push({ start: a, end: cut } as ChunkSpan)
+		a = cut + 1
+		while (a <= e && isSpaceChar(text.charCodeAt(a))) {
+			a++
+		}
+	}
+}
+
+/** 收尾一个切片：去首尾空白，空切片丢弃，超长再切 */
+function pushSpan(out: ChunkSpan[], text: string, s: number, e: number) : void {
+	let a = s
+	let b = e
+	while (a <= b && isSpaceChar(text.charCodeAt(a))) {
+		a++
+	}
+	while (b >= a && isSpaceChar(text.charCodeAt(b))) {
+		b--
+	}
+	if (a > b) {
+		return
+	}
+	if (b - a + 1 <= MAX_CHUNK_CHARS) {
+		out.push({ start: a, end: b } as ChunkSpan)
+		return
+	}
+	splitLongSpan(text, a, b, out)
+}
+
+/**
+ * 段落文本切句（fromOffset 为起播字符偏移，返回的 start/end 均相对整段文本，保偏移）
+ * 规则：句末标点（含紧随的收尾引号/括号）切句 → 超长在逗号切 → 仍超长硬切（不拆代理对）
+ * 起播偏移恰好落在句末标点时（分页切片起点可能是上一句末尾的句号），不把单个标点切为独立片段，
+ * 并入后续文本直到下一个句末再切（i > start 条件）。
+ */
+export function splitParagraphText(text: string, fromOffset: number) : ChunkSpan[] {
+	const out: ChunkSpan[] = []
+	const len = text.length
+	if (len == 0) {
+		return out
+	}
+	let start = fromOffset < 0 ? 0 : fromOffset
+	if (start >= len) {
+		return out
+	}
+	let i = start
+	while (i < len) {
+		const code = text.charCodeAt(i)
+		if (isSentenceEnd(code) && i > start) {
+			let j = i + 1
+			while (j < len && isClosingQuote(text.charCodeAt(j))) {
+				j++
+			}
+			pushSpan(out, text, start, j - 1)
+			start = j
+			i = j
+			continue
+		}
+		i++
+	}
+	if (start < len) {
+		pushSpan(out, text, start, len - 1)
+	}
+	return out
+}
+
+/** 估算器权重：标点/换行放大停顿权重 */
+function weightOfChar(code: number): number {
+	if (code == 0x3002 || code == 0xFF01 || code == 0xFF1F || code == 0x2026) {
+		return 2.2
+	}
+	if (code == 0x000A) {
+		return 2.5
+	}
+	if (code == 0xFF0C || code == 0x3001 || code == 0xFF1B || code == 0xFF1A || code == 0x003A || code == 0x003B) {
+		return 1.4
+	}
+	return 1.0
+}
+
+function partAt(parts: string[], index: number): string {
+	return index < parts.length ? parts[index] : ''
+}
+
+function parseIntSafe(text: string): number {
+	if (text.length == 0) {
+		return 0
+	}
+	const v = parseInt(text)
+	return isNaN(v) ? 0 : v
+}
+
+/** 创建听书控制器（页面持有单例；startAt 开启新会话，stop/release 清理） */
+export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
+	let running = false
+	let sessionGen = 0
+	let seq = 0
+	let listenerRegistered = false
+	let eventToken = -1
+	let chunks = new Map<string, TtsChunkEntry>()
+	let lastQueuedCid = -1
+	let loadingCid = -1
+	let playingCid = -1
+	let currentPos: TtsPosition | null = null
+	let lastEmittedKey = ''
+	/** 本会话是否收到过原生字级 range 事件（回前台同步时决定是否启动无 range 估算兜底） */
+	let anyRangeReceived = false
+
+	let rangeWaitTimer = -1
+	let fallbackTimer = -1
+	let fallbackChunk: TtsChunkEntry | null = null
+	let fallbackStartMs = 0
+	let fallbackLastChar = -1
+	let fallbackWeights: number[] = []
+	let fallbackTotalWeight = 0.0
+
+	function clearFallback() : void {
+		if (rangeWaitTimer >= 0) {
+			clearTimeout(rangeWaitTimer)
+			rangeWaitTimer = -1
+		}
+		if (fallbackTimer >= 0) {
+			clearInterval(fallbackTimer)
+			fallbackTimer = -1
+		}
+		fallbackChunk = null
+		fallbackLastChar = -1
+		fallbackWeights = []
+		fallbackTotalWeight = 0.0
+	}
+
+	function emitPos(pos: TtsPosition) : void {
+		const key = pos.cid + ':' + pos.origin + ':' + pos.start + ':' + pos.end
+		if (key == lastEmittedKey) {
+			return
+		}
+		lastEmittedKey = key
+		currentPos = pos
+		bridge.onPosition(pos)
+	}
+
+	function posOfChunk(chunk: TtsChunkEntry, relStart: number, relEnd: number) : TtsPosition {
+		const len = chunk.text.length
+		let s = relStart < 0 ? 0 : relStart
+		if (s >= len) {
+			s = len - 1
+		}
+		let e = relEnd < s ? s : relEnd
+		if (e >= len) {
+			e = len - 1
+		}
+		if (s < 0) {
+			s = 0
+		}
+		if (e < 0) {
+			e = 0
+		}
+		return { cid: chunk.cid, origin: chunk.origin, start: chunk.start + s, end: chunk.start + e } as TtsPosition
+	}
+
+	function charIndexAtElapsed(elapsedMs: number) : number {
+		const chunk = fallbackChunk
+		if (chunk == null) {
+			return 0
+		}
+		const len = chunk.text.length
+		if (len <= 0 || fallbackTotalWeight <= 0) {
+			return 0
+		}
+		const totalMs = fallbackTotalWeight * CHAR_DURATION_MS
+		if (elapsedMs >= totalMs) {
+			return len - 1
+		}
+		const target = fallbackTotalWeight * elapsedMs / totalMs
+		let acc = 0.0
+		for (let i = 0; i < len; i++) {
+			const w = i < fallbackWeights.length ? fallbackWeights[i] : 1.0
+			acc += w
+			if (acc > target) {
+				return i
+			}
+		}
+		return len - 1
+	}
+
+	function startFallbackTimer(chunk: TtsChunkEntry, delayMs: number) : void {
+		clearFallback()
+		fallbackChunk = chunk
+		const len = chunk.text.length
+		const weights: number[] = []
+		let total = 0.0
+		for (let i = 0; i < len; i++) {
+			const w = weightOfChar(chunk.text.charCodeAt(i))
+			weights.push(w)
+			total += w
+		}
+		fallbackWeights = weights
+		fallbackTotalWeight = total
+		fallbackLastChar = -1
+		fallbackStartMs = Date.now()
+		const myGen = sessionGen
+		const chunkId = chunk.id
+		rangeWaitTimer = setTimeout(() : void => {
+			rangeWaitTimer = -1
+			if (!running || myGen != sessionGen) {
+				return
+			}
+			const cur = fallbackChunk
+			if (cur == null || cur.id != chunkId) {
+				return
+			}
+			fallbackTimer = setInterval(() : void => {
+				if (!running || myGen != sessionGen) {
+					clearFallback()
+					return
+				}
+				const c = fallbackChunk
+				if (c == null || c.id != chunkId) {
+					clearFallback()
+					return
+				}
+				const elapsed = Date.now() - fallbackStartMs
+				const idx = charIndexAtElapsed(elapsed)
+				if (idx != fallbackLastChar) {
+					fallbackLastChar = idx
+					emitPos(posOfChunk(c, idx, idx))
+				}
+			}, FALLBACK_TICK_MS)
+		}, delayMs)
+	}
+
+	function finishRunning() : void {
+		running = false
+		clearFallback()
+	}
+
+	/** 整章切句并入队（从 startOrigin/startOffset 起；更新 lastQueuedCid 后由 maybePrefetch 续预取） */
+	function enqueueChapter(cid: number, startOrigin: number, startOffset: number) : void {
+		const texts = bridge.chapterTexts(cid)
+		const title = bridge.chapterTitle(cid)
+		const firstOrigin = startOrigin < 0 ? 0 : startOrigin
+		for (let o = firstOrigin; o < texts.length; o++) {
+			const text = texts[o]
+			if (text.length == 0) {
+				continue
+			}
+			const from = o == firstOrigin && startOffset > 0 ? startOffset : 0
+			const spans = splitParagraphText(text, from)
+			for (let i = 0; i < spans.length; i++) {
+				const sp = spans[i]
+				if (sp.end < sp.start) {
+					continue
+				}
+				const id = 's' + sessionGen + '_' + seq
+				seq++
+				const chunkText = text.substring(sp.start, sp.end + 1)
+				const chunk = { id: id, cid: cid, origin: o, start: sp.start, end: sp.end, text: chunkText, title: title } as TtsChunkEntry
+				chunks.set(id, chunk)
+				enqueue(id, chunkText, title)
+			}
+		}
+		lastQueuedCid = cid
+	}
+
+	function handleComplete(stoppedAtMs: number) : void {
+		if (!running) {
+			return
+		}
+		finishRunning()
+		bridge.onComplete(stoppedAtMs > 0 ? stoppedAtMs : Date.now())
+	}
+
+	function handleError(code: string) : void {
+		if (!running) {
+			// 已停止/已结束会话的迟到错误事件：仅清理插件状态，不再上行
+			stopTts()
+			return
+		}
+		finishRunning()
+		stopTts()
+		bridge.onError(code)
+	}
+
+	function handleNativeStop(reason: string, stoppedAtMs: number) : void {
+		if (!running) {
+			return
+		}
+		finishRunning()
+		stopTts()
+		bridge.onNativeStop(reason, stoppedAtMs)
+	}
+
+	/** 预取下一章：当前播放章之外原生队列保持至少 PREFETCH_AHEAD_CHAPTERS 章（后台 JS 挂起时的续播边界） */
+	function maybePrefetch() : void {
+		if (!running || loadingCid >= 0) {
+			return
+		}
+		const total = bridge.chapterCount()
+		if (total <= 0 || lastQueuedCid >= total - 1) {
+			return
+		}
+		const playing = playingCid >= 0 ? playingCid : lastQueuedCid
+		if (playing >= 0 && lastQueuedCid - playing >= PREFETCH_AHEAD_CHAPTERS) {
+			return
+		}
+		const nextCid = lastQueuedCid + 1
+		if (nextCid < 0 || nextCid >= total) {
+			return
+		}
+		loadingCid = nextCid
+		const myGen = sessionGen
+		bridge.loadChapter(nextCid).then(() : void => {
+			if (!running || myGen != sessionGen) {
+				return
+			}
+			loadingCid = -1
+			enqueueChapter(nextCid, 0, 0)
+			maybePrefetch()
+		}, (_e: any) : void => {
+			if (myGen != sessionGen) {
+				return
+			}
+			loadingCid = -1
+			handleError('chapter_load')
+		})
+	}
+
+	function handleStart(id: string) : void {
+		const chunk = chunks.get(id)
+		if (chunk == null) {
+			return
+		}
+		playingCid = chunk.cid
+		emitPos(posOfChunk(chunk, 0, 0))
+		startFallbackTimer(chunk, FALLBACK_RANGE_WAIT_MS)
+		maybePrefetch()
+	}
+
+	function handleRange(id: string, relStart: number, relEndExclusive: number) : void {
+		const chunk = chunks.get(id)
+		if (chunk == null) {
+			return
+		}
+		anyRangeReceived = true
+		clearFallback()
+		const s = relStart < 0 ? 0 : relStart
+		const eInclusive = relEndExclusive > s ? relEndExclusive - 1 : s
+		emitPos(posOfChunk(chunk, s, eInclusive))
+	}
+
+	function handleDone(id: string) : void {
+		const chunk = chunks.get(id)
+		if (chunk != null && fallbackChunk != null && fallbackChunk!.id == id) {
+			clearFallback()
+		}
+		maybePrefetch()
+	}
+
+	function handleDrained(stoppedAtMs: number) : void {
+		if (!running) {
+			return
+		}
+		const total = bridge.chapterCount()
+		if (lastQueuedCid >= total - 1 && loadingCid < 0) {
+			handleComplete(stoppedAtMs)
+			return
+		}
+		// 队列暂时见底但还有后续章节未入队（加载中或需触发预取）：补货后原生队列会重新起播
+		maybePrefetch()
+	}
+
+	function onPluginEvent(ev: string) : void {
+		const parts = ev.split('|')
+		const kind = partAt(parts, 0)
+		if (kind == 'ready') {
+			return
+		}
+		if (kind == 'initfail') {
+			handleError('initfail')
+			return
+		}
+		if (kind == 'langmissing') {
+			handleError('langmissing')
+			return
+		}
+		if (kind == 'start') {
+			handleStart(partAt(parts, 1))
+			return
+		}
+		if (kind == 'range') {
+			handleRange(partAt(parts, 1), parseIntSafe(partAt(parts, 2)), parseIntSafe(partAt(parts, 3)))
+			return
+		}
+		if (kind == 'done') {
+			handleDone(partAt(parts, 1))
+			return
+		}
+		if (kind == 'drained') {
+			handleDrained(0)
+			return
+		}
+		if (kind == 'nativeStop') {
+			const reason = partAt(parts, 1)
+			const ms = parseIntSafe(partAt(parts, 2))
+			handleNativeStop(reason.length > 0 ? reason : 'native', ms > 0 ? ms : Date.now())
+			return
+		}
+		if (kind == 'error') {
+			const msg = partAt(parts, 2)
+			handleError(msg.length > 0 ? msg : 'speech')
+			return
+		}
+	}
+
+	function stop() : void {
+		running = false
+		sessionGen++
+		clearFallback()
+		chunks.clear()
+		lastQueuedCid = -1
+		loadingCid = -1
+		playingCid = -1
+		currentPos = null
+		lastEmittedKey = ''
+		stopTts()
+	}
+
+	function release() : void {
+		stop()
+		if (listenerRegistered && eventToken >= 0) {
+			unsubscribeTtsEvent(eventToken)
+			eventToken = -1
+		}
+		listenerRegistered = false
+		releaseTts()
+		// 部分端 release 会清空插件监听：标记失效，下次订阅时重新绑定总监听
+		resetTtsEventBinding()
+	}
+
+	function startAt(cid: number, origin: number, offset: number) : void {
+		if (running) {
+			stop()
+		}
+		sessionGen++
+		seq = 0
+		chunks.clear()
+		lastQueuedCid = -1
+		loadingCid = -1
+		playingCid = -1
+		currentPos = null
+		lastEmittedKey = ''
+		anyRangeReceived = false
+		clearFallback()
+		running = true
+		if (!listenerRegistered) {
+			listenerRegistered = true
+			eventToken = subscribeTtsEvent((ev: string) : void => {
+				onPluginEvent(ev)
+			})
+		}
+		if (cid < 0 || cid >= bridge.chapterCount()) {
+			finishRunning()
+			bridge.onError('no_chapter')
+			return
+		}
+		setMeta(bridge.bookTitle(), bridge.chapterTitle(cid))
+		initTts(1.0, 1.0)
+		enqueueChapter(cid, origin, offset)
+		maybePrefetch()
+	}
+
+	function syncFromPlugin() : void {
+		if (!running) {
+			return
+		}
+		const state = getTtsState()
+		const parts = state.split('|')
+		const status = partAt(parts, 0)
+		const currentId = partAt(parts, 1)
+		const rs = parseIntSafe(partAt(parts, 2))
+		const re = parseIntSafe(partAt(parts, 3))
+		const stoppedMs = parseIntSafe(partAt(parts, 5))
+		const reason = partAt(parts, 6)
+		if (status == 'speaking') {
+			const chunk = chunks.get(currentId)
+			if (chunk != null) {
+				playingCid = chunk.cid
+				if (re > rs) {
+					emitPos(posOfChunk(chunk, rs, re - 1))
+				} else {
+					emitPos(posOfChunk(chunk, rs, rs))
+				}
+				// 仅无 range 引擎启动估算兜底；支持 range 的端由后续 range 回调继续推进（避免回前台从头估算回跳）
+				if (!anyRangeReceived) {
+					startFallbackTimer(chunk, FALLBACK_RANGE_WAIT_MS)
+				}
+			}
+			maybePrefetch()
+			return
+		}
+		if (status == 'drained') {
+			handleDrained(stoppedMs)
+			return
+		}
+		if (status == 'stopped' || status == 'error') {
+			handleNativeStop(reason.length > 0 ? reason : status, stoppedMs > 0 ? stoppedMs : Date.now())
+			return
+		}
+	}
+
+	return {
+		startAt: (cid: number, origin: number, offset: number) : void => {
+			startAt(cid, origin, offset)
+		},
+		stop: () : void => {
+			stop()
+		},
+		release: () : void => {
+			release()
+		},
+		syncFromPlugin: () : void => {
+			syncFromPlugin()
+		},
+		isRunning: () : boolean => running,
+		getPosition: () : TtsPosition | null => currentPos
+	} as ReaderTtsController
+}

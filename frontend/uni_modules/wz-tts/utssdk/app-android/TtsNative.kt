@@ -1,0 +1,1002 @@
+package uts.wz.tts
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import io.dcloud.uts.UTSAndroid
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+
+/**
+ * Android 端听书 TTS 原生实现（Kotlin 混编，wz-tts 插件内部使用）
+ * --------------------------------------------------------------------------
+ * - 系统 TextToSpeech + 内部原生队列（逐段串行，队列不依赖 JS 回喂）；
+ * - **本地音频文件缓存**：每段文本按「文本 + 语速 + 音调」SHA-256 键落盘
+ *   `cacheDir/wz_tts_cache/<key>.wav`（TextToSpeech.synthesizeToFile 合成）；
+ *   同一段内容再次播放直接 MediaPlayer 播放缓存文件，不重复合成；
+ *   缓存容量上限 32MB / 300 个文件，超出按最近修改时间淘汰最旧文件；
+ * - 前台服务（mediaPlayback）+ 通知 + MediaSession + 音频焦点：锁屏/后台持续播报；
+ * - 通知/音频焦点丢失/服务被系统回收时记录 stoppedAtMs/stopReason 并回传 nativeStop 事件；
+ * - 文件播放无逐字回调，字级进度由页面按文本估算兜底（与鸿蒙等无 range 引擎同口径）；
+ *   合成/写缓存失败时回退系统直接播报（无缓存，保留 start/range 回调），避免整段无法播放；
+ * - 事件串协议见插件根 index.uts；所有状态变更/事件派发在主线程串行执行。
+ */
+object TtsNative {
+
+    private data class Segment(val id: String, val text: String, val title: String)
+
+    private const val NOTIFY_PERMISSION_REQUEST = 1002
+    // 用字面量而非 Manifest.permission.POST_NOTIFICATIONS：HBuilderX 自带 android.jar 可能低于 API 33
+    private const val PERMISSION_POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS"
+    private const val CACHE_DIR_NAME = "wz_tts_cache"
+    private const val CACHE_MAX_BYTES = 32L * 1024L * 1024L
+    private const val CACHE_MAX_FILES = 300
+
+    private val main = Handler(Looper.getMainLooper())
+
+    private var listener: ((String) -> Unit)? = null
+    private var appCtx: Context? = null
+    private var cacheDir: File? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var rateValue = 1.0f
+    private var pitchValue = 1.0f
+
+    private val queue = ArrayDeque<Segment>()
+    private var current: Segment? = null
+    private var currentId = ""
+    private var status = "idle"
+    private var rangeStart = 0
+    private var rangeEnd = 0
+    private var stoppedAtMs = 0L
+    private var stopReason = ""
+    private var bookTitle = ""
+    private var chapterTitle = ""
+    private var backgroundActive = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
+
+    /** 当前正在播放的 MediaPlayer（内容为合成缓存文件） */
+    private var player: MediaPlayer? = null
+    /** true 表示当前段走「合成到文件」阶段，false 且 directMode=false 时不做任何推进 */
+    private var synthMode = false
+    /** 合成/写缓存失败后的直接播报回退（无缓存，但保留 start/range 回调与正常播报） */
+    private var directMode = false
+    private var pendingTmpFile: File? = null
+    private var pendingCacheFile: File? = null
+
+    private fun emit(event: String) {
+        val l = listener ?: return
+        main.post { l.invoke(event) }
+    }
+
+    private fun nowMs(): Long = System.currentTimeMillis()
+
+    fun setListener(callback: (String) -> Unit) {
+        listener = callback
+    }
+
+    private fun requestNotificationPermission(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 33) {
+            return
+        }
+        try {
+            val activity = UTSAndroid.getUniActivity()
+            if (activity != null && activity.checkSelfPermission(PERMISSION_POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                activity.requestPermissions(arrayOf(PERMISSION_POST_NOTIFICATIONS), NOTIFY_PERMISSION_REQUEST)
+            }
+        } catch (e: Exception) {
+            // 权限申请失败不影响前台服务运行（仅通知不展示）
+        }
+    }
+
+    /** 缓存键：文本 + 语速 + 音调（语速/音调变化需分别缓存），SHA-256 十六进制 */
+    private fun cacheKey(text: String): String {
+        try {
+            val md = MessageDigest.getInstance("SHA-256")
+            val raw = "v1|" + rateValue + "|" + pitchValue + "|" + text
+            val bytes = md.digest(raw.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder()
+            for (b in bytes) {
+                sb.append(String.format("%02x", b))
+            }
+            return sb.toString()
+        } catch (e: Exception) {
+            return "k_" + text.hashCode().toString() + "_" + text.length.toString()
+        }
+    }
+
+    private fun ensureCacheDir(ctx: Context): File {
+        val existing = cacheDir
+        if (existing != null && existing.exists()) {
+            return existing
+        }
+        val dir = File(ctx.cacheDir, CACHE_DIR_NAME)
+        try {
+            dir.mkdirs()
+        } catch (e: Exception) {
+        }
+        cacheDir = dir
+        return dir
+    }
+
+    /** 缓存容量治理：超出文件数/总字节上限时按最后修改时间删除最旧缓存（不删当前正在使用的文件） */
+    private fun cleanupCache(keep: File?) {
+        val dir = cacheDir ?: return
+        try {
+            val all = dir.listFiles() ?: return
+            val files = ArrayList<File>()
+            var total = 0L
+            for (f in all) {
+                if (f.isFile && f.name.endsWith(".wav") && !f.name.contains(".tmp.")) {
+                    files.add(f)
+                    total += f.length()
+                }
+            }
+            var count = files.size
+            if (count <= CACHE_MAX_FILES && total <= CACHE_MAX_BYTES) {
+                return
+            }
+            val sorted = files.sortedBy { it.lastModified() }
+            for (f in sorted) {
+                if (count <= CACHE_MAX_FILES && total <= CACHE_MAX_BYTES) {
+                    break
+                }
+                if (keep != null && f.absolutePath == keep.absolutePath) {
+                    continue
+                }
+                val len = f.length()
+                if (f.delete()) {
+                    count--
+                    total -= len
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    fun startEngine(rate: Double, pitch: Double) {
+        main.post {
+            if (rate > 0) {
+                rateValue = rate.toFloat()
+            }
+            if (pitch > 0) {
+                pitchValue = pitch.toFloat()
+            }
+            if (tts != null) {
+                try {
+                    tts?.setSpeechRate(rateValue)
+                    tts?.setPitch(pitchValue)
+                } catch (e: Exception) {
+                }
+                return@post
+            }
+            val ctx = UTSAndroid.getAppContext()
+            if (ctx == null) {
+                status = "error"
+                stopReason = "nocontext"
+                emit("initfail|nocontext")
+                return@post
+            }
+            appCtx = ctx.applicationContext
+            ensureCacheDir(ctx.applicationContext)
+            requestNotificationPermission(ctx)
+            try {
+                tts = TextToSpeech(ctx.applicationContext, TextToSpeech.OnInitListener { initStatus ->
+                    main.post { handleInit(initStatus) }
+                })
+            } catch (e: Exception) {
+                status = "error"
+                stopReason = "create_failed"
+                emit("initfail|create_failed")
+            }
+        }
+    }
+
+    private fun handleInit(initStatus: Int) {
+        val t = tts
+        if (initStatus != TextToSpeech.SUCCESS || t == null) {
+            status = "error"
+            stopReason = "init_failed"
+            emit("initfail|init_failed")
+            return
+        }
+        try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            t.setAudioAttributes(attrs)
+        } catch (e: Exception) {
+            // 音频属性设置失败保持引擎默认属性
+        }
+        try {
+            t.setSpeechRate(rateValue)
+            t.setPitch(pitchValue)
+        } catch (e: Exception) {
+        }
+        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                val id = utteranceId ?: return
+                main.post {
+                    // 合成到文件阶段不派发 start；直接播报回退在真正开播时派发
+                    if (!directMode || id != currentId) {
+                        return@post
+                    }
+                    rangeStart = 0
+                    rangeEnd = 0
+                    emit("start|$id")
+                }
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                val id = utteranceId ?: return
+                main.post {
+                    if (!directMode || id != currentId) {
+                        return@post
+                    }
+                    if (start < 0 || end < start) {
+                        return@post
+                    }
+                    rangeStart = start
+                    rangeEnd = end
+                    emit("range|$id|$start|$end")
+                }
+            }
+
+            override fun onDone(utteranceId: String?) {
+                val id = utteranceId ?: return
+                main.post {
+                    if (directMode && id == currentId) {
+                        directMode = false
+                        emit("done|$id")
+                        releasePlayer()
+                        current = null
+                        currentId = ""
+                        rangeStart = 0
+                        rangeEnd = 0
+                        if (queue.isNotEmpty()) {
+                            startNext()
+                        } else {
+                            finishDrained()
+                        }
+                        return@post
+                    }
+                    // 仅处理合成到文件完成：文件落盘成功后转为播放，失败回退直接播报
+                    if (!synthMode || id != currentId) {
+                        return@post
+                    }
+                    synthMode = false
+                    val tmp = pendingTmpFile
+                    val cache = pendingCacheFile
+                    pendingTmpFile = null
+                    pendingCacheFile = null
+                    if (tmp == null || cache == null || !tmp.exists() || tmp.length() <= 44L) {
+                        if (tmp != null) {
+                            try {
+                                tmp.delete()
+                            } catch (e: Exception) {
+                            }
+                        }
+                        fallbackDirectSpeak()
+                        return@post
+                    }
+                    try {
+                        if (cache.exists()) {
+                            cache.delete()
+                        }
+                        val renamed = tmp.renameTo(cache)
+                        if (!renamed) {
+                            tmp.copyTo(cache, true)
+                            tmp.delete()
+                        }
+                        cache.setLastModified(System.currentTimeMillis())
+                    } catch (e: Exception) {
+                        try {
+                            tmp.delete()
+                        } catch (e2: Exception) {
+                        }
+                        fallbackDirectSpeak()
+                        return@post
+                    }
+                    val keep = cache
+                    Thread {
+                        cleanupCache(keep)
+                    }.start()
+                    playFile(cache)
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                val id = utteranceId ?: return
+                handleUtteranceError(id, "tts_$errorCode")
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                val id = utteranceId ?: return
+                handleUtteranceError(id, "tts_error")
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                // 主动停止/切段清队列由 stopLocked/stopFromNative 清理，此处不推进队列
+            }
+        })
+        val lang = try {
+            t.setLanguage(Locale.SIMPLIFIED_CHINESE)
+        } catch (e: Exception) {
+            TextToSpeech.LANG_NOT_SUPPORTED
+        }
+        if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+            ttsReady = false
+            status = "error"
+            stopReason = "langmissing"
+            emit("langmissing|$lang")
+            return
+        }
+        ttsReady = true
+        status = if (current != null) "speaking" else "idle"
+        emit("ready")
+        if (current == null && queue.isNotEmpty()) {
+            startNext()
+        }
+    }
+
+    fun setMeta(bookTitleValue: String, chapterTitleValue: String) {
+        main.post {
+            bookTitle = bookTitleValue
+            chapterTitle = chapterTitleValue
+            if (backgroundActive) {
+                val ctx = appCtx
+                if (ctx != null) {
+                    TtsForegroundService.update(ctx, bookTitle, chapterTitle)
+                }
+            }
+        }
+    }
+
+    fun enqueue(id: String, text: String, title: String) {
+        main.post {
+            if (text.isEmpty()) {
+                emit("done|$id")
+                return@post
+            }
+            if (status == "stopped" || status == "error") {
+                // 原生侧已因通知/中断/错误停止：等待页面同步状态并清理，不再续播
+                return@post
+            }
+            queue.addLast(Segment(id, text, title))
+            if (!ttsReady) {
+                return@post
+            }
+            if (current == null) {
+                startNext()
+            } else if (!backgroundActive) {
+                startBackground()
+            }
+        }
+    }
+
+    /** 取下一段：命中缓存直接播放文件；未命中先 synthesizeToFile 合成落盘再播放并写缓存 */
+    private fun startNext() {
+        if (current != null) {
+            return
+        }
+        if (queue.isEmpty()) {
+            finishDrained()
+            return
+        }
+        val ctx = appCtx
+        val t = tts
+        if (!ttsReady || ctx == null || t == null) {
+            return
+        }
+        val seg = queue.removeFirst()
+        current = seg
+        currentId = seg.id
+        synthMode = false
+        directMode = false
+        rangeStart = 0
+        rangeEnd = 0
+        status = "speaking"
+        stoppedAtMs = 0L
+        stopReason = ""
+        if (seg.title.isNotEmpty()) {
+            chapterTitle = seg.title
+        }
+        startBackground()
+        requestAudioFocus()
+        val dir = ensureCacheDir(ctx)
+        val cacheFile = File(dir, cacheKey(seg.text) + ".wav")
+        if (cacheFile.exists() && cacheFile.length() > 44L) {
+            try {
+                cacheFile.setLastModified(System.currentTimeMillis())
+            } catch (e: Exception) {
+            }
+            playFile(cacheFile)
+            return
+        }
+        val tmp = File(dir, cacheFile.name + "." + seg.id + ".tmp.wav")
+        try {
+            if (tmp.exists()) {
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+        }
+        synthMode = true
+        pendingTmpFile = tmp
+        pendingCacheFile = cacheFile
+        val params = Bundle()
+        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        val result = try {
+            t.synthesizeToFile(seg.text, params, tmp, seg.id)
+        } catch (e: Exception) {
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            fallbackDirectSpeak()
+        }
+    }
+
+    /** 合成/写缓存失败时的兜底：用系统 TTS 直接播报当前段（无缓存），保留 start/range 回调 */
+    private fun fallbackDirectSpeak() {
+        val seg = current ?: return
+        val t = tts
+        cleanupPendingSynth()
+        directMode = false
+        if (!ttsReady || t == null) {
+            handleError("speak_failed")
+            return
+        }
+        directMode = true
+        val params = Bundle()
+        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        val result = try {
+            t.speak(seg.text, TextToSpeech.QUEUE_FLUSH, params, seg.id)
+        } catch (e: Exception) {
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            handleError("speak_failed")
+        }
+    }
+
+    /** 播放已合成/已缓存的 wav 文件（MediaPlayer），播放开始才派发 start 事件 */
+    private fun playFile(file: File) {
+        releasePlayer()
+        val segId = currentId
+        try {
+            val mp = MediaPlayer()
+            player = mp
+            try {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                mp.setAudioAttributes(attrs)
+            } catch (e: Exception) {
+            }
+            mp.setDataSource(file.absolutePath)
+            mp.setOnPreparedListener { inner ->
+                main.post {
+                    if (currentId != segId || player !== inner) {
+                        try {
+                            inner.release()
+                        } catch (e: Exception) {
+                        }
+                        return@post
+                    }
+                    try {
+                        inner.start()
+                        rangeStart = 0
+                        rangeEnd = 0
+                        emit("start|$segId")
+                    } catch (e: Exception) {
+                        handleError("play_failed")
+                    }
+                }
+            }
+            mp.setOnCompletionListener { inner ->
+                main.post {
+                    if (currentId != segId || player !== inner) {
+                        return@post
+                    }
+                    emit("done|$segId")
+                    releasePlayer()
+                    current = null
+                    currentId = ""
+                    rangeStart = 0
+                    rangeEnd = 0
+                    if (queue.isNotEmpty()) {
+                        startNext()
+                    } else {
+                        finishDrained()
+                    }
+                }
+            }
+            mp.setOnErrorListener { _mp, _what, _extra ->
+                main.post {
+                    if (currentId == segId) {
+                        handleError("play_failed")
+                    }
+                }
+                true
+            }
+            mp.prepareAsync()
+        } catch (e: Exception) {
+            handleError("play_failed")
+        }
+    }
+
+    private fun releasePlayer() {
+        val p = player
+        player = null
+        if (p != null) {
+            try {
+                p.reset()
+            } catch (e: Exception) {
+            }
+            try {
+                p.release()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private fun cleanupPendingSynth() {
+        synthMode = false
+        directMode = false
+        pendingTmpFile?.let {
+            try {
+                it.delete()
+            } catch (e: Exception) {
+            }
+        }
+        pendingTmpFile = null
+        pendingCacheFile = null
+    }
+
+    /** 合成失败不直接中止会话：回退系统直接播报（本段无缓存）；播放阶段错误按异常结束 */
+    private fun handleUtteranceError(id: String, code: String) {
+        main.post {
+            if (id != currentId) {
+                return@post
+            }
+            if (synthMode) {
+                fallbackDirectSpeak()
+            } else {
+                handleError(code)
+            }
+        }
+    }
+
+    private fun handleError(code: String) {
+        val errId = currentId
+        val t = tts
+        releasePlayer()
+        cleanupPendingSynth()
+        queue.clear()
+        current = null
+        currentId = ""
+        rangeStart = 0
+        rangeEnd = 0
+        status = "error"
+        stoppedAtMs = nowMs()
+        stopReason = code
+        emit("error|$errId|$code")
+        try {
+            t?.stop()
+        } catch (e: Exception) {
+        }
+        abandonAudioFocus()
+        stopBackground(true)
+    }
+
+    private fun finishDrained() {
+        releasePlayer()
+        cleanupPendingSynth()
+        current = null
+        currentId = ""
+        rangeStart = 0
+        rangeEnd = 0
+        status = "drained"
+        stoppedAtMs = nowMs()
+        stopReason = "complete"
+        abandonAudioFocus()
+        stopBackground(true)
+        emit("drained")
+    }
+
+    private fun stopLocked() {
+        val t = tts
+        releasePlayer()
+        cleanupPendingSynth()
+        queue.clear()
+        current = null
+        currentId = ""
+        rangeStart = 0
+        rangeEnd = 0
+        status = "idle"
+        stoppedAtMs = 0L
+        stopReason = ""
+        try {
+            t?.stop()
+        } catch (e: Exception) {
+        }
+        abandonAudioFocus()
+        stopBackground(true)
+    }
+
+    fun stopTts() {
+        main.post {
+            stopLocked()
+        }
+    }
+
+    fun releaseTts() {
+        main.post {
+            stopLocked()
+            try {
+                tts?.shutdown()
+            } catch (e: Exception) {
+            }
+            tts = null
+            ttsReady = false
+            // 不清 listener：页面重新注册 onTtsEvent 会同步替换（UTS 侧 eventListener 模块变量已更新），
+            // 避免异步 post 的清空晚于新页注册把新回调抹掉
+        }
+    }
+
+    fun getState(): String {
+        return "$status|$currentId|$rangeStart|$rangeEnd|${queue.size}|$stoppedAtMs|$stopReason"
+    }
+
+    /** 通知“停止”动作 / 锁屏媒体控制：作为用户主动停止回传页面 */
+    fun handleNotificationStop() {
+        main.post {
+            stopFromNative("user")
+        }
+    }
+
+    /** 前台服务被系统回收（非页面主动停止）：按中断停止并回传 */
+    fun handleServiceLost() {
+        main.post {
+            if (status == "speaking" || current != null) {
+                stopFromNative("interrupted")
+            }
+        }
+    }
+
+    private fun stopFromNative(reason: String) {
+        if (status != "speaking" && current == null) {
+            return
+        }
+        val t = tts
+        releasePlayer()
+        cleanupPendingSynth()
+        queue.clear()
+        current = null
+        currentId = ""
+        rangeStart = 0
+        rangeEnd = 0
+        status = "stopped"
+        stoppedAtMs = nowMs()
+        stopReason = reason
+        try {
+            t?.stop()
+        } catch (e: Exception) {
+        }
+        abandonAudioFocus()
+        stopBackground(true)
+        emit("nativeStop|$reason|$stoppedAtMs")
+    }
+
+    private fun startBackground() {
+        val ctx = appCtx ?: return
+        if (backgroundActive) {
+            TtsForegroundService.update(ctx, bookTitle, chapterTitle)
+            return
+        }
+        backgroundActive = true
+        try {
+            TtsForegroundService.start(ctx, bookTitle, chapterTitle)
+        } catch (e: Exception) {
+            backgroundActive = false
+        }
+    }
+
+    private fun stopBackground(suppressLost: Boolean) {
+        val ctx = appCtx ?: return
+        if (!backgroundActive) {
+            return
+        }
+        backgroundActive = false
+        try {
+            TtsForegroundService.suppressLost = suppressLost
+            ctx.stopService(Intent(ctx, TtsForegroundService::class.java))
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val ctx = appCtx ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val focusChange = AudioManager.OnAudioFocusChangeListener { change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                main.post {
+                    if (status == "speaking" || current != null) {
+                        stopFromNative("interrupted")
+                    }
+                }
+            }
+        }
+        focusListener = focusChange
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .setOnAudioFocusChangeListener(focusChange)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                am.requestAudioFocus(focusChange, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val ctx = appCtx ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val req = audioFocusRequest
+                if (req != null) {
+                    am.abandonAudioFocusRequest(req)
+                }
+            } else {
+                val l = focusListener
+                if (l != null) {
+                    am.abandonAudioFocus(l)
+                }
+            }
+        } catch (e: Exception) {
+        }
+        audioFocusRequest = null
+        focusListener = null
+    }
+}
+
+/**
+ * Android 听书前台服务（mediaPlayback）：通知 + 锁屏 MediaSession + 停止动作。
+ * 通知点击回到应用（launcher intent），停止动作直接停播并回传页面。
+ */
+class TtsForegroundService : Service() {
+
+    companion object {
+        const val CHANNEL_ID = "wz_tts_playback"
+        const val NOTIFICATION_ID = 4011
+        const val ACTION_START = "uts.wz.tts.action.START"
+        const val ACTION_STOP = "uts.wz.tts.action.STOP"
+        @Volatile
+        var suppressLost = false
+        private var instance: TtsForegroundService? = null
+
+        fun start(context: Context, bookTitle: String, chapterTitle: String) {
+            suppressLost = false
+            val intent = Intent(context, TtsForegroundService::class.java)
+            intent.action = ACTION_START
+            intent.putExtra("bookTitle", bookTitle)
+            intent.putExtra("chapterTitle", chapterTitle)
+            try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                // 后台启动限制等异常由调用方保持播放但不展示通知
+            }
+        }
+
+        fun update(context: Context, bookTitle: String, chapterTitle: String) {
+            val ins = instance ?: return
+            ins.applyUpdate(bookTitle, chapterTitle)
+        }
+    }
+
+    private var mediaSession: MediaSession? = null
+    private var currentBook = ""
+    private var currentChapter = ""
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        createChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            TtsNative.handleNotificationStop()
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        currentBook = intent?.getStringExtra("bookTitle") ?: ""
+        currentChapter = intent?.getStringExtra("chapterTitle") ?: ""
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        setupMediaSession()
+        return START_NOT_STICKY
+    }
+
+    private fun applyUpdate(bookTitle: String, chapterTitle: String) {
+        currentBook = bookTitle
+        currentChapter = chapterTitle
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIFICATION_ID, buildNotification())
+        } catch (e: Exception) {
+        }
+        updateMediaSession()
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT < 26) {
+            return
+        }
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(CHANNEL_ID, "听书播放", NotificationManager.IMPORTANCE_LOW)
+            channel.setDescription("听书后台播放状态与停止控制")
+            channel.setSound(null, null)
+            nm.createNotificationChannel(channel)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun pendingIntentFlags(): Int {
+        return if (Build.VERSION.SDK_INT >= 23) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val contentIntent = if (launchIntent != null) {
+            PendingIntent.getActivity(this, 0, launchIntent, pendingIntentFlags())
+        } else {
+            PendingIntent.getService(this, 0, Intent(this, TtsForegroundService::class.java).setAction(ACTION_START), pendingIntentFlags())
+        }
+        val stopIntent = Intent(this, TtsForegroundService::class.java).setAction(ACTION_STOP)
+        val stopPending = PendingIntent.getService(this, 1, stopIntent, pendingIntentFlags())
+        val builder: Notification.Builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
+        val title = if (currentBook.isNotEmpty()) currentBook else "正在听书"
+        val text = if (currentChapter.isNotEmpty()) currentChapter else "听书播放中"
+        builder.setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setContentIntent(contentIntent)
+            .addAction(android.R.drawable.ic_media_pause, "停止", stopPending)
+        return builder.build()
+    }
+
+    private fun setupMediaSession() {
+        if (mediaSession != null) {
+            updateMediaSession()
+            return
+        }
+        try {
+            val session = MediaSession(this, "wz-tts")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onStop() {
+                    TtsNative.handleNotificationStop()
+                }
+
+                override fun onPause() {
+                    TtsNative.handleNotificationStop()
+                }
+            })
+            mediaSession = session
+            updateMediaSession()
+            session.isActive = true
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun updateMediaSession() {
+        val session = mediaSession ?: return
+        try {
+            val title = if (currentBook.isNotEmpty()) currentBook else "听书"
+            val artist = if (currentChapter.isNotEmpty()) currentChapter else ""
+            val metadata = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                .build()
+            session.setMetadata(metadata)
+            val state = PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_STOP or PlaybackState.ACTION_PAUSE)
+                .setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                .build()
+            session.setPlaybackState(state)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                stopForeground(true)
+            }
+        } catch (e: Exception) {
+        }
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(NOTIFICATION_ID)
+        } catch (e: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        instance = null
+        val session = mediaSession
+        mediaSession = null
+        if (session != null) {
+            try {
+                session.isActive = false
+                session.release()
+            } catch (e: Exception) {
+            }
+        }
+        stopForegroundCompat()
+        if (!suppressLost) {
+            TtsNative.handleServiceLost()
+        }
+        suppressLost = false
+        super.onDestroy()
+    }
+}

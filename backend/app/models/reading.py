@@ -201,7 +201,7 @@ class ReadingSession(Base):
         nullable=False,
         default="txt",
         server_default="txt",
-        comment="阅读器类型 txt / pdf / epub / md / docx / mobi / azw3",
+        comment="阅读来源 txt / pdf / epub / md / docx / mobi / azw3 / listen（听书）",
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, comment="会话起算时刻（客户端本地时刻）"

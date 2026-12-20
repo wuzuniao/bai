@@ -1,0 +1,297 @@
+/**
+ * wz-tts — Web（H5）端实现：Web Speech API（speechSynthesis）
+ * --------------------------------------------------------------------------
+ * 职责：浏览器端免费语音合成（无网络密钥/无后端），与 App 三端同契约（事件串协议见根 index.uts）。
+ * 约束：
+ *   - 仅前台可用：浏览器切后台/锁屏会挂起 speechSynthesis，页面层负责隐藏即停止听书并结算；
+ *   - 有 onboundary 的浏览器按词边界回传 range（charLength 缺失按 1 字兜底）；无 boundary 由页面控制器定时估算；
+ *   - 语音列表异步加载（voiceschanged），每次朗读前取一次并按 zh 前缀选择中文音色，缺失时仅设 lang=zh-CN 交给浏览器兜底；
+ *   - stopTts 用会话代次作废旧语音的 onend/onerror/onboundary 回调，避免停止后误推进队列。
+ */
+
+/** 待播片段（章标题用于更新媒体信息，Web 端无锁屏控制，保留结构对齐） */
+type TtsSegment = {
+	id: string
+	text: string
+	title: string
+}
+
+/** 平台边界：浏览器 speechSynthesis / SpeechSynthesisUtterance 无跨端类型，统一 any 收窄 */
+function globalObj(): any {
+	return globalThis as any
+}
+
+function synthOf(): any {
+	try {
+		const g = globalObj()
+		const s = g.speechSynthesis
+		return s == null ? null : s
+	} catch (e) {
+		return null
+	}
+}
+
+function nowMs(): number {
+	return Date.now()
+}
+
+let listener: ((event: string) => void) | null = null
+let queue: TtsSegment[] = []
+let currentId: string = ''
+let currentUtterance: any = null
+let speaking: boolean = false
+let engineReady: boolean = false
+let rateValue: number = 1.0
+let pitchValue: number = 1.0
+let status: string = 'idle'
+let rangeStart: number = 0
+let rangeEnd: number = 0
+let stoppedAtMs: number = 0
+let stopReason: string = ''
+let session: number = 0
+let bookTitle: string = ''
+let chapterTitle: string = ''
+
+function emit(event: string): void {
+	const l = listener
+	if (l != null) {
+		l(event)
+	}
+}
+
+function pickZhVoice(synth: any): any {
+	let voices: any[] = []
+	try {
+		const list = synth.getVoices()
+		if (list != null) {
+			voices = list as any[]
+		}
+	} catch (e) {
+		return null
+	}
+	let fallback: any = null
+	for (let i = 0; i < voices.length; i++) {
+		const v = voices[i]
+		const lang = v != null && v.lang != null ? `${v.lang}` : ''
+		if (lang.indexOf('zh-CN') == 0 || lang.indexOf('zh_CN') == 0 || lang == 'zh') {
+			return v
+		}
+		if (fallback == null && (lang.indexOf('zh') == 0 || lang.indexOf('cmn') == 0)) {
+			fallback = v
+		}
+	}
+	return fallback
+}
+
+function finishDrained(): void {
+	status = 'drained'
+	stoppedAtMs = nowMs()
+	stopReason = 'complete'
+	emit('drained')
+}
+
+/** 开启下一段朗读（串行：上一段 onend/onerror 后才推进） */
+function startNext(): void {
+	if (speaking || currentId.length > 0) {
+		return
+	}
+	if (queue.length == 0) {
+		return
+	}
+	const synth = synthOf()
+	if (synth == null) {
+		emit('error||nospeech')
+		return
+	}
+	const seg = queue.shift()!
+	const segId = seg.id
+	const mySession = session
+	let u: any = null
+	try {
+		const g = globalObj()
+		const Ctor = g.SpeechSynthesisUtterance
+		if (Ctor == null) {
+			emit('error|' + segId + '|nospeech')
+			return
+		}
+		u = new Ctor(seg.text)
+	} catch (e) {
+		emit('error|' + segId + '|createspeech')
+		return
+	}
+	speaking = true
+	currentId = segId
+	currentUtterance = u
+	status = 'speaking'
+	rangeStart = 0
+	rangeEnd = 0
+	stoppedAtMs = 0
+	stopReason = ''
+	if (seg.title.length > 0) {
+		chapterTitle = seg.title
+	}
+	u.lang = 'zh-CN'
+	const voice = pickZhVoice(synth)
+	if (voice != null) {
+		u.voice = voice
+	}
+	u.rate = rateValue
+	u.pitch = pitchValue
+	u.onstart = (_e: any): void => {
+		if (mySession != session || currentId != segId) {
+			return
+		}
+		rangeStart = 0
+		rangeEnd = 0
+		emit('start|' + segId)
+	}
+	u.onboundary = (e: any): void => {
+		if (mySession != session || currentId != segId) {
+			return
+		}
+		if (e == null || e.charIndex == null) {
+			return
+		}
+		const ci = parseInt(`${e.charIndex}`)
+		if (isNaN(ci)) {
+			return
+		}
+		let cl = 1
+		if (e.charLength != null) {
+			const parsed = parseInt(`${e.charLength}`)
+			if (!isNaN(parsed) && parsed > 0) {
+				cl = parsed
+			}
+		}
+		if (ci < 0) {
+			return
+		}
+		rangeStart = ci
+		rangeEnd = ci + cl
+		emit('range|' + segId + '|' + ci + '|' + (ci + cl))
+	}
+	u.onend = (): void => {
+		if (mySession != session || currentId != segId) {
+			return
+		}
+		emit('done|' + segId)
+		speaking = false
+		currentId = ''
+		currentUtterance = null
+		rangeStart = 0
+		rangeEnd = 0
+		if (queue.length > 0) {
+			startNext()
+		} else {
+			finishDrained()
+		}
+	}
+	u.onerror = (e: any): void => {
+		if (mySession != session || currentId != segId) {
+			return
+		}
+		let code = 'speech'
+		if (e != null && e.error != null) {
+			code = `${e.error}`
+		}
+		if (code == 'interrupted' || code == 'canceled') {
+			return
+		}
+		emit('error|' + segId + '|' + code)
+		speaking = false
+		currentId = ''
+		currentUtterance = null
+		queue = []
+		status = 'error'
+		stoppedAtMs = nowMs()
+		stopReason = code
+	}
+	try {
+		synth.speak(u)
+	} catch (e) {
+		if (mySession == session && currentId == segId) {
+			speaking = false
+			currentId = ''
+			currentUtterance = null
+			emit('error|' + segId + '|speakthrow')
+		}
+	}
+}
+
+export function onTtsEvent(callback: (event: string) => void): void {
+	listener = callback
+}
+
+export function initTts(rate: number, pitch: number): void {
+	if (rate > 0) {
+		rateValue = rate
+	}
+	if (pitch > 0) {
+		pitchValue = pitch
+	}
+	if (engineReady) {
+		return
+	}
+	const synth = synthOf()
+	const g = globalObj()
+	if (synth == null || g.SpeechSynthesisUtterance == null) {
+		status = 'error'
+		stopReason = 'nospeech'
+		emit('initfail|nospeech')
+		return
+	}
+	engineReady = true
+	status = 'idle'
+	emit('ready')
+	if (queue.length > 0) {
+		startNext()
+	}
+}
+
+export function setMeta(bookTitleValue: string, chapterTitleValue: string): void {
+	bookTitle = bookTitleValue
+	chapterTitle = chapterTitleValue
+}
+
+export function enqueue(id: string, text: string, title: string): void {
+	if (text.length == 0) {
+		return
+	}
+	queue.push({ id: id, text: text, title: title } as TtsSegment)
+	if (engineReady && !speaking && currentId.length == 0 && status != 'stopped' && status != 'error') {
+		startNext()
+	}
+}
+
+export function stopTts(): void {
+	session++
+	queue = []
+	speaking = false
+	currentId = ''
+	rangeStart = 0
+	rangeEnd = 0
+	status = 'idle'
+	stoppedAtMs = 0
+	stopReason = ''
+	const u = currentUtterance
+	currentUtterance = null
+	const synth = synthOf()
+	if (u != null && synth != null) {
+		try {
+			synth.cancel()
+		} catch (e) {
+			// 忽略取消失败（浏览器未在朗读时 cancel 为无操作）
+		}
+	}
+}
+
+export function releaseTts(): void {
+	stopTts()
+	engineReady = false
+	listener = null
+}
+
+export function getTtsState(): string {
+	const remaining = queue.length + (currentId.length > 0 ? 1 : 0)
+	return status + '|' + currentId + '|' + rangeStart + '|' + rangeEnd + '|' + remaining + '|' + stoppedAtMs + '|' + stopReason
+}

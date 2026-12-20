@@ -1,0 +1,59 @@
+/**
+ * wz-tts — 未适配端兜底实现（微信小程序等）
+ * --------------------------------------------------------------------------
+ * 流程：initTts 不回传 ready；读取页在微信端保持现有占位提示、不调用本插件。
+ * 若被误调用：initTts 立即回传 initfail|unsupported，调用方可按“不支持”停止听书。
+ *
+ * 对外契约（桌面端 / App 三端同名同参）：
+ *   onTtsEvent(callback)            注册持续事件回调（方法名 on 开头且单回调参数，框架保活）
+ *   initTts(rate, pitch)            初始化引擎（异步就绪经事件 ready / initfail / langmissing 通知）
+ *   setMeta(bookTitle, chapterTitle) 设置媒体展示标题（通知/锁屏）
+ *   enqueue(id, text, chapterTitle) 追加待播片段（原生/端侧队列串行播放）
+ *   stopTts()                       停止当前并清空队列
+ *   releaseTts()                    停止并释放引擎
+ *   getTtsState()                   返回状态串：status|currentId|rangeStart|rangeEnd|queueRemaining|stoppedAtMs|stopReason
+ *
+ * 事件串协议：
+ *   ready
+ *   initfail|code
+ *   langmissing|code
+ *   start|id
+ *   range|id|start|end          （end 为独占端点，相对该片段文本）
+ *   done|id
+ *   drained
+ *   nativeStop|reason|stoppedAtMs
+ *   error|id|message
+ */
+let listener: ((event: string) => void) | null = null
+
+function emit(event: string): void {
+	const l = listener
+	if (l != null) {
+		l(event)
+	}
+}
+
+export function onTtsEvent(callback: (event: string) => void): void {
+	listener = callback
+}
+
+export function initTts(_rate: number, _pitch: number): void {
+	emit('initfail|unsupported')
+}
+
+export function setMeta(_bookTitle: string, _chapterTitle: string): void {
+}
+
+export function enqueue(_id: string, _text: string, _chapterTitle: string): void {
+}
+
+export function stopTts(): void {
+}
+
+export function releaseTts(): void {
+	listener = null
+}
+
+export function getTtsState(): string {
+	return 'idle||||0|0|unsupported'
+}

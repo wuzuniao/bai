@@ -40,7 +40,9 @@ const zh = new Map<string, string>([
 	['dict.examples', '例句'],
 	['dict.quotes', '书证'],
 	['dict.synonyms', '近义'],
-	['dict.antonyms', '反义']
+	['dict.antonyms', '反义'],
+	['dict.speakUnsupported', '当前端暂不支持语音播放'],
+	['dict.speakFail', '语音播放失败，请重试']
 ])
 
 const en = new Map<string, string>([
@@ -79,7 +81,9 @@ const en = new Map<string, string>([
 	['dict.examples', 'Examples'],
 	['dict.quotes', 'Citations'],
 	['dict.synonyms', 'Synonyms'],
-	['dict.antonyms', 'Antonyms']
+	['dict.antonyms', 'Antonyms'],
+	['dict.speakUnsupported', 'Voice playback is not supported on this platform'],
+	['dict.speakFail', 'Voice playback failed, please retry']
 ])
 
 registerDict(zh, en)

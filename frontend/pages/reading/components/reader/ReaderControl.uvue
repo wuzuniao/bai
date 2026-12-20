@@ -70,14 +70,15 @@
 			</view>
 		</view>
 		<!-- 听书悬浮球（Stitch: 纯色底圆，无描边阴影；独立 fixed 悬浮于底部控制栏上方一点，不随面板卡片——
-		     呼出态且设置/抽屉未展开时显示；底色/文字色随日夜主题反相） -->
+		     未听书时呼出态且设置/抽屉未展开才显示；听书态常显（保证随时可点“停”，压在控制面板之上）；
+		     底色/文字色随日夜主题反相，听/停文案随 listening 切换） -->
 		<view
-			v-if="visible && !settingsOpen && !drawerOpen"
+			v-if="listening || (visible && !settingsOpen && !drawerOpen)"
 			class="listen-btn"
 			:style="'background-color:' + theme.listenBallBg + ';' + listenBtnStyle"
 			@click="onListen"
 		>
-			<text class="listen-text" :style="'color:' + theme.listenBallText + ';' + listenTextStyle">{{ t('readercomp.listen') }}</text>
+			<text class="listen-text" :style="'color:' + theme.listenBallText + ';' + listenTextStyle">{{ listening ? t('readercomp.stop') : t('readercomp.listen') }}</text>
 		</view>
 	</view>
 </template>
@@ -116,6 +117,8 @@
 		settingsOpen: boolean
 		/** 目录抽屉打开（抽屉打开时底栏保持显示） */
 		drawerOpen: boolean
+		/** 听书态（听/停文案切换；听书态听书球常显，不受控制栏呼出/设置/抽屉状态影响） */
+		listening: boolean
 		/** 顶部导航书名 */
 		bookTitle: string
 		/** 当前书籍云端 id（书签面板按其变化重载缓存；0=未锁定） */
@@ -371,6 +374,8 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
+		/* 听书态常显：压在顶部菜单(40)/底部控制面板(30)之上，设置/抽屉展开时仍可点“停” */
+		z-index: 45;
 	}
 
 	/* 「听」字用宋体栈（思源宋体优先、回落标准宋体）：App 端 font-family 不支持逗号回退栈、

@@ -1,0 +1,70 @@
+/**
+ * 听书计时器（独立于普通阅读钟）
+ * --------------------------------------------------------------------------
+ * 口径：
+ *   - 听书按实际挂钟时间计入阅读时长（不受普通阅读 10 分钟无操作截断约束）；
+ *   - 复用现有 addReadingSession(bookId, 'listen', startMs, endMs, quiet) 上报链路（本地镜像 + 云端分钟 +
+ *     会话流水 + 响应触发阅读档位自动领取；source='listen' 与普通阅读 txt 区分，供统计页周粒度绘制更淡横条）；
+ *   - 整分钟切片上报：每次 flush 只报已满整分钟的部分并把余数留到下次，避免频繁 flush 丢秒级余量；
+ *   - 检查点由页面心跳（每 60s 检查、累计满 5 分钟 flush 一次）与生命周期事件（隐藏/显示/停止/卸载）触发。
+ */
+import type { ListenClock } from './ttsDefs.ts'
+import { addReadingSession } from './books.uts'
+
+/** 听书流水来源标记（与普通阅读 txt 区分：统计页周粒度按此把听书时长横条画得更淡） */
+const LISTEN_SOURCE = 'listen'
+
+/** 心跳 flush 间隔：累计听书满 5 分钟做一次整分钟切片上报（兼顾奖励及时性与请求频次） */
+const LISTEN_FLUSH_INTERVAL_MS = 5 * 60 * 1000
+
+/** 创建听书计时器（页面持有单例；start 时重置记账起点） */
+export function createListenClock() : ListenClock {
+	let active = false
+	let bookId = 0
+	let startedAtMs = 0
+	let flushedUntilMs = 0
+
+	/** 把 [flushedUntilMs, endMs] 内的整分钟切片上报，余数保留；返回本次上报分钟数 */
+	function flushTo(endMs: number, quiet: boolean) : number {
+		if (!active) {
+			return 0
+		}
+		const end = endMs > flushedUntilMs ? endMs : flushedUntilMs
+		const mins = Math.floor((end - flushedUntilMs) / 60000)
+		if (mins <= 0) {
+			return 0
+		}
+		const segStart = flushedUntilMs
+		const segEnd = flushedUntilMs + mins * 60000
+		// 先推进游标再上报：addReadingSession 内部异常不影响后续记账；source 用 listen 供统计页区分听书
+		flushedUntilMs = segEnd
+		addReadingSession(bookId, LISTEN_SOURCE, segStart, segEnd, quiet)
+		return mins
+	}
+
+	return {
+		start: (bid: number) : void => {
+			const now = Date.now()
+			if (active) {
+				flushTo(now, false)
+			}
+			bookId = bid
+			startedAtMs = now
+			flushedUntilMs = now
+			active = true
+		},
+		isActive: () : boolean => active,
+		isFlushDue: (nowMs: number) : boolean => active && nowMs - flushedUntilMs >= LISTEN_FLUSH_INTERVAL_MS,
+		flushedUntilMs: () : number => flushedUntilMs,
+		checkpoint: (nowMs: number, quiet: boolean) : number => flushTo(nowMs, quiet),
+		finish: (endMs: number, quiet: boolean) : number => {
+			if (!active) {
+				return 0
+			}
+			const mins = flushTo(endMs, quiet)
+			active = false
+			startedAtMs = 0
+			return mins
+		}
+	} as ListenClock
+}

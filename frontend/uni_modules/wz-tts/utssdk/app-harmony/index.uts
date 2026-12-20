@@ -1,0 +1,880 @@
+/**
+ * wz-tts — 鸿蒙端实现（仅 APP-HARMONY）
+ * --------------------------------------------------------------------------
+ * 系统 Core Speech Kit textToSpeech（端侧免费）+ 本地音频文件缓存 + 长时任务后台播报：
+ *   - **本地音频缓存**：每段文本按「文本 + 语速 + 音调」生成缓存键，playType=0 仅合成取 PCM 分片
+ *     （onData 按 sequence 排序拼接），补 WAV 头写入 `filesDir/wz_tts_cache/<key>.wav`；
+ *     同一段内容再次播放直接用 AVPlayer 播放缓存文件，不再调用合成引擎；
+ *     缓存上限 32MB / 300 文件，超出按修改时间淘汰最旧文件；合成失败回退直接播报（无缓存）；
+ *   - 文件播放无逐字回调，字级进度由页面按文本估算兜底；回退直接播报时同样估算；
+ *   - createEngine extraParams 带 isBackStage: true；播放期间申请 AUDIO_PLAYBACK 长时任务与通知；
+ *   - 停止/错误/卸载时停引擎、停播放器并 stopBackgroundRunning，避免长时任务与通知残留；
+ *   - 长时任务与通知须在工程 module.json5 声明 KEEP_BACKGROUND_RUNNING + backgroundModes audioPlayback。
+ *
+ * 事件串协议见插件根 index.uts；状态字段读取走 getState（供回前台同步）。
+ */
+import { textToSpeech } from '@kit.CoreSpeechKit'
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
+import { wantAgent, WantAgent } from '@kit.AbilityKit'
+import { notificationManager } from '@kit.NotificationKit'
+import { fileIo as fs } from '@kit.CoreFileKit'
+import { media } from '@kit.MediaKit'
+
+type TtsSegment = {
+	id: string
+	text: string
+	title: string
+}
+
+const NOTIFICATION_ID = 4011
+const BUNDLE_NAME = 'com.wuzuniao.bai'
+const ABILITY_NAME = 'EntryAbility'
+const CACHE_DIR_NAME = 'wz_tts_cache'
+const CACHE_MAX_BYTES = 32 * 1024 * 1024
+const CACHE_MAX_FILES = 300
+// PCM 输出格式默认值（16k / 16bit / 单声道）；实际以 onStart 的 StartResponse 回传为准
+const WAV_DEFAULT_SAMPLE_RATE = 16000
+const WAV_DEFAULT_BITS = 16
+const WAV_DEFAULT_CHANNELS = 1
+
+let listener: ((event: string) => void) | null = null
+let engine: textToSpeech.TextToSpeechEngine | null = null
+let engineReady = false
+let initStarted = false
+let queue: TtsSegment[] = []
+let current: TtsSegment | null = null
+let currentId = ''
+let status = 'idle'
+let rangeStart = 0
+let rangeEnd = 0
+let stoppedAtMs = 0
+let stopReason = ''
+let bookTitle = ''
+let chapterTitle = ''
+let rateValue = 1.0
+let pitchValue = 1.0
+let backgroundActive = false
+let cacheDirPath = ''
+let wavSampleRate = WAV_DEFAULT_SAMPLE_RATE
+let wavBits = WAV_DEFAULT_BITS
+let wavChannels = WAV_DEFAULT_CHANNELS
+
+// 合成/播放状态
+let requestSeq = 0
+let currentRequestId = ''
+let synthMode = false
+let synthChunks: Map<number, ArrayBuffer> = new Map<number, ArrayBuffer>()
+let audioPlayer: media.AVPlayer | null = null
+let playerFd = -1
+let generating = false
+let directMode = false
+
+function emit(event: string): void {
+	const l = listener
+	if (l != null) {
+		l(event)
+	}
+}
+
+/** 缓存键：文本 + 语速 + 音调（双多项式哈希拼接，避免不同文本撞键；语速/音调用完整精度防撞键） */
+function cacheKey(text: string): string {
+	const input = 'v1|' + rateValue.toString() + '|' + pitchValue.toString() + '|' + text
+	let h1 = 5381
+	let h2 = 52711
+	for (let i = 0; i < input.length; i++) {
+		const c = input.charCodeAt(i)
+		h1 = (h1 * 33 + c) % 4294967291
+		h2 = (h2 * 37 + c + i) % 4294967279
+	}
+	return h1.toString() + '_' + h2.toString()
+}
+
+function ensureCacheDir(): string {
+	if (cacheDirPath.length > 0) {
+		return cacheDirPath
+	}
+	try {
+		const ctx = UTSHarmony.getUIAbilityContext()
+		const dir = ctx.filesDir + '/' + CACHE_DIR_NAME
+		try {
+			fs.mkdirSync(dir, true)
+		} catch (e) {
+		}
+		cacheDirPath = dir
+	} catch (e) {
+		cacheDirPath = ''
+	}
+	return cacheDirPath
+}
+
+/** 缓存容量治理：超出文件数/总字节上限时按修改时间删除最旧缓存（不删当前文件） */
+function cleanupCache(keepPath: string): void {
+	const dir = ensureCacheDir()
+	if (dir.length == 0) {
+		return
+	}
+	try {
+		const names = fs.listFileSync(dir)
+		const items: string[] = []
+		const times: number[] = []
+		const sizes: number[] = []
+		let total = 0
+		for (let i = 0; i < names.length; i++) {
+			const name = names[i]
+			if (!name.endsWith('.wav')) {
+				continue
+			}
+			const p = dir + '/' + name
+			try {
+				const st = fs.statSync(p)
+				items.push(p)
+				times.push(st.mtime)
+				sizes.push(st.size)
+				total += st.size
+			} catch (e) {
+			}
+		}
+		let count = items.length
+		if (count <= CACHE_MAX_FILES && total <= CACHE_MAX_BYTES) {
+			return
+		}
+		// 简单选择排序（缓存文件数量有限）：按修改时间升序逐个淘汰
+		for (let i = 0; i < items.length; i++) {
+			if (count <= CACHE_MAX_FILES && total <= CACHE_MAX_BYTES) {
+				break
+			}
+			let oldest = -1
+			let oldestTime = 0
+			for (let j = i; j < items.length; j++) {
+				if (times[j] < 0) {
+					continue
+				}
+				if (oldest < 0 || times[j] < oldestTime) {
+					oldest = j
+					oldestTime = times[j]
+				}
+			}
+			if (oldest < 0) {
+				break
+			}
+			times[oldest] = -1
+			const p = items[oldest]
+			if (p == keepPath) {
+				continue
+			}
+			try {
+				fs.unlinkSync(p)
+				count--
+				total -= sizes[oldest]
+			} catch (e) {
+			}
+		}
+	} catch (e) {
+	}
+}
+
+function writeAscii(dst: Uint8Array, off: number, text: string): void {
+	for (let i = 0; i < text.length; i++) {
+		dst[off + i] = text.charCodeAt(i) & 0xff
+	}
+}
+
+function writeU16(dst: Uint8Array, off: number, v: number): void {
+	dst[off] = v & 0xff
+	dst[off + 1] = (v >> 8) & 0xff
+}
+
+function writeU32(dst: Uint8Array, off: number, v: number): void {
+	dst[off] = v & 0xff
+	dst[off + 1] = (v >> 8) & 0xff
+	dst[off + 2] = (v >> 16) & 0xff
+	dst[off + 3] = (v >> 24) & 0xff
+}
+
+/** PCM 拼接为带 WAV 头的缓冲区 */
+function buildWav(pcm: ArrayBuffer): ArrayBuffer {
+	const dataLen = pcm.byteLength
+	const total = 44 + dataLen
+	const buf = new ArrayBuffer(total)
+	const dst = new Uint8Array(buf)
+	const bytesPerSample = wavBits / 8
+	writeAscii(dst, 0, 'RIFF')
+	writeU32(dst, 4, 36 + dataLen)
+	writeAscii(dst, 8, 'WAVE')
+	writeAscii(dst, 12, 'fmt ')
+	writeU32(dst, 16, 16)
+	writeU16(dst, 20, 1)
+	writeU16(dst, 22, wavChannels)
+	writeU32(dst, 24, wavSampleRate)
+	writeU32(dst, 28, wavSampleRate * wavChannels * bytesPerSample)
+	writeU16(dst, 32, wavChannels * bytesPerSample)
+	writeU16(dst, 34, wavBits)
+	writeAscii(dst, 36, 'data')
+	writeU32(dst, 40, dataLen)
+	const src = new Uint8Array(pcm)
+	dst.set(src, 44)
+	return buf
+}
+
+/** 拼接 onData 分片（按 sequence 升序并要求序号连续，防止乱序导致音频错位） */
+function mergeChunks(): ArrayBuffer | null {
+	if (synthChunks.size == 0) {
+		return null
+	}
+	const seqs: number[] = []
+	synthChunks.forEach((_v: ArrayBuffer, k: number) => {
+		seqs.push(k)
+	})
+	seqs.sort((a: number, b: number): number => a - b)
+	let total = 0
+	for (let i = 0; i < seqs.length; i++) {
+		if (seqs[i] != i) {
+			return null
+		}
+		const chunk = synthChunks.get(seqs[i])
+		if (chunk == null) {
+			return null
+		}
+		total += chunk.byteLength
+	}
+	const merged = new Uint8Array(total)
+	let offset = 0
+	for (let i = 0; i < seqs.length; i++) {
+		const chunk = synthChunks.get(seqs[i])
+		if (chunk == null) {
+			return null
+		}
+		merged.set(new Uint8Array(chunk), offset)
+		offset += chunk.byteLength
+	}
+	return merged.buffer
+}
+
+/** 先写临时文件再原子改名，避免异常退出留下的半截 wav 被当作有效缓存 */
+function writeCacheFile(path: string, wav: ArrayBuffer, requestId: string): boolean {
+	const tmp = path + '.' + requestId + '.tmp'
+	let fd = -1
+	try {
+		const file = fs.openSync(tmp, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC)
+		fd = file.fd
+		fs.writeSync(fd, wav)
+		fs.closeSync(fd)
+		fd = -1
+		try {
+			fs.unlinkSync(path)
+		} catch (e) {
+		}
+		fs.renameSync(tmp, path)
+		return true
+	} catch (e) {
+		if (fd >= 0) {
+			try {
+				fs.closeSync(fd)
+			} catch (e2) {
+			}
+		}
+		try {
+			fs.unlinkSync(tmp)
+		} catch (e2) {
+		}
+		return false
+	}
+}
+
+function closeFd(fd: number): void {
+	if (fd >= 0) {
+		try {
+			fs.closeSync(fd)
+		} catch (e) {
+		}
+	}
+}
+
+function releasePlayer(): void {
+	const p = audioPlayer
+	audioPlayer = null
+	const fd = playerFd
+	playerFd = -1
+	if (p == null) {
+		closeFd(fd)
+		return
+	}
+	try {
+		p.off('stateChange')
+	} catch (e) {
+	}
+	try {
+		p.off('error')
+	} catch (e) {
+	}
+	try {
+		// fd 必须保持打开到播放器释放（url 仅在 prepare 阶段才真正读取），释放完成后再关闭
+		p.release().then((_v: void) => {
+			closeFd(fd)
+		}, (_e: any) => {
+			closeFd(fd)
+		})
+	} catch (e) {
+		closeFd(fd)
+	}
+}
+
+/** 播放缓存 wav 文件（AVPlayer）；播放开始才派发 start 事件 */
+function playFile(path: string, segId: string): void {
+	releasePlayer()
+	try {
+		const file = fs.openSync(path, fs.OpenMode.READ_ONLY)
+		playerFd = file.fd
+		const fdPath = 'fd://' + file.fd
+		media.createAVPlayer().then((p: media.AVPlayer) => {
+			if (currentId != segId || status != 'speaking') {
+				try {
+					p.release().then((_v: void) => {
+					}, (_e: any) => {
+					})
+				} catch (e) {
+				}
+				return
+			}
+			audioPlayer = p
+			p.on('stateChange', (state: string) => {
+				if (currentId != segId) {
+					return
+				}
+				if (state == 'initialized') {
+					p.prepare().then((_v: void) => {
+					}, (_e: any) => {
+						if (currentId == segId) {
+							handleError('play_failed')
+						}
+					})
+				} else if (state == 'prepared') {
+					p.play().then((_v: void) => {
+					}, (_e: any) => {
+						if (currentId == segId) {
+							handleError('play_failed')
+						}
+					})
+				} else if (state == 'playing') {
+					rangeStart = 0
+					rangeEnd = 0
+					emit('start|' + segId)
+				} else if (state == 'completed') {
+					emit('done|' + segId)
+					releasePlayer()
+					current = null
+					currentId = ''
+					rangeStart = 0
+					rangeEnd = 0
+					if (queue.length > 0) {
+						startNext()
+					} else {
+						finishDrained()
+					}
+				} else if (state == 'error') {
+					handleError('play_failed')
+				}
+			})
+			p.on('error', (_err: any) => {
+				if (currentId == segId) {
+					handleError('play_failed')
+				}
+			})
+			try {
+				p.url = fdPath
+			} catch (e) {
+				if (currentId == segId) {
+					handleError('play_failed')
+				}
+			}
+		}, (_e: any) => {
+			if (currentId == segId) {
+				handleError('play_failed')
+			}
+		})
+	} catch (e) {
+		if (currentId == segId) {
+			handleError('play_failed')
+		}
+	}
+}
+
+function startBackground(): void {
+	if (backgroundActive) {
+		publishNotification()
+		return
+	}
+	backgroundActive = true
+	publishNotification()
+	try {
+		const ctx = UTSHarmony.getUIAbilityContext()
+		const wantInfo: wantAgent.WantAgentInfo = {
+			wants: [{
+				bundleName: BUNDLE_NAME,
+				abilityName: ABILITY_NAME
+			}],
+			actionType: wantAgent.OperationType.START_ABILITY,
+			requestCode: 0,
+			wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+		}
+		wantAgent.getWantAgent(wantInfo).then((agent: WantAgent) => {
+			try {
+				backgroundTaskManager.startBackgroundRunning(ctx, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent).then((_v: void) => {
+				}, (_e: any) => {
+					backgroundActive = false
+				})
+			} catch (e) {
+				backgroundActive = false
+			}
+		}, (_e: any) => {
+			backgroundActive = false
+		})
+	} catch (e) {
+		backgroundActive = false
+	}
+}
+
+function stopBackground(): void {
+	if (!backgroundActive) {
+		return
+	}
+	backgroundActive = false
+	try {
+		const ctx = UTSHarmony.getUIAbilityContext()
+		backgroundTaskManager.stopBackgroundRunning(ctx).then((_v: void) => {
+		}, (_e: any) => {
+		})
+	} catch (e) {
+	}
+	try {
+		notificationManager.cancel(NOTIFICATION_ID).then((_v: void) => {
+		}, (_e: any) => {
+		})
+	} catch (e) {
+	}
+}
+
+function publishNotification(): void {
+	try {
+		const req: notificationManager.NotificationRequest = {
+			id: NOTIFICATION_ID,
+			content: {
+				notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+				normal: {
+					title: bookTitle.length > 0 ? bookTitle : '正在听书',
+					text: chapterTitle.length > 0 ? chapterTitle : '听书播放中',
+					additionalText: ''
+				}
+			}
+		}
+		notificationManager.publish(req).then((_v: void) => {
+		}, (_e: any) => {
+		})
+	} catch (e) {
+	}
+}
+
+function finishDrained(): void {
+	releasePlayer()
+	current = null
+	currentId = ''
+	rangeStart = 0
+	rangeEnd = 0
+	status = 'drained'
+	stoppedAtMs = Date.now()
+	stopReason = 'complete'
+	stopBackground()
+	emit('drained')
+}
+
+function handleError(code: string): void {
+	const errId = currentId
+	const eng = engine
+	generating = false
+	synthMode = false
+	directMode = false
+	currentRequestId = ''
+	synthChunks.clear()
+	releasePlayer()
+	queue = []
+	current = null
+	currentId = ''
+	rangeStart = 0
+	rangeEnd = 0
+	status = 'error'
+	stoppedAtMs = Date.now()
+	stopReason = code
+	if (eng != null) {
+		try {
+			eng.stop()
+		} catch (e) {
+		}
+	}
+	stopBackground()
+	emit('error|' + errId + '|' + code)
+}
+
+/** 合成完成：拼接 PCM → 写 WAV 缓存文件 → 播放缓存文件；失败回退直接播报 */
+function saveSynthAndPlay(): void {
+	const seg = current
+	if (seg == null) {
+		return
+	}
+	const wav = mergeChunks()
+	synthChunks.clear()
+	const dir = ensureCacheDir()
+	const path = dir + '/' + cacheKey(seg.text) + '.wav'
+	const reqId = currentRequestId
+	currentRequestId = ''
+	let ok = false
+	if (wav != null && wav.byteLength > 0 && dir.length > 0) {
+		ok = writeCacheFile(path, buildWav(wav), reqId)
+	}
+	synthMode = false
+	if (!ok) {
+		// 写缓存失败：回退直接播报（无缓存）
+		startDirectSpeak(seg)
+		return
+	}
+	cleanupCache(path)
+	playFile(path, seg.id)
+}
+
+/** 直接播报（playType=1）：仅在写缓存失败时回退使用 */
+function startDirectSpeak(seg: TtsSegment): void {
+	const eng = engine
+	if (!engineReady || eng == null) {
+		return
+	}
+	directMode = true
+	synthMode = false
+	currentRequestId = 'wztts_' + requestSeq.toString()
+	requestSeq++
+	const extra: Record<string, Object> = {
+		'queueMode': 0,
+		'speed': rateValue,
+		'volume': 2,
+		'pitch': pitchValue,
+		'languageContext': 'zh-CN',
+		'audioType': 'pcm',
+		'playType': 1
+	}
+	const params: textToSpeech.SpeakParams = {
+		requestId: currentRequestId,
+		extraParams: extra
+	}
+	try {
+		eng.speak(seg.text, params)
+	} catch (e) {
+		handleError('speak_failed')
+	}
+}
+
+/** 合成到文件（playType=0，仅返回 PCM 音频流不直接播报） */
+function startSynth(seg: TtsSegment): void {
+	const eng = engine
+	if (!engineReady || eng == null) {
+		return
+	}
+	synthMode = true
+	directMode = false
+	synthChunks.clear()
+	currentRequestId = 'wztts_' + requestSeq.toString()
+	requestSeq++
+	const extra: Record<string, Object> = {
+		'queueMode': 0,
+		'speed': rateValue,
+		'volume': 2,
+		'pitch': pitchValue,
+		'languageContext': 'zh-CN',
+		'audioType': 'pcm',
+		'playType': 0
+	}
+	const params: textToSpeech.SpeakParams = {
+		requestId: currentRequestId,
+		extraParams: extra
+	}
+	try {
+		eng.speak(seg.text, params)
+	} catch (e) {
+		handleError('speak_failed')
+	}
+}
+
+/** 取下一段：命中缓存文件直接播放；未命中合成写缓存再播放 */
+function startNext(): void {
+	if (current != null || generating) {
+		return
+	}
+	if (queue.length == 0) {
+		finishDrained()
+		return
+	}
+	if (!engineReady || engine == null) {
+		return
+	}
+	const seg = queue.shift()
+	if (seg == null) {
+		finishDrained()
+		return
+	}
+	current = seg
+	currentId = seg.id
+	synthMode = false
+	directMode = false
+	currentRequestId = ''
+	generating = false
+	rangeStart = 0
+	rangeEnd = 0
+	status = 'speaking'
+	stoppedAtMs = 0
+	stopReason = ''
+	if (seg.title.length > 0) {
+		chapterTitle = seg.title
+	}
+	startBackground()
+	const dir = ensureCacheDir()
+	if (dir.length > 0) {
+		const path = dir + '/' + cacheKey(seg.text) + '.wav'
+		try {
+			const st = fs.statSync(path)
+			if (st.size > 44) {
+				playFile(path, seg.id)
+				return
+			}
+		} catch (e) {
+			// 缓存不存在/不可读：继续合成
+		}
+	}
+	generating = true
+	startSynth(seg)
+}
+
+function clearPlaybackState(): void {
+	generating = false
+	synthMode = false
+	directMode = false
+	currentRequestId = ''
+	synthChunks.clear()
+	releasePlayer()
+	queue = []
+	current = null
+	currentId = ''
+	rangeStart = 0
+	rangeEnd = 0
+}
+
+function stopLocked(): void {
+	const eng = engine
+	clearPlaybackState()
+	status = 'idle'
+	stoppedAtMs = 0
+	stopReason = ''
+	if (eng != null) {
+		try {
+			eng.stop()
+		} catch (e) {
+		}
+	}
+	stopBackground()
+}
+
+function stopFromNative(reason: string): void {
+	if (status != 'speaking' && current == null && currentId.length == 0) {
+		return
+	}
+	const eng = engine
+	const ms = Date.now()
+	clearPlaybackState()
+	status = 'stopped'
+	stoppedAtMs = ms
+	stopReason = reason
+	if (eng != null) {
+		try {
+			eng.stop()
+		} catch (e) {
+		}
+	}
+	stopBackground()
+	emit('nativeStop|' + reason + '|' + ms)
+}
+
+export function onTtsEvent(callback: (event: string) => void): void {
+	listener = callback
+}
+
+export function initTts(rate: number, pitch: number): void {
+	if (rate > 0) {
+		rateValue = rate
+	}
+	if (pitch > 0) {
+		pitchValue = pitch
+	}
+	if (engine != null || initStarted) {
+		return
+	}
+	initStarted = true
+	ensureCacheDir()
+	const extra: Record<string, Object> = {
+		'style': 'interaction-broadcast',
+		'locate': 'CN',
+		'name': 'WzTtsEngine',
+		'isBackStage': true
+	}
+	const initParams: textToSpeech.CreateEngineParams = {
+		language: 'zh-CN',
+		person: 0,
+		online: 1,
+		extraParams: extra
+	}
+	textToSpeech.createEngine(initParams).then((eng: textToSpeech.TextToSpeechEngine) => {
+		engine = eng
+		engineReady = true
+		try {
+			// 必须带显式接口类型标注：否则 UTS 编译器生成 new UTSJSONObject(...)，无法传给 SpeakListener 形参
+			const speakListener: textToSpeech.SpeakListener = {
+				onStart: (requestId: string, response: textToSpeech.StartResponse) => {
+					if (response.sampleRate > 0) {
+						wavSampleRate = response.sampleRate
+					}
+					if (response.sampleBit > 0) {
+						wavBits = response.sampleBit
+					}
+					if (response.audioChannel > 0) {
+						wavChannels = response.audioChannel
+					}
+					// 合成到文件阶段不派发 start；直接播报回退（playType=1）在真正开播时派发
+					if (directMode && requestId == currentRequestId) {
+						rangeStart = 0
+						rangeEnd = 0
+						emit('start|' + currentId)
+					}
+				},
+				onData: (requestId: string, audio: ArrayBuffer, response: textToSpeech.SynthesisResponse) => {
+					if (!synthMode || requestId != currentRequestId) {
+						return
+					}
+					const seq = response.sequence
+					const copy = new Uint8Array(audio.byteLength)
+					copy.set(new Uint8Array(audio))
+					synthChunks.set(seq, copy.buffer)
+				},
+				onComplete: (requestId: string, response: textToSpeech.CompleteResponse) => {
+					if (requestId != currentRequestId) {
+						return
+					}
+					if (synthMode) {
+						// type=0 合成完成（playType=0 无播报阶段）
+						if (response.type != 0) {
+							return
+						}
+						generating = false
+						saveSynthAndPlay()
+						return
+					}
+					if (directMode) {
+						// type=1 播报完成
+						if (response.type != 1) {
+							return
+						}
+						const id = currentId
+						directMode = false
+						currentRequestId = ''
+						emit('done|' + id)
+						current = null
+						currentId = ''
+						rangeStart = 0
+						rangeEnd = 0
+						if (queue.length > 0) {
+							startNext()
+						} else {
+							finishDrained()
+						}
+					}
+				},
+				onStop: (_requestId: string, _response: textToSpeech.StopResponse) => {
+				},
+				onError: (requestId: string, errorCode: number, _message: string) => {
+					if (requestId != currentRequestId) {
+						return
+					}
+					if (synthMode) {
+						// 合成失败不直接中止会话：回退直接播报（本段无缓存）
+						const seg = current
+						generating = false
+						synthMode = false
+						synthChunks.clear()
+						currentRequestId = ''
+						if (seg != null) {
+							startDirectSpeak(seg)
+							return
+						}
+					}
+					handleError('tts_' + errorCode)
+				}
+			}
+			eng.setListener(speakListener)
+		} catch (e) {
+		}
+		status = 'idle'
+		emit('ready')
+		if (current == null && queue.length > 0) {
+			startNext()
+		}
+	}, (_e: any) => {
+		initStarted = false
+		status = 'error'
+		stopReason = 'init_failed'
+		emit('initfail|init_failed')
+	})
+}
+
+export function setMeta(bookTitleValue: string, chapterTitleValue: string): void {
+	bookTitle = bookTitleValue
+	chapterTitle = chapterTitleValue
+	if (backgroundActive) {
+		publishNotification()
+	}
+}
+
+export function enqueue(id: string, text: string, title: string): void {
+	if (text.length == 0) {
+		emit('done|' + id)
+		return
+	}
+	if (status == 'stopped' || status == 'error') {
+		return
+	}
+	queue.push({ id: id, text: text, title: title } as TtsSegment)
+	if (!engineReady) {
+		return
+	}
+	if (current == null) {
+		startNext()
+	} else if (!backgroundActive) {
+		startBackground()
+	}
+}
+
+export function stopTts(): void {
+	stopLocked()
+}
+
+export function releaseTts(): void {
+	stopLocked()
+	const eng = engine
+	engine = null
+	engineReady = false
+	initStarted = false
+	if (eng != null) {
+		try {
+			eng.shutdown()
+		} catch (e) {
+		}
+	}
+	listener = null
+}
+
+export function getTtsState(): string {
+	return status + '|' + currentId + '|' + rangeStart + '|' + rangeEnd + '|' + queue.length + '|' + stoppedAtMs + '|' + stopReason
+}

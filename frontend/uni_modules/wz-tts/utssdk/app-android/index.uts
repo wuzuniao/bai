@@ -1,0 +1,46 @@
+/**
+ * wz-tts — Android 端入口（仅 APP-ANDROID）
+ * --------------------------------------------------------------------------
+ * 能力全部内聚在混编 Kotlin（TtsNative.kt / TtsForegroundService）：
+ *   - Kotlin 包名 uts.wz.tts，按 UTS 原生混编文档显式 import；
+ *   - 持续事件回调经 onTtsEvent（方法名 on 开头且单回调参数，框架保活）注册并转交 Kotlin 持有；
+ *   - 权限/Service/ queries 声明见同目录 AndroidManifest.xml（需云打包/自定义基座生效）。
+ */
+import { TtsNative } from 'uts.wz.tts'
+
+let eventListener: ((event: string) => void) | null = null
+
+export function onTtsEvent(callback: (event: string) => void): void {
+	eventListener = callback
+	TtsNative.setListener((ev: string) : void => {
+		const l = eventListener
+		if (l != null) {
+			l(ev)
+		}
+	})
+}
+
+export function initTts(rate: number, pitch: number): void {
+	TtsNative.startEngine(rate, pitch)
+}
+
+export function setMeta(bookTitle: string, chapterTitle: string): void {
+	TtsNative.setMeta(bookTitle, chapterTitle)
+}
+
+export function enqueue(id: string, text: string, chapterTitle: string): void {
+	TtsNative.enqueue(id, text, chapterTitle)
+}
+
+export function stopTts(): void {
+	TtsNative.stopTts()
+}
+
+export function releaseTts(): void {
+	TtsNative.releaseTts()
+	eventListener = null
+}
+
+export function getTtsState(): string {
+	return TtsNative.getState()
+}

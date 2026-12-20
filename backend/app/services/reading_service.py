@@ -865,15 +865,17 @@ class ReadingService:
         return start, date(ny, nm, 1) - timedelta(days=1)
 
     @staticmethod
-    def _merge_minute_ranges(items: list[tuple[int, int]]) -> list[dict[str, int]]:
-        """同日阅读区间合并（重叠/首尾相接并入一段），输出 0-24 小时分钟刻度 [{start, end}]"""
-        merged: list[list[int]] = []
-        for s, e in sorted(items):
-            if merged and s <= merged[-1][1]:
+    def _merge_minute_ranges(items: list[tuple[int, int, bool]]) -> list[dict[str, Any]]:
+        """同日阅读区间合并（同来源且重叠/首尾相接并入一段），输出 0-24 小时分钟刻度
+        [{start, end, listen}]；listen=true 表示该段来自听书时钟（统计页周粒度画更淡）。"""
+        merged: list[list[Any]] = []
+        for s, e, is_listen in sorted(items, key=lambda item: (item[2], item[0])):
+            if merged and merged[-1][2] == is_listen and s <= merged[-1][1]:
                 merged[-1][1] = max(merged[-1][1], e)
             else:
-                merged.append([s, e])
-        return [{"start": s, "end": e} for s, e in merged]
+                merged.append([s, e, is_listen])
+        merged.sort(key=lambda m: (m[0], m[2]))
+        return [{"start": s, "end": e, "listen": bool(is_listen)} for s, e, is_listen in merged]
 
     async def get_report(
         self, db: AsyncSession, user_id: int, period: str, anchor: date
@@ -882,7 +884,8 @@ class ReadingService:
         阅读统计报告（周期 = week 本周 / month 本月 / year 本年，anchor 为周期内锚点日期）
         - 趋势与时长来自 reading_daily_stats（聚合真源）；书籍榜与时段分布来自 reading_sessions
           明细账，按「日」等比校准到真源后聚合（两账可能漂移，详见下方书籍榜注释），保证与总时长互洽
-        - week 粒度的 trend 点位附带 ranges（当日会话起止合并后的 0-24 小时分钟刻度），供分布图绘制
+        - week 粒度的 trend 点位附带 ranges（当日会话起止合并后的 0-24 小时分钟刻度，
+          每段带 listen 标记区分普通阅读与听书时钟），供分布图绘制
         - 在读/完本为 user_books 累计状态（项目无按周期快照数据）；笔记数按 created_at 落区间统计
         """
         if period not in self.REPORT_PERIODS:
@@ -917,10 +920,10 @@ class ReadingService:
 
         # 周粒度分布图：逐日阅读区间（会话起止折算为当日 0-24 小时分钟刻度；
         # 跨零点会话截到 24:00，次日部分不重复下发给当日行）
-        day_ranges: dict[date, list[tuple[int, int]]] = {}
+        day_ranges: dict[date, list[tuple[int, int, bool]]] = {}
         if period == "week":
             range_rows = await db.execute(
-                select(ReadingSession.started_at, ReadingSession.ended_at)
+                select(ReadingSession.started_at, ReadingSession.ended_at, ReadingSession.source)
                 .where(
                     ReadingSession.user_id == user_id,
                     ReadingSession.started_at >= day_start,
@@ -928,10 +931,12 @@ class ReadingService:
                 )
                 .order_by(ReadingSession.started_at)
             )
-            for s_at, e_at in range_rows.fetchall():
+            for s_at, e_at, source in range_rows.fetchall():
                 s_min = s_at.hour * 60 + s_at.minute
                 e_min = 1440 if e_at.date() > s_at.date() else e_at.hour * 60 + e_at.minute
-                day_ranges.setdefault(s_at.date(), []).append((s_min, max(e_min, s_min)))
+                day_ranges.setdefault(s_at.date(), []).append(
+                    (s_min, max(e_min, s_min), source == "listen")
+                )
 
         # 趋势：区间内每日分钟数按趋势点位聚合（week/month 逐日，year/total 按年）
         rows = await db.execute(

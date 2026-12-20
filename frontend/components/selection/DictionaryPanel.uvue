@@ -52,8 +52,14 @@
 							<view v-if="segments.length > 0" class="dict-word-head">
 								<view class="dict-word-main">
 									<text v-if="wordPinyin.length > 0" class="dict-word-pinyin">{{ wordPinyin }}</text>
-									<rich-text v-if="hasGlyphToken(currentCard.word)" class="dict-word dict-word-rich" :nodes="glyphHtml(currentCard.word, currentCard.source, 68, true)"></rich-text>
-									<text v-else class="dict-word">{{ currentCard.word }}</text>
+									<view class="dict-word-row">
+										<rich-text v-if="hasGlyphToken(currentCard.word)" class="dict-word dict-word-rich" :nodes="glyphHtml(currentCard.word, currentCard.source, 68, true)"></rich-text>
+										<text v-else class="dict-word">{{ currentCard.word }}</text>
+										<!-- 当前选中字右侧语音按钮：点击播放当前字（听书同源端侧 TTS 插件） -->
+										<view v-if="currentCard.word.length > 0" class="dict-speak-btn" :class="dictSpeaking ? 'dict-speak-btn-active' : ''" @click.stop="speakCurrentWord">
+											<image class="dict-speak-icon" src="/static/icons/dict-speak.svg" />
+										</view>
+									</view>
 								</view>
 								<view class="dict-source-btn" @click.stop="openHelp">
 									<text class="dict-source-text">{{ currentSourceName }}</text>
@@ -158,11 +164,13 @@
 </template>
 
 <script setup lang="uts">
-	import { getCurrentInstance, ref, computed, watch } from 'vue'
+	import { getCurrentInstance, ref, computed, watch, onUnmounted } from 'vue'
 	import type { DictCard, DictPronunciation, DictSegment, DictSourceInfo } from '@/utils/dictionaryDefs.ts'
 	import { t } from '@/utils/i18n.uts'
 	import { analyzeDictionary, fetchDictionarySources } from '@/api/dictionary.uts'
 	import { parseAnalyzeData, parseSourcesData } from '@/utils/dictionaryParse.uts'
+	import { initTts, enqueue, stopTts } from '@/uni_modules/wz-tts'
+	import { subscribeTtsEvent, unsubscribeTtsEvent } from '@/utils/ttsHub.uts'
 	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX, rpxToPx, winBottomInset } from '@/utils/layout.uts'
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
@@ -619,10 +627,110 @@
 	}
 
 
+	/** ==================== 字头语音播放（端侧 TTS，经 ttsHub 与阅读页听书共用事件总线） ==================== */
+	/** 当前字是否正在播放（按钮高亮态） */
+	const dictSpeaking = ref(false)
+	/** 本次语音片段 id（事件按 id 过滤，避免与阅读页听书事件串扰）与序号 */
+	let dictSpeechId = ''
+	let dictSpeechSeq = 0
+	let dictSpeechTimer = -1
+	let dictTtsToken = -1
+
+	/** 语音播放结束/兜底超时：清理计时器与播放态 */
+	function finishDictSpeech() : void {
+		if (dictSpeechTimer >= 0) {
+			clearTimeout(dictSpeechTimer)
+			dictSpeechTimer = -1
+		}
+		dictSpeechId = ''
+		dictSpeaking.value = false
+	}
+
+	/** 停止字典语音（卡片/词条切换、关闭面板、卸载时调用；仅在本组件发起播放时停插件队列） */
+	function stopDictSpeech() : void {
+		if (dictSpeechTimer >= 0) {
+			clearTimeout(dictSpeechTimer)
+			dictSpeechTimer = -1
+		}
+		const had = dictSpeechId.length > 0 || dictSpeaking.value
+		dictSpeechId = ''
+		dictSpeaking.value = false
+		if (had) {
+			stopTts()
+		}
+	}
+
+	/** wz-tts 事件：仅处理本组件发起片段；失败/不支持时全局 toast 提示 */
+	function onDictTtsEvent(ev : string) : void {
+		const sep = ev.indexOf('|')
+		const kind = sep >= 0 ? ev.substring(0, sep) : ev
+		const rest = sep >= 0 ? ev.substring(sep + 1) : ''
+		if (kind == 'start' || kind == 'range' || kind == 'done' || kind == 'error') {
+			const idEnd = rest.indexOf('|')
+			const id = idEnd >= 0 ? rest.substring(0, idEnd) : rest
+			if (id != dictSpeechId) {
+				return
+			}
+		}
+		if (kind == 'start') {
+			dictSpeaking.value = true
+			return
+		}
+		if (kind == 'done') {
+			finishDictSpeech()
+			return
+		}
+		if (kind == 'initfail' || kind == 'langmissing') {
+			stopDictSpeech()
+			emit('toast', t('dict.speakUnsupported'))
+			return
+		}
+		if (kind == 'error') {
+			stopDictSpeech()
+			emit('toast', t('dict.speakFail'))
+			return
+		}
+	}
+
+	/** 点击字头语音按钮：播放当前卡片主体字（重复点击重播；微信端无系统 TTS 提示不支持） */
+	function speakCurrentWord() : void {
+		const word = currentCard.value.word.trim()
+		if (word.length == 0) {
+			return
+		}
+		// #ifdef MP-WEIXIN
+		emit('toast', t('dict.speakUnsupported'))
+		return
+		// #endif
+		if (dictTtsToken < 0) {
+			dictTtsToken = subscribeTtsEvent((ev : string) : void => {
+				onDictTtsEvent(ev)
+			})
+		}
+		// 重播/切换：先停上一个字并清队列，再初始化（已就绪为空操作）入队当前字
+		stopDictSpeech()
+		dictSpeechSeq++
+		const id = 'dict_' + dictSpeechSeq + '_' + Date.now()
+		dictSpeechId = id
+		dictSpeaking.value = true
+		initTts(1.0, 1.0)
+		enqueue(id, word, '')
+		// 兜底复位：个别环境语音引擎无任何回调时按字数上限自动收回播放态，避免按钮常亮
+		const maxMs = Math.max(3000, word.length * 1500 + 1500)
+		const curId = id
+		dictSpeechTimer = setTimeout(() : void => {
+			dictSpeechTimer = -1
+			if (dictSpeechId == curId) {
+				finishDictSpeech()
+			}
+		}, maxMs)
+	}
+
 	/** 面板打开/关闭状态上行（宿主 App 根尺寸与分享封面） */
 	watch(() : boolean => panelOpen.value, (open : boolean) : void => {
 		emit('overlayChanged', open)
 		if (!open) {
+			stopDictSpeech()
 			helpOpen.value = false
 			emit('shareImage', '')
 		}
@@ -634,6 +742,7 @@
 		if (trimmed.length == 0) {
 			return
 		}
+		stopDictSpeech()
 		queryText = trimmed
 		panelOpen.value = true
 		helpOpen.value = false
@@ -655,6 +764,7 @@
 
 	/** 关闭面板 */
 	function closePanel() : void {
+		stopDictSpeech()
 		panelOpen.value = false
 	}
 
@@ -668,6 +778,7 @@
 
 	/** 查询分析接口并初始化卡片 */
 	function loadAnalyze() : void {
+		stopDictSpeech()
 		loading.value = true
 		errorText.value = ''
 		analyzeDictionary(queryText).then((res) : void => {
@@ -799,6 +910,7 @@
 		if (next < 0 || next >= cards.length) {
 			return
 		}
+		stopDictSpeech()
 		cardIndex.value = next
 		resetScroll()
 		scheduleCover()
@@ -820,6 +932,7 @@
 		if (next < 0 || next >= segments.value.length) {
 			return
 		}
+		stopDictSpeech()
 		const preferredSource = currentCard.value.source
 		segIndex.value = next
 		const seg = segments.value[next]
@@ -1674,6 +1787,14 @@
 		return panelOpen.value ? coverUrl.value : ''
 	}
 
+	onUnmounted(() : void => {
+		stopDictSpeech()
+		if (dictTtsToken >= 0) {
+			unsubscribeTtsEvent(dictTtsToken)
+			dictTtsToken = -1
+		}
+	})
+
 	defineExpose({
 		open,
 		closePanel,
@@ -1847,6 +1968,33 @@
 	.dict-word-main {
 		flex: 1;
 		flex-direction: column;
+	}
+
+	/* 主体字与语音按钮同行：按钮紧贴当前选中字右侧、与字身垂直居中 */
+	.dict-word-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.dict-speak-btn {
+		flex-shrink: 0;
+		margin-left: 12rpx;
+		width: 58rpx;
+		height: 58rpx;
+		border-radius: $bai-rounded-pill;
+		background-color: $bai-canvas-soft;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.dict-speak-btn-active {
+		background-color: rgba($bai-ink, 0.12);
+	}
+
+	.dict-speak-icon {
+		width: 32rpx;
+		height: 32rpx;
 	}
 
 	.dict-word-pinyin {

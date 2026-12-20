@@ -1,0 +1,36 @@
+/**
+ * wz-tts — iOS 端入口（仅 APP-IOS）
+ * --------------------------------------------------------------------------
+ * Swift 混编（TtsNative.swift）与 UTS 同模块，直接调用无需 import。
+ * 后台音频模式（UIBackgroundModes: audio）见同目录 Info.plist；
+ * 锁屏 Now Playing / 远程停止命令、音频会话与中断处理内聚在 Swift 实现。
+ */
+export function onTtsEvent(callback: (event: string) => void): void {
+	TtsNative.setListener((ev: string) : void => {
+		callback(ev)
+	})
+}
+
+export function initTts(rate: number, pitch: number): void {
+	TtsNative.startEngine(rate, pitch)
+}
+
+export function setMeta(bookTitle: string, chapterTitle: string): void {
+	TtsNative.setMeta(bookTitle, chapterTitle)
+}
+
+export function enqueue(id: string, text: string, chapterTitle: string): void {
+	TtsNative.enqueue(id, text, chapterTitle)
+}
+
+export function stopTts(): void {
+	TtsNative.stopPlayback()
+}
+
+export function releaseTts(): void {
+	TtsNative.releaseEngine()
+}
+
+export function getTtsState(): string {
+	return TtsNative.getState()
+}

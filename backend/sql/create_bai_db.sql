@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS `reading_sessions` (
   `user_id` BIGINT NOT NULL COMMENT '业务用户 id（JWT sub）',
   `book_id` BIGINT NOT NULL COMMENT '书籍 id（user_books.id；删书后保留孤儿行）',
   `book_title` VARCHAR(200) NOT NULL DEFAULT '' COMMENT '书名快照（落库时从 user_books.title 取）',
-  `source` VARCHAR(10) NOT NULL DEFAULT 'txt' COMMENT '阅读器类型 txt / pdf / epub / md / docx / mobi / azw3',
+  `source` VARCHAR(10) NOT NULL DEFAULT 'txt' COMMENT '阅读来源 txt / pdf / epub / md / docx / mobi / azw3 / listen（听书）',
   `started_at` DATETIME NOT NULL COMMENT '会话起算时刻（客户端本地时刻）',
   `ended_at` DATETIME NOT NULL COMMENT '会话结算时刻',
   `minutes` INT NOT NULL DEFAULT 0 COMMENT '会话分钟数（向下取整，与时长统计口径一致）',

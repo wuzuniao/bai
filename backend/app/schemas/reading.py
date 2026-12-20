@@ -21,7 +21,7 @@ class BookFormats:
     """书籍格式与会话来源白名单（唯一真源；reading / cos schema 与 cos_service 共用）"""
 
     SUPPORTED: tuple[str, ...] = ("TXT", "PDF", "EPUB", "MD", "DOCX", "MOBI", "AZW3")
-    SOURCES: tuple[str, ...] = ("txt", "pdf", "epub", "md", "docx", "mobi", "azw3")
+    SOURCES: tuple[str, ...] = ("txt", "pdf", "epub", "md", "docx", "mobi", "azw3", "listen")
 
 
 class BookCreate(BaseModel):

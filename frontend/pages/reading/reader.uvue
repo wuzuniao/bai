@@ -88,6 +88,13 @@
 									class="para-sel-strip"
 									:style="sb.style"
 								></view>
+								<view
+									v-for="(sb, si) in speakBands(item, grp.cid)"
+									:key="'sp' + item.origin + '-' + sb.key"
+									class="para-speak-band"
+									:class="sb.fading ? 'para-speak-band-prev' : 'para-speak-band-cur'"
+									:style="sb.style"
+								></view>
 							</view>
 						</view>
 					</view>
@@ -139,6 +146,13 @@
 									v-for="(sb, si) in selStripBands(item, currentChapterId)"
 									:key="'ss' + item.origin + '-' + si"
 									class="para-sel-strip"
+									:style="sb.style"
+								></view>
+								<view
+									v-for="(sb, si) in speakBands(item, currentChapterId)"
+									:key="'sp' + item.origin + '-' + sb.key"
+									class="para-speak-band"
+									:class="sb.fading ? 'para-speak-band-prev' : 'para-speak-band-cur'"
 									:style="sb.style"
 								></view>
 							</view>
@@ -193,6 +207,13 @@
 									:class="band.thought ? 'para-note-band-thought' : ''"
 									:style="band.style"
 								></view>
+								<view
+									v-for="(sb, si) in speakBands(item, prevPageChapterId)"
+									:key="'sp' + item.origin + '-' + sb.key"
+									class="para-speak-band"
+									:class="sb.fading ? 'para-speak-band-prev' : 'para-speak-band-cur'"
+									:style="sb.style"
+								></view>
 							</view>
 						</view>
 					</view>
@@ -234,6 +255,13 @@
 									class="para-note-band"
 									:class="band.thought ? 'para-note-band-thought' : ''"
 									:style="band.style"
+								></view>
+								<view
+									v-for="(sb, si) in speakBands(item, nextPageChapterId)"
+									:key="'sp' + item.origin + '-' + sb.key"
+									class="para-speak-band"
+									:class="sb.fading ? 'para-speak-band-prev' : 'para-speak-band-cur'"
+									:style="sb.style"
 								></view>
 							</view>
 						</view>
@@ -299,6 +327,7 @@
 			:visible="menuVisible"
 			:settings-open="settingsOpen"
 			:drawer-open="drawerOpen"
+			:listening="listening"
 			:book-title="bookTitle"
 			:book-id="bookId"
 			:chapters="chapters"
@@ -485,6 +514,9 @@
 	import { layoutSignature, saveLayout } from '@/pages/reading/utils/paginationcache.uts'
 	// #endif
 	import type { Chapter, Paragraph, Bookmark, Thought, UnderlineEntry, NoteRecord, ShareQuoteCtx, SelSpan, SpanSeg, TextMetrics, ParaRect, ParaBand, ParaGeom, CharProbePara, ReaderSettings } from '@/utils/readerTypesDefs.ts'
+	import type { TtsPosition, SpeakBand, ReaderTtsBridge, ReaderTtsController } from '@/pages/reading/utils/ttsDefs.ts'
+	import { createReaderTts } from '@/pages/reading/utils/tts.uts'
+	import { createListenClock } from '@/pages/reading/utils/listenClock.uts'
 	import { fontOptionOf, loadStoredFontKey, setActiveBookId, loadUnderlines, loadThoughts, underlineAt, underlineRangesIn, loadBookmarks, loadSettings, defaultPageTurn, fallbackPageTurn, buildNoteRecords, buildShareQuoteCtx, fetchNotesToCache, fetchBookmarksToCache, VIRTUAL_BOOK_ID, thoughtAt, spanOfThought, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PageSlice, ParaLineLayout } from '@/pages/reading/utils/paginationDefs.ts'
 	import { computePageBreaks, computePageBreaksMeasured, computePageBreaksExact, readerLineHeightPx, readerParagraphGapPx, fitParaLineEndsToRows } from '@/pages/reading/utils/pagination.uts'
@@ -772,6 +804,29 @@
 
 	/** 划词高亮镜像（选区真源在气泡组件：spanChanged 事件同步，驱动正文高亮渲染与派生上下文） */
 	const selSpan = ref<SelSpan | null>(null)
+	/** ==================== 听书状态（页面级） ==================== */
+	/** 听书态：听书球常显且“听”↔“停”；speakPos 当前朗读字/词段内位置、speakPrevPos 上一位置（淡出用）。
+	 *  App 端高亮走浮层条带（speakBands + JS 驱动透明度淡入淡出），非 App（H5）走正文分段样式（.para-speaking，CSS 动画）。
+	 *  声明必须先于 paragraphSegments/segClass 等渲染函数（UTS 顶层先定义后使用）。 */
+	const listening = ref(false)
+	const speakPos = ref<TtsPosition | null>(null)
+	const speakPrevPos = ref<TtsPosition | null>(null)
+	const speakCurOpacity = ref(1.0)
+	const speakPrevOpacity = ref(0.0)
+	let speakPrevClearTimer = -1
+	let speakFadeTimer = -1
+	/** 听书生命周期/停止入口（实现在「听书播放」小节，经函数值延时绑定；未听书态为空操作） */
+	let listenStopEntry : ((reason: string) => void) | null = null
+	let listenOnShowEntry : (() => void) | null = null
+	let listenOnHideEntry : (() => void) | null = null
+	let listenUnloadEntry : (() => void) | null = null
+	let listenWebHiddenEntry : ((quiet: boolean) => void) | null = null
+	/** 听书逻辑位置（后台期间不更新页面 UI，只累计位置供回前台同步） */
+	let lastListenPos : TtsPosition | null = null
+	/** 页面可见标记（onShow/onHide 与 Web visibilitychange 同步；听书后台期间不刷新翻页/高亮 UI） */
+	let pageShown = true
+	/** 滚动模式自动跟随滚动的保护窗口截止时刻（期内 @scroll 不视为用户手动滚动） */
+	let scrollAutoUntil = 0
 	/** 气泡组件选区变化通知：镜像选区并递增代次（锚点 id 随之更换，防读到上一选区位置） */
 	function onSpanChanged(s : SelSpan | null) : void {
 		selSpan.value = s
@@ -1385,7 +1440,8 @@
 	/** paragraphSegments：按区间切分段（非 App 端）；App 端恒「缩进+切片全文」，高亮全部走条带（见下一节）。 */
 	/** selSegs/selText/slicesToItems：下行气泡组件与分享卡片的选区数据（切片→渲染项也在本节）。 */
 
-	/** 段落渲染分段（按划线/想法区间与当前选区切分，相邻同属性段合并；选区起止字符段兼作边界锚点） */
+	/** 段落渲染分段（按划线/想法区间与当前选区切分，相邻同属性段合并；选区起止字符段兼作边界锚点；
+	 *  非 App 端同时按听书当前/上一位置切分并着 .para-speaking/.para-speaking-out 渐进显隐） */
 	type TextSeg = {
 		start: number
 		text: string
@@ -1395,9 +1451,13 @@
 		thought: boolean
 		/** 锚点标记：0=普通段 / 1=选区起点锚点段 / 2=选区终点锚点段 */
 		anchor: number
+		/** 听书当前朗读区间（渐入） */
+		speaking: boolean
+		/** 听书上一朗读区间（渐出，短时保留后清除） */
+		speakingOut: boolean
 	}
 
-	/** 分段样式类：选区高亮与下划线叠加；想法段实线下划线优先于划线波浪线 */
+	/** 分段样式类：选区高亮与下划线叠加；想法段实线下划线优先于划线；听书区间走渐入/渐出类（App 端不切段） */
 	function segClass(seg : TextSeg) : string {
 		let cls = ''
 		if (seg.selected) {
@@ -1414,6 +1474,11 @@
 			} else if (seg.anchor == 2) {
 				cls = cls + 'para-highlight-end '
 			}
+		}
+		if (seg.speaking) {
+			cls = cls + 'para-speaking '
+		} else if (seg.speakingOut) {
+			cls = cls + 'para-speaking-out '
 		}
 		if (seg.thought) {
 			cls = cls + 'para-thought'
@@ -1482,15 +1547,15 @@
 			return [] as TextSeg[]
 		}
 		// #ifdef APP
-		// App 原生端不做任何区间切分（选区/划线/想法的高亮全部改浮层条带渲染，同首页方案）：
-		// 按区间切分会随 spanChanged 重建 Text 子节点，鸿蒙上每次拖动/滚动都触发整段重排
+		// App 原生端不做任何区间切分（选区/划线/想法/听书的高亮全部改浮层条带渲染，同首页方案）：
+		// 按区间切分会随区间变化重建 Text 子节点，鸿蒙上每次拖动/滚动都触发整段重排
 		// （用户感知的「文字跳动重排」）；且 span 背景类名变更在鸿蒙不重绘（高亮残留与划线重叠）。
-		// 文本节点恒定 = 缩进 + 切片全文，划线/想法线条带与选区条带由 paraBands/selStripBands 渲染
+		// 文本节点恒定 = 缩进 + 切片全文，划线/想法线条带与选区/听书条带由 paraBands/selStripBands/speakBands 渲染
 		const segsPlain : TextSeg[] = []
 		if (item.from == 0) {
-			segsPlain.push({ start: -1, text: '　　', selected: false, underlined: false, thought: false, anchor: 0 } as TextSeg)
+			segsPlain.push({ start: -1, text: '　　', selected: false, underlined: false, thought: false, anchor: 0, speaking: false, speakingOut: false } as TextSeg)
 		}
-		segsPlain.push({ start: 0, text: p.text.slice(winFrom, winTo + 1), selected: false, underlined: false, thought: false, anchor: 0 } as TextSeg)
+		segsPlain.push({ start: 0, text: p.text.slice(winFrom, winTo + 1), selected: false, underlined: false, thought: false, anchor: 0, speaking: false, speakingOut: false } as TextSeg)
 		return segsPlain
 		// #endif
 		// 划线区间与窗口求交并平移到切片内坐标
@@ -1533,11 +1598,42 @@
 			}
 		}
 		const isSel = selS >= 0 && selE >= selS
+		// 听书高亮区间（非 App 端走正文分段样式；当前区间渐入、上一区间渐出）
+		let speakS = -1
+		let speakE = -1
+		const sp = speakPos.value
+		if (sp != null && sp.cid == renderCid && sp.origin == item.origin) {
+			const s = Math.max(sp.start, winFrom)
+			const e = Math.min(sp.end, winTo)
+			if (s <= e) {
+				speakS = s - winFrom
+				speakE = e - winFrom
+			}
+		}
+		let speakPrevS = -1
+		let speakPrevE = -1
+		const spv = speakPrevPos.value
+		if (spv != null && spv.cid == renderCid && spv.origin == item.origin) {
+			const s = Math.max(spv.start, winFrom)
+			const e = Math.min(spv.end, winTo)
+			if (s <= e) {
+				speakPrevS = s - winFrom
+				speakPrevE = e - winFrom
+			}
+		}
 		// 收集切分边界并排序
 		const cuts : number[] = [0, len]
 		if (isSel) {
 			cuts.push(selS)
 			cuts.push(selE + 1)
+		}
+		if (speakS >= 0 && speakE >= speakS) {
+			cuts.push(speakS)
+			cuts.push(speakE + 1)
+		}
+		if (speakPrevS >= 0 && speakPrevE >= speakPrevS) {
+			cuts.push(speakPrevS)
+			cuts.push(speakPrevE + 1)
 		}
 		for (const u of ranges) {
 			cuts.push(u[0])
@@ -1557,6 +1653,8 @@
 				continue
 			}
 			const inSel = isSel && a >= selS && b <= selE + 1
+			const inSpeaking = speakS >= 0 && speakE >= speakS && a >= speakS && b <= speakE + 1
+			const inSpeakingOut = !inSpeaking && speakPrevS >= 0 && speakPrevE >= speakPrevS && a >= speakPrevS && b <= speakPrevE + 1
 			let inUl = false
 			for (const u of ranges) {
 				if (a >= u[0] && b <= u[1] + 1) {
@@ -1578,23 +1676,23 @@
 			let mainHandled = false
 			// #ifndef APP-ANDROID || APP-IOS || APP-HARMONY
 			if (span != null && inSel && renderCid == span.fromCid && item.origin == span.fromOrigin && startRel >= a && startRel < b) {
-				segs.push({ start: startRel, text: p.text.slice(winFrom + startRel, winFrom + startRel + 1), selected: true, underlined: inUl, thought: inThought, anchor: 1 } as TextSeg)
+				segs.push({ start: startRel, text: p.text.slice(winFrom + startRel, winFrom + startRel + 1), selected: true, underlined: inUl, thought: inThought, anchor: 1, speaking: inSpeaking, speakingOut: inSpeakingOut } as TextSeg)
 				mainFrom = startRel + 1
 			}
 			if (span != null && inSel && renderCid == span.toCid && item.origin == span.toOrigin && endRel >= mainFrom && endRel < b) {
 				if (endRel > mainFrom) {
-					segs.push({ start: mainFrom, text: p.text.slice(winFrom + mainFrom, winFrom + endRel), selected: inSel, underlined: inUl, thought: inThought, anchor: 0 } as TextSeg)
+					segs.push({ start: mainFrom, text: p.text.slice(winFrom + mainFrom, winFrom + endRel), selected: inSel, underlined: inUl, thought: inThought, anchor: 0, speaking: inSpeaking, speakingOut: inSpeakingOut } as TextSeg)
 				}
-				segs.push({ start: endRel, text: p.text.slice(winFrom + endRel, winFrom + endRel + 1), selected: true, underlined: inUl, thought: inThought, anchor: 2 } as TextSeg)
+				segs.push({ start: endRel, text: p.text.slice(winFrom + endRel, winFrom + endRel + 1), selected: true, underlined: inUl, thought: inThought, anchor: 2, speaking: inSpeaking, speakingOut: inSpeakingOut } as TextSeg)
 				mainHandled = true
 			}
 			// #endif
 			if (!mainHandled && mainFrom < b) {
 				const last = segs.length > 0 ? segs[segs.length - 1] : null
-				if (last != null && last.anchor == 0 && last.selected == inSel && last.underlined == inUl && last.thought == inThought) {
+				if (last != null && last.anchor == 0 && last.selected == inSel && last.underlined == inUl && last.thought == inThought && last.speaking == inSpeaking && last.speakingOut == inSpeakingOut) {
 					last.text = last.text + p.text.slice(winFrom + mainFrom, winFrom + b)
 				} else {
-					segs.push({ start: mainFrom, text: p.text.slice(winFrom + mainFrom, winFrom + b), selected: inSel, underlined: inUl, thought: inThought, anchor: 0 } as TextSeg)
+					segs.push({ start: mainFrom, text: p.text.slice(winFrom + mainFrom, winFrom + b), selected: inSel, underlined: inUl, thought: inThought, anchor: 0, speaking: inSpeaking, speakingOut: inSpeakingOut } as TextSeg)
 				}
 			}
 		}
@@ -1604,7 +1702,7 @@
 		if (item.from == 0 && len > 0) {
 			// 段落首行缩进：渲染流头部插入两个全角空格（宽度=2×字号，全端字符级生效，不依赖 CSS text-indent；
 			// 空格为渲染装饰不入数据，划线/想法坐标与分页容量已按首行少 2 字适配）
-			segs.unshift({ start: -1, text: '　　', selected: false, underlined: false, thought: false, anchor: 0 } as TextSeg)
+			segs.unshift({ start: -1, text: '　　', selected: false, underlined: false, thought: false, anchor: 0, speaking: false, speakingOut: false } as TextSeg)
 		}
 		return segs
 	}
@@ -1847,8 +1945,13 @@
 	/** 阅读计时器（起算/结算见 §33 时长统计）：onPageTouchStart 与 Web wheel 都经它记录操作时间，
 	 *  声明须先于上述使用点（vdom 引擎先定义后使用全序） */
 	const readingClock = createReadingClock('txt')
-	/** 根节点触摸：记录操作时间；距上次操作超 10 分钟则上一会话以「最后操作+10min」入账并重新起算 */
+	/** 听书独立计时器（听书期间普通阅读钟停用，避免双计；停听/耗尽后按生命周期恢复普通钟） */
+	const listenClock = createListenClock()
+	/** 根节点触摸：记录操作时间；距上次操作超 10 分钟则上一会话以「最后操作+10min」入账并重新起算；听书态跳过 */
 	function onPageTouchStart() : void {
+		if (listening.value) {
+			return
+		}
 		readingClock.onActive(bookId.value)
 	}
 	/** 滚动模式进度锚点（视口顶所在章 id + 距该章内容顶偏移 px）：滚动停稳后防抖实测，保存进度用 */
@@ -3101,6 +3204,73 @@
 		return bands
 		// #endif
 	}
+	/** 听书高亮条带单范围追加（App 端）：几何/切片口径与 selStripBands 完全同源；opacity 由 JS 定时渐变动画驱动 */
+	function appendSpeakBands(bands : SpeakBand[], item : PageItem, cid : number, pos : TtsPosition, fading : boolean, opacity : number) : void {
+		if (pos.cid != cid || pos.origin != item.origin) {
+			return
+		}
+		const geom = paraGeomOf(cid, item.origin)
+		if (geom == null || geom.lineEnds.length == 0) {
+			return
+		}
+		const mtr = layoutMetrics()
+		const rs = Math.max(pos.start, item.from)
+		const re = Math.min(pos.end, item.to)
+		if (rs > re) {
+			return
+		}
+		let absBase = 0
+		if (item.from > 0) {
+			while (absBase < geom.lineEnds.length - 1 && item.from > geom.lineEnds[absBase]) {
+				absBase++
+			}
+		}
+		const r0 = Math.max(0, absLineOfChar(rs, geom.lineEnds) - absBase)
+		const r1 = Math.max(r0, absLineOfChar(re, geom.lineEnds) - absBase)
+		for (let row = r0; row <= r1; row++) {
+			const paraLine = Math.min(absBase + row, geom.lineEnds.length - 1)
+			const rowStart = paraLine == 0 ? 0 : geom.lineEnds[paraLine - 1] + 1
+			const rowEnd = geom.lineEnds[paraLine]
+			const kA = Math.max(rowStart, rs)
+			const kB = Math.min(rowEnd, re)
+			if (kA > kB || kA >= geom.charX.length) {
+				continue
+			}
+			const xStart = geom.charX[kA]
+			// 行末字符右界：kB 行末时 charX[kB+1] 是下一行首字 x=0，必须取该行真实右缘
+			let xEnd = kB + 1 < geom.charX.length ? geom.charX[kB + 1] : xStart
+			if (kB == rowEnd && geom.lineRights.length > paraLine) {
+				xEnd = geom.lineRights[paraLine]
+			}
+			if (xEnd <= xStart) {
+				continue
+			}
+			const top = row * mtr.lineH
+			bands.push({
+				key: (fading ? 'p' : 'c') + row,
+				style: 'left:' + xStart + 'px;top:' + top + 'px;width:' + (xEnd - xStart) + 'px;height:' + mtr.lineH + 'px;opacity:' + opacity,
+				fading: fading
+			} as SpeakBand)
+		}
+	}
+	/** 听书高亮条带（App 端）：当前朗读区间 + 上一区间淡出（非 App 端返回空，H5 走正文分段样式） */
+	function speakBands(item : PageItem, cid : number) : SpeakBand[] {
+		// #ifndef APP
+		return [] as SpeakBand[]
+		// #endif
+		// #ifdef APP
+		const bands : SpeakBand[] = []
+		const cur = speakPos.value
+		if (cur != null) {
+			appendSpeakBands(bands, item, cid, cur, false, speakCurOpacity.value)
+		}
+		const prev = speakPrevPos.value
+		if (prev != null) {
+			appendSpeakBands(bands, item, cid, prev, true, speakPrevOpacity.value)
+		}
+		return bands
+		// #endif
+	}
 	/** 逐字探针批量查询（30ms 轮询：探针节点经 setData 异步渲染，总节点数不符视为未就绪）。
 	 *  结果按段切窗逐段落缓存；与整段离屏行数实测交叉校验：逐字节点若改变换行（行数不符）即弃用该段，回退均匀字格口径 */
 	function charProbeAttempt(cid : number, origins : number[], lens : number[], seq : number, attempt : number, done : (v : void) => void) : void {
@@ -3808,7 +3978,11 @@
 	/** 滚动↔翻页模式切换的位置映射在 applyScrollToPage/locatePageFromScrollPos。 */
 
 	onShow(() => {
-		readingClock.onShown()
+		if (listenOnShowEntry != null) {
+			listenOnShowEntry!()
+		} else {
+			readingClock.onShown()
+		}
 	})
 
 	/** 结算本次阅读：累计今日分钟数 + 回写书架最近阅读状态（onHide 先于 onUnload 触发，时钟结算防双计） */
@@ -3872,8 +4046,12 @@
 		saveProgress()
 	}
 	onHide(() => {
-		flushProgress()
-		recordReadingSession()
+		if (listenOnHideEntry != null) {
+			listenOnHideEntry!()
+		} else {
+			flushProgress()
+			recordReadingSession()
+		}
 	})
 	/** 位置映射应用：切换到视口所在章并定位包含目标字符的页（字符位未命中——估算漂移——回退记录段落所在首页） */
 	function applyScrollToPage(cid : number, origin : number, charTarget : number) : void {
@@ -4442,6 +4620,10 @@
 
 	/** 长按核心（触摸与 Web 鼠标桥接共用；pressX/Y 为按点视口坐标） */
 	function onLongPressAt(pi : number, cid : number, pressX : number, pressY : number, from : number, to : number, retry : boolean) : void {
+		// 听书态长按划词：先停止听书（避免选区条带与听书高亮叠加、听书继续推进）
+		if (listenStopEntry != null) {
+			listenStopEntry!('manual')
+		}
 		menuVisible.value = false
 		settingsOpen.value = false
 		const clientX = pressX
@@ -4613,6 +4795,10 @@
 	/** 滚动模式实时滚动位置（进度由停滚后的锚点实测落盘，见 scheduleAnchorCalc；退出经 flushProgress 兜底）；滚动阅读时隐藏上下控制项，并通知信息栏淡入（停止后组件内计时淡出） */
 	function onScrollModeScroll(e : UniScrollEvent) : void {
 		scrollModePos.value = e.detail.scrollTop
+		// 听书态用户手动滚动视为手动翻页：停止听书（自动跟随滚动在 scrollAutoUntil 保护窗口内经过程序滚动，不触发）
+		if (listening.value && Date.now() > scrollAutoUntil && listenStopEntry != null) {
+			listenStopEntry!('manual')
+		}
 		// 滚动使内容位移，选区与手柄位置失效，随滚动清除
 		if (selSpan.value != null) {
 			clearSelection()
@@ -4652,6 +4838,10 @@
 			}
 			pageW.value = resizePendingW
 			pageH.value = resizePendingH
+			// 视口尺寸变化导致排版失效：听书态先停止听书（重启后按新几何重新定位）
+			if (listenStopEntry != null) {
+				listenStopEntry!('manual')
+			}
 			// 内容列宽随窗口变化：正文列内边距/顶栏避让量重新收口
 			syncContentTop()
 			invalidateLayoutMeasure()
@@ -4771,6 +4961,10 @@
 		const fontChanged = s.fontSize != fontSize.value
 		const familyChanged = s.fontKey != fontKey.value
 		const turnChanged = s.pageTurn != pageTurn.value
+		// 字号/字体/翻页模式变更会重算排版几何：听书态先停止听书（仅切主题/背景继续播放）
+		if (listening.value && (fontChanged || familyChanged || turnChanged) && listenStopEntry != null) {
+			listenStopEntry!('manual')
+		}
 		// 滚动 → 翻页：趁滚动 DOM 卸载前查询视口所在段落，换算目标章与页（结果异步应用，见 locatePageFromScrollPos）
 		if (turnChanged && s.pageTurn != '滚动') {
 			locatePageFromScrollPos()
@@ -4822,6 +5016,10 @@
 		if (id < 0 || id >= chapters.value.length) {
 			return
 		}
+		// 手动切章/目录跳转：听书态先停止听书（自动跟随走独立路径，不调用本函数）
+		if (listenStopEntry != null) {
+			listenStopEntry!('manual')
+		}
 		currentChapterId.value = id
 		pageIndex.value = atLastPage ? pageBreaks.value.length - 1 : 0
 		scrollChapters.value = [id]
@@ -4860,6 +5058,9 @@
 	}
 	/** 跳转到书签所在章节页并关闭抽屉（ReaderControl 书签卡片点击上行；翻页模式先实测目标章再一次性按实测布局切换；滚动模式把书签页码换算为段落锚点定位视区） */
 	function goToBookmark(bm : Bookmark) : void {
+		if (listenStopEntry != null) {
+			listenStopEntry!('manual')
+		}
 		if (pageTurn.value == '滚动') {
 			applyChapterSwitch(bm.chapterId, false)
 			drawerOpen.value = false
@@ -4891,6 +5092,9 @@
 	}
 	/** 跳转到划线记录位置并关闭抽屉：分页定位到记录章的所在页（跨章先切章），滚动模式定位到记录章的段落锚点（章未加载时先重置加载该章） */
 	function goToUnderline(r : NoteRecord) : void {
+		if (listenStopEntry != null) {
+			listenStopEntry!('manual')
+		}
 		if (scrollMode.value) {
 			if (scrollChapters.value.indexOf(r.cid) < 0) {
 				// 记录章未在滚动序列中：重置为仅加载该章，从头定位
@@ -4945,6 +5149,9 @@
 		// 章界防御：书签/进度等存量索引可能指向未注入数据中不存在的章
 		if (id < 0 || id >= chapters.value.length) {
 			return
+		}
+		if (listenStopEntry != null) {
+			listenStopEntry!('manual')
 		}
 		// 章跳离开原位置：触底态复位（百分比回落实时章序，重新触底时再置真）
 		bookFinished.value = false
@@ -5229,6 +5436,10 @@
 
 	/** 翻页（左滑下一页、右滑上一页；章首/章尾越界时切换上一章末页/下一章首页，Stitch 边界 toast 提示） */
 	function flipPage(delta: number) : void {
+		// 手动翻页：听书态先停止听书（自动翻页走独立路径，不调用本函数）
+		if (listenStopEntry != null) {
+			listenStopEntry!('manual')
+		}
 		const next = pageIndex.value + delta
 		if (next < 0) {
 			if (currentChapterId.value == 0) {
@@ -5398,11 +5609,17 @@
 		// 下拉态松手：仍拉起则落定（添加/移除书签，增删/持久化在控制框组件内），否则为取消——两者均回弹归位
 		if (pullState.value == 'adding') {
 			if (vertical) {
+				if (listenStopEntry != null) {
+					listenStopEntry!('manual')
+				}
 				controlRef.value?.$callMethod('addBookmark', currentChapterId.value, pageIndex.value)
 			}
 			settlePull()
 		} else if (pullState.value == 'removing') {
 			if (vertical) {
+				if (listenStopEntry != null) {
+					listenStopEntry!('manual')
+				}
 				controlRef.value?.$callMethod('removeBookmark', currentChapterId.value, pageIndex.value)
 			}
 			settlePull()
@@ -5504,14 +5721,24 @@
 	 *  settle 防双计与 onShown 幂等重置均无害 */
 	function onWebVisibilityChange() : void {
 		if (document.visibilityState == 'hidden') {
-			recordReadingSession()
+			if (listenWebHiddenEntry != null) {
+				listenWebHiddenEntry!(false)
+			} else {
+				recordReadingSession()
+			}
 		} else {
-			readingClock.onShown()
+			pageShown = true
+			if (!listening.value) {
+				readingClock.onShown()
+			}
 		}
 	}
 	/** 直接关闭标签页/刷新（未经 visibilitychange hidden）：安静结算，仅写本地镜像与离线流水队列，
 	 *  时长经下次进入书架补传聚合；进度本地落库，云端回写由下次结算/书架刷新覆盖 */
 	function onWebPageHide() : void {
+		if (listenWebHiddenEntry != null) {
+			listenWebHiddenEntry!(true)
+		}
 		// 关标签/刷新时直接写盘：saveProgress 是 400ms 防抖，页面随即销毁时定时器可能不执行
 		flushProgress()
 		if (bookId.value == VIRTUAL_BOOK_ID) {
@@ -5535,7 +5762,490 @@
 		window.addEventListener('pagehide', onWebPageHide)
 	})
 	// #endif
+	/** ==================== §45 听书播放（端侧 TTS） ==================== */
+	/** 范围：仅纯文本阅读器（reader.uvue）。App 三端走 wz-tts 系统 TTS；H5 走 Web Speech API；微信端保持占位提示。
+	 *  交互：点击听书球直接播当前阅读位置（翻页=当前页首切片起点；滚动=视口首个可见段落），听/停按钮切换且听书态常显；
+	 *  高亮：App 浮层条带（JS 驱动透明渐入渐出），H5 正文分段 .para-speaking（CSS 动画）；跨页自动翻页、跨章预取续播。
+	 *  时长：听书计时独立成账（listenClock，普通阅读钟听书期间停用防双计），5 分钟心跳检查点 + 生命周期结算。
+	 *  后台：App 三端引擎/前台服务自持队列（插件内），页面隐藏不停止，回前台 getTtsState 对齐位置与停止状态。 */
+
+	const LISTEN_HEARTBEAT_MS = 60000
+	const LISTEN_FADE_IN_MS = 150
+	const LISTEN_FADE_OUT_MS = 200
+	const LISTEN_FADE_TICK_MS = 40
+
+	let ttsController : ReaderTtsController | null = null
+	let listenHeartbeatTimer = -1
+	let listenStartSeq = 0
+	let listenScrollQueryAt = 0
+
+	/** 清理听书高亮淡入淡出计时器（停止/切后台/卸载） */
+	function clearSpeakFadeTimers() : void {
+		if (speakPrevClearTimer >= 0) {
+			clearTimeout(speakPrevClearTimer)
+			speakPrevClearTimer = -1
+		}
+		if (speakFadeTimer >= 0) {
+			clearTimeout(speakFadeTimer)
+			speakFadeTimer = -1
+		}
+	}
+
+	/** App 端条带透明度渐变动画：新位置淡入、旧位置淡出（非 App 端走正文分段 CSS 动画，不依赖本函数） */
+	function startSpeakFade(hasPrev: boolean) : void {
+		if (speakFadeTimer >= 0) {
+			clearTimeout(speakFadeTimer)
+			speakFadeTimer = -1
+		}
+		speakCurOpacity.value = 0.0
+		speakPrevOpacity.value = hasPrev ? 1.0 : 0.0
+		const startMs = Date.now()
+		function tick() : void {
+			const elapsed = Date.now() - startMs
+			const cur = elapsed >= LISTEN_FADE_IN_MS ? 1.0 : elapsed / LISTEN_FADE_IN_MS
+			speakCurOpacity.value = cur
+			if (hasPrev) {
+				const prev = elapsed >= LISTEN_FADE_OUT_MS ? 0.0 : 1.0 - elapsed / LISTEN_FADE_OUT_MS
+				speakPrevOpacity.value = prev
+			}
+			const doneOut = !hasPrev || elapsed >= LISTEN_FADE_OUT_MS
+			if (elapsed >= LISTEN_FADE_IN_MS && doneOut) {
+				speakFadeTimer = -1
+				speakCurOpacity.value = 1.0
+				speakPrevOpacity.value = 0.0
+				return
+			}
+			speakFadeTimer = setTimeout(() : void => {
+				tick()
+			}, LISTEN_FADE_TICK_MS)
+		}
+		speakFadeTimer = setTimeout(() : void => {
+			tick()
+		}, LISTEN_FADE_TICK_MS)
+	}
+
+	/** 清空听书高亮状态（停止/错误/卸载） */
+	function clearSpeakHighlight() : void {
+		clearSpeakFadeTimers()
+		speakPos.value = null
+		speakPrevPos.value = null
+		speakCurOpacity.value = 1.0
+		speakPrevOpacity.value = 0.0
+	}
+
+	/** 滚动模式自动跟随：高亮行不在视口安全区时才滚动（节流 350ms，scrollAutoUntil 保护期防误判手动滚动） */
+	function scrollToListeningPos(pos : TtsPosition) : void {
+		const now = Date.now()
+		if (now - listenScrollQueryAt < 350) {
+			return
+		}
+		listenScrollQueryAt = now
+		const mtr = layoutMetrics()
+		let row = 0
+		const geom = paraGeomOf(pos.cid, pos.origin)
+		if (geom != null && geom.lineEnds.length > 0) {
+			row = absLineOfChar(pos.start, geom.lineEnds)
+		} else {
+			const pl = perLineEffective.value > 0 ? perLineEffective.value : 20
+			row = Math.floor(pos.start / pl)
+		}
+		const rowOffset = row * mtr.lineH
+		uni.createSelectorQuery().select('#scroll-para-' + pos.cid + '-' + pos.origin).boundingClientRect((res : any) : void => {
+			if (!listening.value || !pageShown || !scrollMode.value) {
+				return
+			}
+			const r = res == null ? null : (res as NodeInfo | null)
+			if (r == null) {
+				return
+			}
+			const topViewport = (r.top ?? 0) + rowOffset
+			const bottomViewport = topViewport + mtr.lineH
+			const viewTop = contentTopPx.value + 8
+			const viewBottom = pageH.value - contentBottomPx.value - 8
+			if (topViewport >= viewTop && bottomViewport <= viewBottom) {
+				return
+			}
+			const want = scrollModePos.value + topViewport - (contentTopPx.value + pageH.value * 0.28)
+			scrollAutoUntil = Date.now() + 900
+			scrollModeTop.value = Math.max(0, Math.round(want))
+		}).exec()
+	}
+
+	/** 听书逻辑位置 → 页面跟随：翻页模式定位包含朗读字的页/切章，滚动模式追加章并自动滚动 */
+	function followListenPosition(pos : TtsPosition) : void {
+		if (!pageShown || !listening.value) {
+			return
+		}
+		const cid = pos.cid
+		if (scrollMode.value) {
+			if (scrollChapters.value.indexOf(cid) < 0) {
+				const arr = scrollChapters.value
+				if (arr.length > 0 && cid == arr[arr.length - 1] + 1) {
+					scrollChapters.value.push(cid)
+				} else {
+					scrollChapters.value = [cid]
+					scrollModeTop.value = 0
+					scrollModePos.value = 0
+					scrollIntoView.value = ''
+				}
+			}
+			if (currentChapterId.value != cid) {
+				currentChapterId.value = cid
+			}
+			anchorCid = cid
+			scrollToListeningPos(pos)
+			return
+		}
+		const chapterChanged = cid != currentChapterId.value
+		if (chapterChanged) {
+			// 预取链已在入队前加载该章正文；邻章实测触发（H5 实测行数落定后按当前朗读位置再校正页码）
+			ensureChapterTexts([cid - 1, cid, cid + 1])
+			currentChapterId.value = cid
+			anchorCid = cid
+			anchorOffset = 0
+		}
+		const breaks = chapterBreaks(cid)
+		const target = findPageOf(breaks, pos.origin, pos.start)
+		if (target >= 0 && target != pageIndex.value) {
+			pageIndex.value = target
+			saveProgress()
+		}
+		if (chapterChanged) {
+			ensureChaptersMeasured([cid - 1, cid, cid + 1]).then(() : void => {
+				if (!listening.value || !pageShown || scrollMode.value) {
+					return
+				}
+				const lp = lastListenPos
+				if (lp == null || lp.cid != cid) {
+					return
+				}
+				const t = findPageOf(chapterBreaks(cid), lp.origin, lp.start)
+				if (t >= 0 && t != pageIndex.value) {
+					pageIndex.value = t
+					saveProgress()
+				}
+			}, (_e: any) : void => {
+			})
+		}
+	}
+
+	/** 听书进度回调：记录逻辑位置；前台时推进高亮（旧位置短留淡出）并跟随翻页/滚动；后台只累计位置 */
+	function updateListenPosition(pos : TtsPosition) : void {
+		lastListenPos = pos
+		if (!pageShown) {
+			return
+		}
+		const old = speakPos.value
+		if (old != null && old.cid == pos.cid && old.origin == pos.origin && old.start == pos.start && old.end == pos.end) {
+			return
+		}
+		const hadPrev = old != null
+		if (hadPrev) {
+			speakPrevPos.value = old
+			if (speakPrevClearTimer >= 0) {
+				clearTimeout(speakPrevClearTimer)
+			}
+			speakPrevClearTimer = setTimeout(() : void => {
+				speakPrevClearTimer = -1
+				speakPrevPos.value = null
+			}, 240)
+		} else {
+			speakPrevPos.value = null
+		}
+		speakPos.value = pos
+		startSpeakFade(hadPrev)
+		followListenPosition(pos)
+	}
+
+	/** 解析听书起播位置：翻页=当前页首个切片起点；滚动=视口内首个可见段落（失败回退当前章首段） */
+	function resolveListenStartPos(done : (cid : number, origin : number, offset : number) => void) : void {
+		const cid = currentChapterId.value
+		if (!scrollMode.value) {
+			const items = currentPageItems.value
+			if (items.length > 0) {
+				const it = items[0]
+				done(cid, it.origin, it.from)
+			} else {
+				done(cid, 0, 0)
+			}
+			return
+		}
+		let settled = false
+		function finish(c : number, o : number) : void {
+			if (settled) {
+				return
+			}
+			settled = true
+			done(c, o, 0)
+		}
+		uni.createSelectorQuery().selectAll('.para-scroll').boundingClientRect((res : any) : void => {
+			const rects = res == null ? null : (res as NodeInfo[])
+			if (rects != null) {
+				for (let i = 0; i < rects.length; i++) {
+					const r = rects[i]
+					const top = r.top ?? 0
+					const bottom = r.bottom ?? 0
+					if (bottom > contentTopPx.value + 16 && top < pageH.value - contentBottomPx.value) {
+						const rid = r.id != null ? r.id : ''
+						if (rid.startsWith('scroll-para-')) {
+							const rest = rid.substring('scroll-para-'.length)
+							const dash = rest.indexOf('-')
+							if (dash > 0) {
+								const pc = parseInt(rest.substring(0, dash))
+								const po = parseInt(rest.substring(dash + 1))
+								if (!isNaN(pc) && !isNaN(po)) {
+									finish(pc, po)
+									return
+								}
+							}
+						}
+					}
+				}
+			}
+			finish(cid, 0)
+		}).exec()
+		setTimeout(() : void => {
+			finish(cid, 0)
+		}, 350)
+	}
+
+	/** 停止听书内部实现：停引擎/清高亮/结算听书时长/落盘进度/恢复普通阅读钟。
+	 *  endMs 优先取原生停止时间戳（锁屏/通知停止）；quiet 用于 H5 pagehide 安静结算。 */
+	function stopListeningInternal(reason : string, endMs : number, quiet : boolean) : void {
+		if (!listening.value) {
+			return
+		}
+		listening.value = false
+		listenStartSeq++
+		if (listenHeartbeatTimer >= 0) {
+			clearInterval(listenHeartbeatTimer)
+			listenHeartbeatTimer = -1
+		}
+		if (ttsController != null) {
+			ttsController!.stop()
+		}
+		clearSpeakHighlight()
+		lastListenPos = null
+		const end = endMs > 0 ? endMs : Date.now()
+		listenClock.finish(end, quiet)
+		saveProgress()
+		flushProgress()
+		if (bookId.value != VIRTUAL_BOOK_ID) {
+			updateBookReading(bookId.value, scrollMode.value ? anchorCid : currentChapterId.value)
+		}
+		// 页面可见且非卸载/关闭页：恢复普通阅读钟（听书期间普通钟未运行，无重复计数）
+		if (pageShown && reason != 'unload' && reason != 'pagehide') {
+			readingClock.onShown()
+		}
+	}
+
+	/** 错误收口：停止听书 + 按错误码提示 */
+	function handleListenError(code : string) : void {
+		if (listening.value) {
+			stopListeningInternal('error', Date.now(), false)
+		}
+		let key = 'reader.listenError'
+		if (code == 'initfail') {
+			key = 'reader.listenInitFail'
+		} else if (code == 'langmissing') {
+			key = 'reader.listenNoChinese'
+		} else if (code == 'chapter_load') {
+			key = 'reader.listenLoadFail'
+		} else if (code == 'nospeech' || code == 'unsupported') {
+			key = 'reader.listenUnsupported'
+		}
+		showToast(t(key))
+	}
+
+	/** 听书控制器桥接：章节取文/加载、位置上行、播完/原生停止/错误上行 */
+	function makeListenBridge() : ReaderTtsBridge {
+		return {
+			loadChapter: (cid : number) : Promise<void> => ensureChapterTexts([cid]),
+			chapterTexts: (cid : number) : string[] => {
+				const paras = paragraphsOf(cid)
+				const out : string[] = []
+				for (let i = 0; i < paras.length; i++) {
+					out.push(paras[i].text)
+				}
+				return out
+			},
+			chapterTitle: (cid : number) : string => chapterAt(cid).title,
+			chapterCount: () : number => chapters.value.length,
+			bookTitle: () : string => bookTitle.value,
+			onPosition: (pos : TtsPosition) : void => {
+				updateListenPosition(pos)
+			},
+			onComplete: (stoppedAtMs : number) : void => {
+				if (listening.value) {
+					stopListeningInternal('complete', stoppedAtMs > 0 ? stoppedAtMs : Date.now(), false)
+				}
+			},
+			onNativeStop: (reason : string, stoppedAtMs : number) : void => {
+				if (listening.value) {
+					stopListeningInternal(reason, stoppedAtMs > 0 ? stoppedAtMs : Date.now(), false)
+				}
+			},
+			onError: (code : string) : void => {
+				handleListenError(code)
+			}
+		} as ReaderTtsBridge
+	}
+
+	/** 开始听书：结算普通阅读钟→启动听书计时与心跳→解析起播位置→加载当前章正文→启动控制器 */
+	function startListening() : void {
+		if (listening.value) {
+			return
+		}
+		if (bookId.value == VIRTUAL_BOOK_ID || chapters.value.length == 0) {
+			return
+		}
+		// 先结算普通阅读钟（听书期间普通钟停用）
+		readingClock.settle(bookId.value, false)
+		// #ifdef MP-WEIXIN
+		// 微信端不做听书（保持占位提示，不启动引擎/计时）
+		return
+		// #endif
+		listening.value = true
+		pageShown = true
+		lastListenPos = null
+		clearSpeakHighlight()
+		listenClock.start(bookId.value)
+		if (listenHeartbeatTimer >= 0) {
+			clearInterval(listenHeartbeatTimer)
+		}
+		listenHeartbeatTimer = setInterval(() : void => {
+			if (!listening.value) {
+				return
+			}
+			const now = Date.now()
+			if (listenClock.isFlushDue(now)) {
+				listenClock.checkpoint(now, false)
+			}
+		}, LISTEN_HEARTBEAT_MS)
+		const seq = ++listenStartSeq
+		resolveListenStartPos((cid : number, origin : number, offset : number) : void => {
+			if (!listening.value || seq != listenStartSeq) {
+				return
+			}
+			const startCid = cid >= 0 && cid < chapters.value.length ? cid : currentChapterId.value
+			// 当前章正文已就绪（整文模式/H5 或已读入）：同步启动，保证 Web Speech API 在点击手势栈内调用 speak；
+			// 仅分章文件模式尚未读入时等异步补读完成再启动
+			if (paragraphsOf(startCid).length > 0) {
+				if (ttsController == null) {
+					ttsController = createReaderTts(makeListenBridge())
+				}
+				ttsController!.startAt(startCid, origin, offset)
+				return
+			}
+			ensureChapterTexts([startCid]).then(() : void => {
+				if (!listening.value || seq != listenStartSeq) {
+					return
+				}
+				if (ttsController == null) {
+					ttsController = createReaderTts(makeListenBridge())
+				}
+				ttsController!.startAt(startCid, origin, offset)
+			}, (_e: any) : void => {
+				if (!listening.value || seq != listenStartSeq) {
+					return
+				}
+				handleListenError('chapter_load')
+			})
+		})
+	}
+
+	/** 回前台（onShow）：未听书沿用原逻辑；听书态不启动普通钟，先从插件状态对账（可能发现后台已停止/播完，
+	 *  按原生停止时间戳结算避免把停止后的时间计为听书时长），仍在播再补记时长并恢复高亮/跟随 */
+	function handleListenShow() : void {
+		pageShown = true
+		if (!listening.value) {
+			readingClock.onShown()
+			return
+		}
+		if (ttsController != null) {
+			ttsController!.syncFromPlugin()
+		}
+		if (!listening.value) {
+			// 对账期间发现已在后台被原生停止/播完：stopListeningInternal 已因 pageShown=true 重启普通钟
+			return
+		}
+		const now = Date.now()
+		listenClock.checkpoint(now, false)
+		const pos = lastListenPos
+		if (pos != null) {
+			speakPos.value = pos
+			speakCurOpacity.value = 1.0
+			speakPrevPos.value = null
+			speakPrevOpacity.value = 0.0
+			followListenPosition(pos)
+		}
+	}
+
+	/** 退后台（onHide）：听书态保持播放并落盘进度/检查点，不结算普通钟；非听书态沿用原逻辑 */
+	function handleListenHide() : void {
+		pageShown = false
+		if (listening.value) {
+			flushProgress()
+			listenClock.checkpoint(Date.now(), false)
+			if (bookId.value != VIRTUAL_BOOK_ID) {
+				updateBookReading(bookId.value, scrollMode.value ? anchorCid : currentChapterId.value)
+			}
+			return
+		}
+		flushProgress()
+		recordReadingSession()
+	}
+
+	/** H5 标签页隐藏/关闭：Web Speech API 无法后台，停止听书并结算（quiet=pagehide 安静入账） */
+	function handleListenWebHidden(quiet : boolean) : void {
+		pageShown = false
+		if (listening.value) {
+			stopListeningInternal(quiet ? 'pagehide' : 'visibility', Date.now(), quiet)
+		}
+		if (!quiet) {
+			recordReadingSession()
+		}
+	}
+
+	/** 页面卸载清理：停止听书 + 释放控制器与定时器（卸载前普通钟如仍有未结算时长由 onUnload 原链路处理） */
+	function handleListenUnload() : void {
+		if (listening.value) {
+			stopListeningInternal('unload', Date.now(), false)
+		}
+		if (ttsController != null) {
+			ttsController!.release()
+			ttsController = null
+		}
+		if (listenHeartbeatTimer >= 0) {
+			clearInterval(listenHeartbeatTimer)
+			listenHeartbeatTimer = -1
+		}
+		clearSpeakFadeTimers()
+	}
+
+	listenStopEntry = (reason : string) : void => {
+		if (listening.value) {
+			stopListeningInternal(reason, Date.now(), false)
+		}
+	}
+	listenOnShowEntry = () : void => {
+		handleListenShow()
+	}
+	listenOnHideEntry = () : void => {
+		handleListenHide()
+	}
+	listenUnloadEntry = () : void => {
+		handleListenUnload()
+	}
+	listenWebHiddenEntry = (quiet : boolean) : void => {
+		handleListenWebHidden(quiet)
+	}
+
 	onUnload(() => {
+		// 听书清理必须在页面级定时器清理之前（停止引擎/释放控制器）
+		if (listenUnloadEntry != null) {
+			listenUnloadEntry!()
+		}
 		// 页面级定时器统一作废：卸载后回调仍可能触发（如卷曲预热会在 canvas dispose 后重建上下文、重排会再测量）
 		if (relayoutTimer >= 0) {
 			clearTimeout(relayoutTimer)
@@ -5586,9 +6296,20 @@
 		flushProgress()
 		recordReadingSession()
 	})
-	/** 听书悬浮球点击（ReaderControl 上行，功能占位） */
+	/** 听书悬浮球点击：点击“听”直接开始播放当前内容（不弹出面板），听书态点“停”停止；微信端保持现有占位提示 */
 	function onListenTap() : void {
+		// #ifdef MP-WEIXIN
 		showToast(t('reader.listenTodo'))
+		// #endif
+		// #ifndef MP-WEIXIN
+		if (listening.value) {
+			if (listenStopEntry != null) {
+				listenStopEntry!('user')
+			}
+		} else {
+			startListening()
+		}
+		// #endif
 	}
 </script>
 
@@ -5853,6 +6574,47 @@
 		border-radius: 4rpx;
 		background-color: rgba($bai-mute, 0.16);
 	}
+
+	/* 听书高亮条带/分段样式（设计令牌弱灰低透明度，与选区高亮同系但略强化；日夜通用）：
+	   App 端条带透明度由 JS 定时器写入内联 style 渐进渐出（vdom 引擎不支持 @keyframes）；
+	   Web/非 App 端正文分段走 CSS 关键帧渐入/渐出 */
+	.para-speak-band {
+		position: absolute;
+		border-radius: 4rpx;
+		background-color: rgba($bai-mute, 0.28);
+	}
+
+	/* #ifndef APP */
+	.para-speaking {
+		background-color: rgba($bai-mute, 0.28);
+		border-radius: 4rpx;
+		animation: speakFadeIn 0.14s ease-out both;
+	}
+
+	.para-speaking-out {
+		background-color: rgba($bai-mute, 0.28);
+		border-radius: 4rpx;
+		animation: speakFadeOut 0.2s ease-out both;
+	}
+
+	@keyframes speakFadeIn {
+		0% {
+			opacity: 0;
+		}
+		100% {
+			opacity: 1;
+		}
+	}
+
+	@keyframes speakFadeOut {
+		0% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+		}
+	}
+	/* #endif */
 
 	/* 划词高亮（Stitch: 灰 16% 背景；微圆角 2px，rounded 令牌未覆盖，保留字面值） */
 	.para-highlight {

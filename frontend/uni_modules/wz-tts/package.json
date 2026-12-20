@@ -1,0 +1,70 @@
+{
+	"id": "wz-tts",
+	"displayName": "端侧听书语音合成",
+	"version": "1.0.0",
+	"description": "端侧系统文字转语音（Android TextToSpeech / iOS AVSpeechSynthesizer / 鸿蒙 Core Speech Kit / Web Speech API）：本地音频缓存、原生队列、状态同步与锁屏后台播放（App 三端）。",
+	"keywords": [
+		"TTS",
+		"听书",
+		"文字转语音",
+		"TextToSpeech",
+		"AVSpeechSynthesizer"
+	],
+	"repository": "",
+	"engines": {
+		"HBuilderX": "^4.71",
+		"uni-app-x": "^4.71"
+	},
+	"dcloudext": {
+		"type": "uts",
+		"sale": {
+			"regular": {
+				"price": "0.00"
+			},
+			"sourcecode": {
+				"price": "0.00"
+			}
+		},
+		"contact": {
+			"qq": ""
+		},
+		"declaration": {
+			"ads": "无",
+			"data": "仅本机端侧语音合成，不采集不上传任何数据",
+			"permissions": "Android: FOREGROUND_SERVICE, FOREGROUND_SERVICE_MEDIA_PLAYBACK, POST_NOTIFICATIONS, WAKE_LOCK；鸿蒙: KEEP_BACKGROUND_RUNNING"
+		},
+		"npmurl": "",
+		"darkmode": "√",
+		"i18n": "√",
+		"widescreen": "√"
+	},
+	"uni_modules": {
+		"dependencies": [],
+		"encrypt": [],
+		"platforms": {
+			"cloud": {
+				"tcb": "x",
+				"aliyun": "x",
+				"alipay": "x"
+			},
+			"client": {
+				"uni-app-x": {
+					"app": {
+						"android": {
+							"extVersion": "1.0.0",
+							"minVersion": "21"
+						},
+						"ios": {
+							"extVersion": "1.0.0"
+						},
+						"harmony": {
+							"extVersion": "1.0.0"
+						}
+					}
+				},
+				"web": "√",
+				"mp": "-"
+			}
+		}
+	}
+}

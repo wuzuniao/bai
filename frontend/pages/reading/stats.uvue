@@ -60,7 +60,7 @@
 					<view v-for="(row, ri) in dayRows" :key="ri" class="day-row">
 						<text class="day-row-date">{{ row.date }}</text>
 						<view class="day-row-track">
-							<view v-for="(seg, si) in row.segs" :key="si" class="day-seg" :style="seg.style"></view>
+							<view v-for="(seg, si) in row.segs" :key="si" class="day-seg" :class="seg.listen ? 'day-seg-listen' : ''" :style="seg.style"></view>
 						</view>
 					</view>
 					<view class="day-axis">
@@ -228,9 +228,10 @@
 		segs: SegCell[]
 	}
 
-	/** 周分布图横线段（style 内联 left/width 百分比） */
+	/** 周分布图横线段（style 内联 left/width 百分比；listen=true 为听书时钟，渲染更淡颜色） */
 	type SegCell = {
 		style: string
+		listen: boolean
 	}
 
 
@@ -484,10 +485,11 @@
 		total: number
 	}
 
-	/** 单段阅读区间（当日 0-24 小时分钟刻度） */
+	/** 单段阅读区间（当日 0-24 小时分钟刻度；listen=true 为听书时钟） */
 	type MinuteRange = {
 		start: number
 		end: number
+		listen: boolean
 	}
 
 	/** 单日阅读区间归桶 */
@@ -523,16 +525,16 @@
 		return parseInt(ts.substring(11, 13)) * 60 + parseInt(ts.substring(14, 16))
 	}
 
-	/** 同日阅读区间归桶（本地兜底报表用，渲染时再合并） */
-	function addRange(buckets : DayRangeBucket[], key : string, start : number, end : number) : void {
+	/** 同日阅读区间归桶（本地兜底报表用，渲染时再合并；listen 区分听书时钟与普通阅读） */
+	function addRange(buckets : DayRangeBucket[], key : string, start : number, end : number, listen : boolean) : void {
 		for (let i = 0; i < buckets.length; i++) {
 			if (buckets[i].key == key) {
-				buckets[i].items.push({ start: start, end: end } as MinuteRange)
+				buckets[i].items.push({ start: start, end: end, listen: listen } as MinuteRange)
 				return
 			}
 		}
 		const items : MinuteRange[] = []
-		items.push({ start: start, end: end } as MinuteRange)
+		items.push({ start: start, end: end, listen: listen } as MinuteRange)
 		// UTS 里 `as` 已带必填字段的类型会编译成构造器调用，不能用空对象转型后再赋值
 		const bucket = { key: key, items: items } as DayRangeBucket
 		buckets.push(bucket)
@@ -548,35 +550,44 @@
 		return empty
 	}
 
-	/** 区间按起点排序并合并重叠/首尾相接段（输出与后端 report 的 ranges 同构） */
+	/** 区间按来源分组后按起点排序并合并重叠/首尾相接段（输出与后端 report 的 ranges 同构，带 listen 标记） */
 	function mergeRanges(items : MinuteRange[]) : UTSJSONObject[] {
 		const sorted = items.slice().sort((a : MinuteRange, b : MinuteRange) : number => a.start - b.start)
 		const out : UTSJSONObject[] = []
-		let curStart = -1
-		let curEnd = -1
-		for (let i = 0; i < sorted.length; i++) {
-			const r = sorted[i]
-			if (curStart < 0) {
-				curStart = r.start
-				curEnd = r.end
-			} else if (r.start <= curEnd) {
-				if (r.end > curEnd) {
+		// 普通阅读与听书时钟分别合并：两类区间不互相吞并（保证听书段保留 listen 标记）
+		for (let pass = 0; pass < 2; pass++) {
+			const wantListen = pass == 1
+			let curStart = -1
+			let curEnd = -1
+			for (let i = 0; i < sorted.length; i++) {
+				const r = sorted[i]
+				if (r.listen != wantListen) {
+					continue
+				}
+				if (curStart < 0) {
+					curStart = r.start
+					curEnd = r.end
+				} else if (r.start <= curEnd) {
+					if (r.end > curEnd) {
+						curEnd = r.end
+					}
+				} else {
+					const o = {} as UTSJSONObject
+					o['start'] = curStart
+					o['end'] = curEnd
+					o['listen'] = wantListen
+					out.push(o)
+					curStart = r.start
 					curEnd = r.end
 				}
-			} else {
+			}
+			if (curStart >= 0) {
 				const o = {} as UTSJSONObject
 				o['start'] = curStart
 				o['end'] = curEnd
+				o['listen'] = wantListen
 				out.push(o)
-				curStart = r.start
-				curEnd = r.end
 			}
-		}
-		if (curStart >= 0) {
-			const o = {} as UTSJSONObject
-			o['start'] = curStart
-			o['end'] = curEnd
-			out.push(o)
 		}
 		return out
 	}
@@ -675,7 +686,8 @@
 				}
 			}
 			if (eMin > sMin) {
-				addRange(rangeBuckets, day, sMin, eMin)
+				const src = s.getString('source') ?? 'txt'
+				addRange(rangeBuckets, day, sMin, eMin, src == 'listen')
 			}
 			// 书籍归属（本地缓存已无该书的流水不计入书籍榜）
 			const bookId = s.getNumber('book_id') ?? 0
@@ -954,11 +966,12 @@
 					const r = ranges[j] as UTSJSONObject
 					const start = r.getNumber('start') ?? 0
 					const end = r.getNumber('end') ?? start
+					const listen = r.getBoolean('listen') ?? false
 					const left = Math.min(Math.max(start, 0), DAY_MINUTES) * 100 / DAY_MINUTES
 					const width = Math.max(end - start, 0) * 100 / DAY_MINUTES
 					// 极短会话保底可见宽度；右端不越过 24:00
 					const w = Math.min(Math.max(width, DAY_SEG_MIN_PCT), 100 - left)
-					segs.push({ style: 'left: ' + pctText(left) + '%; width: ' + pctText(w) + '%;' } as SegCell)
+					segs.push({ style: 'left: ' + pctText(left) + '%; width: ' + pctText(w) + '%;', listen: listen } as SegCell)
 				}
 			}
 			rows.push({ date: '' + d.getDate(), segs: segs } as DayRow)
@@ -1493,6 +1506,11 @@
 		height: 12rpx;
 		background-color: $bai-ink;
 		border-radius: $bai-rounded-pill;
+	}
+
+	/* 听书时钟的阅读时长横条：颜色比普通阅读时钟（墨黑）更淡（弱文本灰令牌） */
+	.day-seg-listen {
+		background-color: $bai-mute;
 	}
 
 	.day-axis {
