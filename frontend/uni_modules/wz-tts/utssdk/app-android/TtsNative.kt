@@ -895,6 +895,11 @@ object TtsNative {
     }
 
     private fun requestAudioFocus() {
+        // 同一听书会话跨片段保持同一次焦点请求：同一应用再次申请焦点会让旧请求收到 AUDIOFOCUS_LOSS（vivo 实测），
+        // 旧监听按「被中断」调用 stopFromNative 停掉整段播放（表现为只播第一句就停）
+        if (audioFocusRequest != null || focusListener != null) {
+            return
+        }
         val ctx = appCtx ?: return
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val focusChange = AudioManager.OnAudioFocusChangeListener { change ->
