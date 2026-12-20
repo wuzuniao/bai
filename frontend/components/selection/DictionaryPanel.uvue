@@ -48,11 +48,11 @@
 								</view>
 							</view>
 
-							<!-- 主体字：拼音在字上方；右侧为可点击中文词典名 -->
+							<!-- 主体字区：拼音单独一行铺满卡片宽度自然换行；下方主字与右侧可点击中文词典名同行 -->
 							<view v-if="segments.length > 0" class="dict-word-head">
-								<view class="dict-word-main">
-									<text v-if="wordPinyin.length > 0" class="dict-word-pinyin">{{ wordPinyin }}</text>
-									<view class="dict-word-row">
+								<text v-if="wordPinyin.length > 0" class="dict-word-pinyin">{{ wordPinyin }}</text>
+								<view class="dict-word-row">
+									<view class="dict-word-main">
 										<rich-text v-if="hasGlyphToken(currentCard.word)" class="dict-word dict-word-rich" :nodes="glyphHtml(currentCard.word, currentCard.source, 68, true)"></rich-text>
 										<text v-else class="dict-word">{{ currentCard.word }}</text>
 										<!-- 当前选中字右侧语音按钮：点击播放当前字（预热中图标置灰、播放中声波图标轮播；听书同源端侧 TTS 插件） -->
@@ -60,9 +60,9 @@
 											<image class="dict-speak-icon" :src="dictSpeakIcon" />
 										</view>
 									</view>
-								</view>
-								<view class="dict-source-btn" @click.stop="openHelp">
-									<text class="dict-source-text">{{ currentSourceName }}</text>
+									<view class="dict-source-btn" @click.stop="openHelp">
+										<text class="dict-source-text">{{ currentSourceName }}</text>
+									</view>
 								</view>
 							</view>
 							<!-- 词条元信息：部首 / 笔画 / 繁简（去重后的字典字段） -->
@@ -192,8 +192,8 @@
 	 * 卡片整体为页面底部抽屉（至多占屏高 3/4，内容不足时贴合文字高度），内容区滚动；
 	 * 滚到顶/底后继续上下滑动切换词条（touch 事件边界接管）。
 	 * 头部按分享卡片设计（头像圆环半出顶缘 + 应用名居中，左右按需显示可点击切换卡片的滑动箭头），
-	 * 保存/分享按钮同行位于卡片外上部（头像右侧）；主体字按当前卡片字体显示（词条原文），拼音/注音置于字上方，
-	 * 右侧为可点击中文词典名（开源仓库同样显示中文名）；元信息展示部首/笔画/繁简与去重后的释义，
+	 * 保存/分享按钮同行位于卡片外上部（头像右侧）；主体字按当前卡片字体显示（词条原文），拼音/注音单独一行
+	 * 置于上方并铺满卡片宽度自然换行，主字行右侧为可点击中文词典名（开源仓库同样显示中文名）；元信息展示部首/笔画/繁简与去重后的释义，
 	 * 点击词典名打开帮助卡片（GET /dictionary/sources 获取正式署名/使用说明）。
 	 * 保存图片/分享仅导出当前卡片（参考 ShareCard 画布/封面链路；App-Android 导出降级提示）。
 	 */
@@ -1500,7 +1500,8 @@
 		const py = wordPinyin.value
 		let pinyinLines : CanvasLine[] = [] as CanvasLine[]
 		if (py.length > 0) {
-			pinyinLines = layoutCanvasLines(ctx, py, leftW, CARD_PINYIN_FS + 'px sans-serif', 16.0)
+			// 拼音单独占一行铺满卡片宽度（与预览一致），仅字头行受右侧词典名胶囊宽度约束
+			pinyinLines = layoutCanvasLines(ctx, py, CARD_TEXT_W, CARD_PINYIN_FS + 'px sans-serif', 16.0)
 		}
 		const pinyinTop = CARD_WORD_TOP
 		const wordTop = pinyinTop + pinyinLines.length * CARD_PINYIN_LH
@@ -2215,19 +2216,20 @@
 		color: $bai-on-primary;
 	}
 
-	/* 主体字：拼音在字上方，右侧为可点击词典名胶囊 */
+	/* 主体字区：拼音单独一行铺满卡片宽度自然换行；下方主字与右侧可点击词典名胶囊同行 */
 	.dict-word-head {
-		flex-direction: row;
-		align-items: flex-end;
+		flex-direction: column;
 		margin-top: 26rpx;
 	}
 
+	/* 主字与语音按钮同行：按钮紧贴当前选中字右侧、与字底对齐 */
 	.dict-word-main {
 		flex: 1;
-		flex-direction: column;
+		flex-direction: row;
+		align-items: flex-end;
 	}
 
-	/* 主体字与语音按钮同行：按钮紧贴当前选中字右侧、与字底对齐 */
+	/* 主字行：左侧主字占满剩余宽度，右侧词典名胶囊底对齐 */
 	.dict-word-row {
 		flex-direction: row;
 		align-items: flex-end;
