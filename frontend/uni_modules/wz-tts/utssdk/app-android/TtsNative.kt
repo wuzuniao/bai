@@ -176,13 +176,16 @@ object TtsNative {
         }
     }
 
-    fun startEngine(rate: Double, pitch: Double) {
+    // UTS 侧 number 编译为 Kotlin Number，混编入口须收 Number 再转浮点
+    fun startEngine(rate: Number, pitch: Number) {
+        val rateValueIn = rate.toDouble()
+        val pitchValueIn = pitch.toDouble()
         main.post {
-            if (rate > 0) {
-                rateValue = rate.toFloat()
+            if (rateValueIn > 0) {
+                rateValue = rateValueIn.toFloat()
             }
-            if (pitch > 0) {
-                pitchValue = pitch.toFloat()
+            if (pitchValueIn > 0) {
+                pitchValue = pitchValueIn.toFloat()
             }
             if (tts != null) {
                 try {

@@ -548,7 +548,8 @@
 		return out
 	}
 
-	/** 加载当前卡片所需字形图（Web 用 Image，小程序/App 用画布 createImage；超时/失败不阻塞导出） */
+	/** 加载当前卡片所需字形图（Web 用 Image，小程序用画布 createImage；Android 端暂不支持画布导出，整函数不参与编译；超时/失败不阻塞导出） */
+	// #ifndef APP-ANDROID
 	function loadGlyphImages(
 		canvas : any,
 		sourceCode : string,
@@ -609,6 +610,7 @@
 			finish()
 		}, 1800)
 	}
+	// #endif
 
 	/** 使用说明按行拆分为文本节点（帮助卡片逐行渲染，保留原文换行） */
 	function noticeLines(text : string) : string[] {
@@ -736,44 +738,77 @@
 		}
 	})
 
-	/** 打开查询面板（SelectionPopover 查询动作调用） */
-	function open(text : string) : void {
-		const trimmed = text.trim()
-		if (trimmed.length == 0) {
+	/** 当前卡片内容签名（封面复用判据） */
+	function cardCoverSign() : string {
+		const c = currentCard.value
+		let def = ''
+		if (c.pronunciations.length > 0 && c.pronunciations[0].senses.length > 0) {
+			def = c.pronunciations[0].senses[0].definition
+		}
+		return c.source + '|' + c.word + '|' + c.pinyin + '|' + def
+	}
+
+	/** 调度生成当前卡片分享封面（仅微信端；卡片切换时重算） */
+	function scheduleCover() : void {
+		// #ifdef MP-WEIXIN
+		const sign = cardCoverSign()
+		const reusable = coverUrl.value.length > 0 && sign.length > 0 && coverReadySign == sign && Date.now() - coverReadyAt < COVER_REUSE_WINDOW_MS
+		if (reusable) {
+			coverSign = sign
+			emit('shareImage', coverUrl.value)
 			return
 		}
-		stopDictSpeech()
-		queryText = trimmed
-		panelOpen.value = true
-		helpOpen.value = false
-		loading.value = true
-		errorText.value = ''
-		segments.value = [] as DictSegment[]
-		segIndex.value = 0
-		cardIndex.value = 0
-		coverUrl.value = ''
-		coverSign = ''
-		coverReadySign = ''
+		coverSign = sign
 		coverFailed.value = false
-		loadAnalyze()
-		// 预取来源/授权信息（帮助卡片 + 导出小字版本；不阻塞主查询）
-		if (!sourcesLoaded && !sourcesLoading.value) {
-			loadSources()
-		}
+		coverUrl.value = ''
+		emit('shareImage', '')
+		coverExportRetried = false
+		setTimeout(() : void => {
+			preGenerateCover()
+		}, 180)
+		// #endif
 	}
 
-	/** 关闭面板 */
-	function closePanel() : void {
-		stopDictSpeech()
-		panelOpen.value = false
+	/** 测量内容是否不足一屏（不足时上下都可直接切换词条） */
+	function measureContentFits() : void {
+		setTimeout(() : void => {
+			const proxy = self == null ? null : self.proxy
+			if (proxy == null) {
+				return
+			}
+			uni.createSelectorQuery().in(proxy).select('.dict-scroll').boundingClientRect((res1 : any) : void => {
+				if (res1 == null) {
+					return
+				}
+				const viewRect = res1 as NodeInfo
+				uni.createSelectorQuery().in(proxy).select('.dict-scroll-inner').boundingClientRect((res2 : any) : void => {
+					if (res2 == null) {
+						return
+					}
+					const innerRect = res2 as NodeInfo
+					const viewH = viewRect.height ?? 0
+					const innerH = innerRect.height ?? 0
+					contentFits = innerH <= viewH + 1
+					if (contentFits) {
+						bodyAtTop.value = true
+						bodyAtBottom.value = true
+					}
+				}).exec()
+			}).exec()
+		}, 120)
 	}
 
-	/** 重试当前查询 */
-	function retry() : void {
-		if (queryText.length == 0) {
-			return
-		}
-		loadAnalyze()
+	/** 重置卡片内容滚动（切换卡片/词条时回到顶部） */
+	function resetScroll() : void {
+		bodyAtTop.value = true
+		bodyAtBottom.value = false
+		lastBodyScrollTop = 0
+		contentFits = false
+		scrollTopPx.value = 1
+		setTimeout(() : void => {
+			scrollTopPx.value = 0
+		}, 30)
+		measureContentFits()
 	}
 
 	/** 查询分析接口并初始化卡片 */
@@ -826,6 +861,46 @@
 		})
 	}
 
+	/** 打开查询面板（SelectionPopover 查询动作调用） */
+	function open(text : string) : void {
+		const trimmed = text.trim()
+		if (trimmed.length == 0) {
+			return
+		}
+		stopDictSpeech()
+		queryText = trimmed
+		panelOpen.value = true
+		helpOpen.value = false
+		loading.value = true
+		errorText.value = ''
+		segments.value = [] as DictSegment[]
+		segIndex.value = 0
+		cardIndex.value = 0
+		coverUrl.value = ''
+		coverSign = ''
+		coverReadySign = ''
+		coverFailed.value = false
+		loadAnalyze()
+		// 预取来源/授权信息（帮助卡片 + 导出小字版本；不阻塞主查询）
+		if (!sourcesLoaded && !sourcesLoading.value) {
+			loadSources()
+		}
+	}
+
+	/** 关闭面板 */
+	function closePanel() : void {
+		stopDictSpeech()
+		panelOpen.value = false
+	}
+
+	/** 重试当前查询 */
+	function retry() : void {
+		if (queryText.length == 0) {
+			return
+		}
+		loadAnalyze()
+	}
+
 	/** 打开帮助卡片（一个卡片内按字典分节） */
 	function openHelp() : void {
 		helpOpen.value = true
@@ -836,48 +911,6 @@
 
 	function closeHelp() : void {
 		helpOpen.value = false
-	}
-
-	/** 重置卡片内容滚动（切换卡片/词条时回到顶部） */
-	function resetScroll() : void {
-		bodyAtTop.value = true
-		bodyAtBottom.value = false
-		lastBodyScrollTop = 0
-		contentFits = false
-		scrollTopPx.value = 1
-		setTimeout(() : void => {
-			scrollTopPx.value = 0
-		}, 30)
-		measureContentFits()
-	}
-
-	/** 测量内容是否不足一屏（不足时上下都可直接切换词条） */
-	function measureContentFits() : void {
-		setTimeout(() : void => {
-			const proxy = self == null ? null : self.proxy
-			if (proxy == null) {
-				return
-			}
-			uni.createSelectorQuery().in(proxy).select('.dict-scroll').boundingClientRect((res1 : any) : void => {
-				if (res1 == null) {
-					return
-				}
-				const viewRect = res1 as NodeInfo
-				uni.createSelectorQuery().in(proxy).select('.dict-scroll-inner').boundingClientRect((res2 : any) : void => {
-					if (res2 == null) {
-						return
-					}
-					const innerRect = res2 as NodeInfo
-					const viewH = viewRect.height ?? 0
-					const innerH = innerRect.height ?? 0
-					contentFits = innerH <= viewH + 1
-					if (contentFits) {
-						bodyAtTop.value = true
-						bodyAtBottom.value = true
-					}
-				}).exec()
-			}).exec()
-		}, 120)
 	}
 
 	function onBodyScroll(e : UniScrollEvent) : void {
@@ -1151,7 +1184,7 @@
 			if (run.isGlyph) {
 				const img = images.get(run.token)
 				if (img != null) {
-					ctx.drawImage(img, cx, yTop + (lineH - glyphSize) / 2, glyphSize, glyphSize)
+					ctx.drawImage(img as UniImageElementImpl, cx, yTop + (lineH - glyphSize) / 2, glyphSize, glyphSize)
 				} else {
 					ctx.fillText('□', cx, baseline)
 				}
@@ -1376,6 +1409,8 @@
 		} as CardExportLayout
 	}
 
+	/** 绘制完整卡片与 5:4 转发封面（依赖画布节点 width/height，Android 端暂不支持画布导出，不参与编译） */
+	// #ifndef APP-ANDROID
 	/** 绘制完整卡片（保存图片；头部与预览同构：头像圆环 + 应用名居中） */
 	function drawFullCard(
 		ctx : CanvasRenderingContext2D,
@@ -1496,6 +1531,7 @@
 		ctx.font = '12px sans-serif'
 		ctx.fillText(currentSourceName.value, COVER_PAD, COVER_H - 24.0)
 	}
+	// #endif
 
 	/** 导出画布（Web 下载 PNG；小程序/App 保存相册或上传封面） */
 	function exportCanvas(canvas : any, forShare : boolean) : void {
@@ -1517,7 +1553,7 @@
 		}
 		return
 		// #endif
-		// #ifndef WEB
+		// #ifndef WEB || APP-ANDROID
 		uni.canvasToTempFilePath({
 			canvas: canvas,
 			success: (res2) => {
@@ -1556,7 +1592,8 @@
 		// #endif
 	}
 
-	/** 加载头像图（失败/超时按浅色圆兜底，不阻塞导出） */
+	/** 加载头像图（失败/超时按浅色圆兜底，不阻塞导出；Android 端暂不支持画布导出，整函数不参与编译） */
+	// #ifndef APP-ANDROID
 	function loadLogoImage(canvas : any, onDone : (logo : any, withLogo : boolean) => void) : void {
 		let img : any = null
 		if (props.logoSrc.length > 0) {
@@ -1591,6 +1628,7 @@
 			finish(false)
 		}, 1200)
 	}
+	// #endif
 
 	/** 绘制并导出（forShare=false 保存图片；true 生成分享封面） */
 	function drawAndExport(canvas : any, forShare : boolean) : void {
@@ -1662,37 +1700,6 @@
 			}
 			drawAndExport(node, false)
 		}).exec()
-		// #endif
-	}
-
-	/** 当前卡片内容签名（封面复用判据） */
-	function cardCoverSign() : string {
-		const c = currentCard.value
-		let def = ''
-		if (c.pronunciations.length > 0 && c.pronunciations[0].senses.length > 0) {
-			def = c.pronunciations[0].senses[0].definition
-		}
-		return c.source + '|' + c.word + '|' + c.pinyin + '|' + def
-	}
-
-	/** 调度生成当前卡片分享封面（仅微信端；卡片切换时重算） */
-	function scheduleCover() : void {
-		// #ifdef MP-WEIXIN
-		const sign = cardCoverSign()
-		const reusable = coverUrl.value.length > 0 && sign.length > 0 && coverReadySign == sign && Date.now() - coverReadyAt < COVER_REUSE_WINDOW_MS
-		if (reusable) {
-			coverSign = sign
-			emit('shareImage', coverUrl.value)
-			return
-		}
-		coverSign = sign
-		coverFailed.value = false
-		coverUrl.value = ''
-		emit('shareImage', '')
-		coverExportRetried = false
-		setTimeout(() : void => {
-			preGenerateCover()
-		}, 180)
 		// #endif
 	}
 

@@ -81,14 +81,14 @@ function splitLongSpan(text: string, s: number, e: number, out: ChunkSpan[]) : v
 		}
 		let cut = -1
 		for (let k = limit; k > a + 8; k--) {
-			if (isCommaBreak(text.charCodeAt(k))) {
+			if (isCommaBreak(text.charCodeAt(k) ?? 0)) {
 				cut = k
 				break
 			}
 		}
 		if (cut < 0) {
 			cut = limit
-			if (cut > a && isHighSurrogate(text.charCodeAt(cut)) && isLowSurrogate(text.charCodeAt(cut + 1))) {
+			if (cut > a && isHighSurrogate(text.charCodeAt(cut) ?? 0) && isLowSurrogate(text.charCodeAt(cut + 1) ?? 0)) {
 				cut--
 			}
 		}
@@ -97,7 +97,7 @@ function splitLongSpan(text: string, s: number, e: number, out: ChunkSpan[]) : v
 		}
 		out.push({ start: a, end: cut } as ChunkSpan)
 		a = cut + 1
-		while (a <= e && isSpaceChar(text.charCodeAt(a))) {
+		while (a <= e && isSpaceChar(text.charCodeAt(a) ?? 0)) {
 			a++
 		}
 	}
@@ -107,10 +107,10 @@ function splitLongSpan(text: string, s: number, e: number, out: ChunkSpan[]) : v
 function pushSpan(out: ChunkSpan[], text: string, s: number, e: number) : void {
 	let a = s
 	let b = e
-	while (a <= b && isSpaceChar(text.charCodeAt(a))) {
+	while (a <= b && isSpaceChar(text.charCodeAt(a) ?? 0)) {
 		a++
 	}
-	while (b >= a && isSpaceChar(text.charCodeAt(b))) {
+	while (b >= a && isSpaceChar(text.charCodeAt(b) ?? 0)) {
 		b--
 	}
 	if (a > b) {
@@ -141,10 +141,10 @@ export function splitParagraphText(text: string, fromOffset: number) : ChunkSpan
 	}
 	let i = start
 	while (i < len) {
-		const code = text.charCodeAt(i)
+		const code = text.charCodeAt(i) ?? 0
 		if (isSentenceEnd(code) && i > start) {
 			let j = i + 1
-			while (j < len && isClosingQuote(text.charCodeAt(j))) {
+			while (j < len && isClosingQuote(text.charCodeAt(j) ?? 0)) {
 				j++
 			}
 			pushSpan(out, text, start, j - 1)
@@ -286,7 +286,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 		const weights: number[] = []
 		let total = 0.0
 		for (let i = 0; i < len; i++) {
-			const w = weightOfChar(chunk.text.charCodeAt(i))
+			const w = weightOfChar(chunk.text.charCodeAt(i) ?? 0)
 			weights.push(w)
 			total += w
 		}
