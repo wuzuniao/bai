@@ -6,6 +6,7 @@
  *   - 双指缩放：1x~8x，缩放期间复用旧位图（模糊），松手后按新缩放级别重渲染；
  *   - 双击：1x ↔ 2x；
  *   - 单击回调：通知页面切换上下控制栏（原生 View 消费触摸，页面层收不到 click）；
+ *   - 上下滚动回调：每次手势内正文纵向滚动位移时通知页面（用于自动收起控制栏，每手势至多一次）；
  *   - 页码回调：视口顶部所在页变化时通知页面（进度=页码/总页数）。
  * 默认缩放（仅打开时）：显示宽 = min(视口宽, 页宽 pt × density)，即屏幕宽 ≥ 页面 100% 时按页面宽居中，
  * 屏幕宽 < 页面宽时按屏幕宽适配（页面宽未知按 A4 595×842 兜底）。
@@ -40,6 +41,8 @@ let currentHost : ViewGroup | null = null
 let pageListener : ((page : number, total : number) => void) | null = null
 /** 单击回调（页面层注册，用于切换控制栏） */
 let tapListener : (() => void) | null = null
+/** 上下滚动回调（页面层注册，用于自动收起控制栏） */
+let scrollListener : (() => void) | null = null
 
 /** 是否密码相关异常（SecurityException / PDFBox InvalidPasswordException） */
 function isPasswordError(e : any) : boolean {
@@ -152,6 +155,11 @@ export function setPdfTapListener(cb : (() => void) | null) : void {
 	tapListener = cb
 }
 
+/** 注册上下滚动回调（页面挂载前调用；正文纵向滚动位移时每手势至多触发一次） */
+export function setPdfScrollListener(cb : (() => void) | null) : void {
+	scrollListener = cb
+}
+
 /** 挂载原生阅读视图到 uvue 容器 */
 export function attachPdfView(host : ViewGroup, path : string, password : string, initialPage : number, pageWidthPt : number, pageHeightPt : number, pageCountHint : number, viewWidthPx : number) : void {
 	detachPdfView()
@@ -160,7 +168,7 @@ export function attachPdfView(host : ViewGroup, path : string, password : string
 		const renderer = openRenderer(path, password, ctx)
 		const view = new PdfReaderNativeView(ctx)
 		const total = pageCountHint > 0 ? pageCountHint : renderer.pageCount.toDouble()
-		view.setup(renderer, pageWidthPt, pageHeightPt, total, initialPage, pageListener, tapListener)
+		view.setup(renderer, pageWidthPt, pageHeightPt, total, initialPage, pageListener, tapListener, scrollListener)
 		const lp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 		host.addView(view, lp)
 		currentView = view
@@ -206,6 +214,9 @@ class PdfReaderNativeView extends View {
 	private paint : Paint = new Paint()
 	private onPage : ((page : number, total : number) => void) | null = null
 	private onTap : (() => void) | null = null
+	private onScroll : (() => void) | null = null
+	/** 本次手势是否已上报过滚动（每手势至多回调一次，避免逐帧跨桥） */
+	private scrollNotified : boolean = false
 	private density : number = 1.0
 	private pinching : boolean = false
 	private pinchStartDist : number = 0
@@ -222,13 +233,14 @@ class PdfReaderNativeView extends View {
 		this.paint.setAntiAlias(true)
 	}
 
-	setup(renderer : PdfRenderer, pageWpt : number, pageHpt : number, pageCount : number, initialPage : number, onPage : ((page : number, total : number) => void) | null, onTap : (() => void) | null) : void {
+	setup(renderer : PdfRenderer, pageWpt : number, pageHpt : number, pageCount : number, initialPage : number, onPage : ((page : number, total : number) => void) | null, onTap : (() => void) | null, onScroll : (() => void) | null) : void {
 		this.renderer = renderer
 		this.pageWpt = pageWpt > 0 ? pageWpt : 595
 		this.pageHpt = pageHpt > 0 ? pageHpt : 842
 		this.pageCount = pageCount.toInt()
 		this.onPage = onPage
 		this.onTap = onTap
+		this.onScroll = onScroll
 		this.currentPage = initialPage
 	}
 
@@ -438,6 +450,7 @@ class PdfReaderNativeView extends View {
 			this.lastX = event.getX().toDouble()
 			this.lastY = event.getY().toDouble()
 			this.moved = false
+			this.scrollNotified = false
 			return true
 		}
 		if (action == MotionEvent.ACTION_POINTER_DOWN) {
@@ -476,11 +489,20 @@ class PdfReaderNativeView extends View {
 			if (Math.abs(ddx) > 3 || Math.abs(ddy) > 3) {
 				this.moved = true
 			}
+			const prevScrollY = this.scrollY
 			this.scrollX -= ddx
 			this.scrollY -= ddy
 			this.lastX = x
 			this.lastY = y
 			this.clampScroll()
+			// 纵向滚动位移（到顶/到底被钳制时不算）→ 通知页面收起控制栏
+			if (!this.scrollNotified && this.scrollY != prevScrollY) {
+				this.scrollNotified = true
+				const scroll = this.onScroll
+				if (scroll != null) {
+					scroll()
+				}
+			}
 			this.invalidate()
 			return true
 		}

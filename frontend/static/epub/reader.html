@@ -241,6 +241,13 @@
 	function toggleBars() {
 		setBarsVisible(!barsVisible);
 	}
+	/** 正文上下滑动时自动收起上下控制栏（与 TXT 阅读页同口径）；设置面板展开期间不收：
+	 *  字号调整会改变内容高度并触发程序性滚动，收起会把设置面板一起带走、打断调节 */
+	function hideBarsOnScroll() {
+		if (barsVisible && !settingsEl.classList.contains('open')) {
+			setBarsVisible(false);
+		}
+	}
 
 	function showLoading(text) {
 		loadingEl.textContent = text || '正在打开 EPUB...';
@@ -577,6 +584,11 @@
 	document.getElementById('viewer').addEventListener('click', function () {
 		toggleBars();
 	});
+	// 上下滚动时自动收起上下控制栏：scrolled-doc 的滚动发生在 epub.js 的 .epub-container 上，
+	// scroll 事件不冒泡，故在 viewer 上用捕获阶段监听（容器随书打开才创建，此处不依赖其存在）
+	document.getElementById('viewer').addEventListener('scroll', function () {
+		hideBarsOnScroll();
+	}, true);
 
 	if (mode === 'h5') {
 		if (!bookId) {

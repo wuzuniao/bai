@@ -94,7 +94,7 @@
 	import '@/pages/reading/utils/locales/pdfrender.uts'
 	// #ifdef APP-ANDROID
 	import ViewGroup from 'android.view.ViewGroup'
-	import { attachPdfView as attachAndroidPdf, setPdfPageListener as setAndroidPageListener, setPdfTapListener as setAndroidTapListener, detachPdfView as detachAndroidPdf } from '@/uni_modules/wz-pdf-view'
+	import { attachPdfView as attachAndroidPdf, setPdfPageListener as setAndroidPageListener, setPdfTapListener as setAndroidTapListener, setPdfScrollListener as setAndroidScrollListener, detachPdfView as detachAndroidPdf } from '@/uni_modules/wz-pdf-view'
 	// #endif
 	// #ifdef APP-IOS
 	import { UIView } from 'UIKit'
@@ -350,6 +350,12 @@
 		setAndroidTapListener(() : void => {
 			toggleChrome()
 		})
+		setAndroidScrollListener(() : void => {
+			// 上下滑动正文即收起上下控制栏（与 TXT / 网页阅读页一致）
+			if (chromeVisible.value) {
+				chromeVisible.value = false
+			}
+		})
 		attachAndroidPdf(androidHost, path, pwd, initialPage - 1, pageWidthPt.value, pageHeightPt.value, pageCount.value, winW.value)
 		// #endif
 		// #ifdef APP-IOS
@@ -579,11 +585,14 @@
 		// #endif
 	}
 
-	/** Web / 鸿蒙端滚动：页码 → 进度 + 渲染窗口 */
+	/** Web / 鸿蒙端滚动：页码 → 进度 + 渲染窗口；上下滑动正文即收起上下控制栏（与 TXT / 网页阅读页一致） */
 	function onWebScroll(e : UniScrollEvent) : void {
 		// #ifdef WEB || APP-HARMONY
 		if (webPageH.value <= 0 || pageCount.value <= 0) {
 			return
+		}
+		if (chromeVisible.value) {
+			chromeVisible.value = false
 		}
 		const page = Math.floor(e.detail.scrollTop / webPageH.value) + 1
 		const p = Math.min(pageCount.value, Math.max(1, page))
