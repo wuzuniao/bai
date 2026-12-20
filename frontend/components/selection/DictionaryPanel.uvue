@@ -296,13 +296,19 @@
 		}
 		return s
 	})
-	/** 帮助卡片缩放（居中弹窗，缩放原点居中） */
+	/** 授权说明卡片宽度占窗口宽比例（左右留白各 (1 - 比例) / 2，随窗口自适应，不设固定宽） */
+	const HELP_CARD_WIDTH_RATIO : number = 0.86
+	/** 帮助卡片样式：宽度按窗口宽百分比自适应（布局宽 = 窗口宽×比例÷缩放比，缩放后视觉宽即窗口宽×比例），
+	 *  宽屏经 popScale 收口内部字号尺寸，缩放原点居中保持弹窗居中 */
 	const helpPopStyle = computed<string>(() : string => {
 		const k = popScale.value
-		if (k == 1) {
-			return ''
+		const kk = k > 0 ? k : 1
+		const cardW = Math.round(canvasLayoutW() * HELP_CARD_WIDTH_RATIO / kk)
+		let s = 'width:' + cardW + 'px;'
+		if (k != 1) {
+			s = s + 'transform:scale(' + k + ');transform-origin:50% 50%'
 		}
-		return 'transform:scale(' + k + ');transform-origin:50% 50%'
+		return s
 	})
 	/** 组件根内联样式：App 端浮层打开时铺满页面（absolute 遮罩宿主须实尺寸） */
 	const rootStyle = computed<string>(() : string => {
@@ -2323,8 +2329,7 @@
 	}
 
 	.dict-help-card {
-		width: 620rpx;
-		max-width: 620rpx;
+		/* 宽度由内联样式按窗口宽百分比下发（HELP_CARD_WIDTH_RATIO），此处不设固定宽 */
 		background-color: $bai-canvas;
 		border-radius: $bai-rounded-xl;
 		padding: 28rpx 30rpx;
