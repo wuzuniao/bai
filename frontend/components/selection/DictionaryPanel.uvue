@@ -4,8 +4,8 @@
 			<view class="dict-pop" :style="popStyle" @click.stop>
 				<!-- 卡片外上部操作：保存当前卡片 / 分享当前卡片（深色遮罩上，圆角胶囊） -->
 				<view v-if="segments.length > 0" class="dict-topbar">
-					<view class="dict-action" @click="saveCardImage">
-						<text class="dict-action-text">{{ t('dict.saveImage') }}</text>
+					<view class="dict-action" :class="onlySaveAction ? 'dict-action-primary' : ''" @click="saveCardImage">
+						<text class="dict-action-text" :class="onlySaveAction ? 'dict-action-text-primary' : ''">{{ t('dict.saveImage') }}</text>
 					</view>
 					<!-- #ifdef MP-WEIXIN -->
 					<button class="dict-action dict-action-share" open-type="share" :disabled="!shareActionReady">
@@ -159,7 +159,7 @@
 		</view>
 
 		<!-- 导出/分享封面用隐藏画布 -->
-		<canvas id="dict-canvas" type="2d" class="dict-canvas"></canvas>
+		<canvas id="dict-canvas" type="2d" class="dict-canvas" :style="dictCanvasStyle"></canvas>
 	</view>
 </template>
 
@@ -265,6 +265,14 @@
 	const coverFailed = ref(false)
 	let coverExportRetried = false
 	const shareActionReady = computed<boolean>(() : boolean => coverUrl.value.length > 0 || coverFailed.value)
+	/** 仅「保存为图片」一个操作按钮（非微信端无分享按钮，单独展示时按主按钮高亮；有分享按钮时仍只突出分享） */
+	let onlySaveAction = true
+	// #ifdef MP-WEIXIN
+	onlySaveAction = false
+	// #endif
+	/** 隐藏导出画布高度（px）：鸿蒙端画布导出取布局尺寸，按卡片实测高度动态撑高避免长卡被裁切 */
+	const exportCanvasHeightPx = ref(500)
+	const dictCanvasStyle = computed<string>(() : string => 'height:' + exportCanvasHeightPx.value + 'px')
 
 	/** 预览/帮助卡片缩放（与 ShareCard 同口径：画布内宿主用画布缩放比，画布外按内容列口径收口） */
 	const popScale = computed<number>(() : number => {
@@ -274,13 +282,19 @@
 		const w = canvasLayoutW()
 		return w <= CONTENT_CAP_PX ? 1 : CONTENT_CAP_PX / w
 	})
-	/** 抽屉自缩放：锚点为底边中点，宽屏缩回内容列宽后仍贴齐页面底部 */
+	/** 抽屉自缩放：锚点为底边中点；画布外宽屏下卡片布局宽铺满窗口（视觉宽随窗口自适应），
+	 *  rpx 视觉尺寸仍经缩放比收口为内容列口径（与阅读页正文/控制栏同策略） */
 	const popStyle = computed<string>(() : string => {
 		const k = popScale.value
-		if (k == 1) {
-			return ''
+		let s = ''
+		if (!props.hostScaled) {
+			const layoutW = k > 0 ? Math.round(canvasLayoutW() / k) : canvasLayoutW()
+			s = 'width:' + layoutW + 'px;'
 		}
-		return 'transform:scale(' + k + ');transform-origin:50% 100%'
+		if (k != 1) {
+			s = s + 'transform:scale(' + k + ');transform-origin:50% 100%'
+		}
+		return s
 	})
 	/** 帮助卡片缩放（居中弹窗，缩放原点居中） */
 	const helpPopStyle = computed<string>(() : string => {
@@ -1533,6 +1547,99 @@
 	}
 	// #endif
 
+	// #ifdef APP-HARMONY
+	/** 鸿蒙端导出：CanvasContext.toDataURL → base64 写缓存文件 → 保存相册（鸿蒙不支持 canvasToTempFilePath） */
+	function exportCanvasHarmony(cc : CanvasContext) : void {
+		let dataUrl = ''
+		try {
+			dataUrl = cc.toDataURL('image/png')
+		} catch (e) {
+			emit('toast', t('dict.saveFail'))
+			return
+		}
+		let b64 = dataUrl
+		const comma = b64.indexOf(',')
+		if (comma >= 0) {
+			b64 = b64.substring(comma + 1)
+		}
+		if (b64.length == 0) {
+			emit('toast', t('dict.saveFail'))
+			return
+		}
+		const filePath = uni.env.CACHE_PATH + '/dict_card_' + Date.now().toString() + '.png'
+		uni.getFileSystemManager().writeFile({
+			filePath: filePath,
+			data: b64,
+			encoding: 'base64',
+			success: (_res) => {
+				uni.saveImageToPhotosAlbum({
+					filePath: filePath,
+					success: () => {
+						emit('toast', t('dict.savedAlbum'))
+					},
+					fail: () => {
+						emit('toast', t('dict.saveFailPerm'))
+					}
+				})
+			},
+			fail: (_err) => {
+				emit('toast', t('dict.saveFail'))
+			}
+		})
+	}
+
+	/** 鸿蒙端绘制并导出（CanvasContext 提供 createImage/getContext；按卡片实测高度撑高隐藏画布后绘制） */
+	function drawAndExportHarmony(cc : CanvasContext) : void {
+		const ctx = cc.getContext('2d')
+		if (ctx == null) {
+			emit('toast', t('dict.saveFail'))
+			return
+		}
+		const dpr = uni.getWindowInfo().pixelRatio
+		const layout = layoutFullCard(ctx)
+		exportCanvasHeightPx.value = Math.max(1, Math.ceil(layout.totalH))
+		// 等隐藏画布按新高度完成布局后再绘制
+		setTimeout(() : void => {
+			const drawNow = (images : Map<string, any>) : void => {
+				loadLogoImage(cc, (logo : any, withLogo : boolean) : void => {
+					// 重设前先归零变换，避免多次保存累积 scale(dpr)
+					ctx.resetTransform()
+					drawFullCard(ctx, ctx.canvas, dpr, images, logo, withLogo)
+					// 等鸿蒙画布绘制指令刷新后再取图
+					setTimeout(() : void => {
+						exportCanvasHarmony(cc)
+					}, 100)
+				})
+			}
+			const tokens = collectCardGlyphTokens()
+			if (tokens.length == 0) {
+				drawNow(new Map<string, any>())
+				return
+			}
+			loadGlyphImages(cc, currentCard.value.source, tokens, drawNow)
+		}, 100)
+	}
+
+	/** 鸿蒙端保存卡片：经 CanvasContext 异步获取上下文后绘制导出 */
+	function saveCardImageHarmony() : void {
+		const proxy = self == null ? null : self.proxy
+		if (proxy == null) {
+			emit('toast', t('dict.saveFail'))
+			return
+		}
+		uni.createCanvasContextAsync({
+			id: 'dict-canvas',
+			component: proxy,
+			success: (cc : CanvasContext) => {
+				drawAndExportHarmony(cc)
+			},
+			fail: () => {
+				emit('toast', t('dict.saveFail'))
+			}
+		})
+	}
+	// #endif
+
 	/** 导出画布（Web 下载 PNG；小程序/App 保存相册或上传封面） */
 	function exportCanvas(canvas : any, forShare : boolean) : void {
 		// #ifdef WEB
@@ -1679,6 +1786,10 @@
 			return
 		}
 		drawAndExport(canvas, false)
+		return
+		// #endif
+		// #ifdef APP-HARMONY
+		saveCardImageHarmony()
 		return
 		// #endif
 		// #ifndef WEB
@@ -1883,7 +1994,7 @@
 	}
 
 	.dict-card {
-		width: 750rpx;
+		width: 100%;
 		background-color: $bai-canvas;
 		border-top-left-radius: $bai-rounded-xl;
 		border-top-right-radius: $bai-rounded-xl;
@@ -1955,6 +2066,12 @@
 		border-color: $bai-ink;
 	}
 
+	/* 独占操作条的主按钮（仅保存为图片时）与分享按钮同款黑底白字 */
+	.dict-action-primary {
+		background-color: $bai-ink;
+		border-color: $bai-ink;
+	}
+
 	.dict-action-text {
 		font-size: 21rpx;
 		line-height: 30rpx;
@@ -1977,26 +2094,26 @@
 		flex-direction: column;
 	}
 
-	/* 主体字与语音按钮同行：按钮紧贴当前选中字右侧、与字身垂直居中 */
+	/* 主体字与语音按钮同行：按钮紧贴当前选中字右侧、与字底对齐 */
 	.dict-word-row {
 		flex-direction: row;
-		align-items: center;
+		align-items: flex-end;
 	}
 
 	.dict-speak-btn {
 		flex-shrink: 0;
 		margin-left: 12rpx;
+		/* 图标视图底部留白 + 字行盒底部半行距，负外边距抵消使喇叭底缘贴齐字底 */
+		margin-bottom: -8rpx;
 		width: 58rpx;
 		height: 58rpx;
-		border-radius: $bai-rounded-pill;
-		background-color: $bai-canvas-soft;
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
 	}
 
 	.dict-speak-btn-active {
-		background-color: rgba($bai-ink, 0.12);
+		opacity: 0.45;
 	}
 
 	.dict-speak-icon {

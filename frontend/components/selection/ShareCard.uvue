@@ -14,9 +14,9 @@
 							v-for="(para, pi) in shareParas"
 							:key="pi"
 							class="share-para"
-							:class="pi > 0 ? 'share-para-gap' : ''"
+							:class="pi > 0 && !quoteAlign ? 'share-para-gap' : ''"
 						>
-							<text v-if="pi == 0 && quoteStartsAtParaStart()" class="share-quote-mark share-quote-mark-hung">“</text>
+							<text v-if="pi == 0 && !quoteAlign && quoteStartsAtParaStart()" class="share-quote-mark share-quote-mark-hung">“</text>
 							<text class="share-card-text"><text v-for="(r, ri) in para" :key="ri" :class="r.cls">{{ r.text }}</text></text>
 						</view>
 						<view v-if="shareData.thoughtText.length > 0" class="share-card-thought">
@@ -29,8 +29,8 @@
 					<image class="share-card-logo" :src="logoSrc" />
 				</view>
 				<view class="share-actions">
-					<view class="share-action" @click="saveShareImage">
-						<text class="share-action-text">{{ t('sel.saveImage') }}</text>
+					<view class="share-action" :class="onlySaveAction ? 'share-action-primary' : ''" @click="saveShareImage">
+						<text class="share-action-text" :class="onlySaveAction ? 'share-action-text-primary' : ''">{{ t('sel.saveImage') }}</text>
 					</view>
 					<!-- #ifdef MP-WEIXIN -->
 					<!-- 封面未就绪时禁用：确保点开转发时 imageUrl 已就绪（否则微信抓不到图 → 卡片无封面） -->
@@ -48,7 +48,7 @@
 		</view>
 
 		<!-- 分享卡片绘制画布（隐藏，仅用于导出图片） -->
-		<canvas id="share-canvas" type="2d" class="share-canvas"></canvas>
+		<canvas id="share-canvas" type="2d" class="share-canvas" :style="shareCanvasStyle"></canvas>
 	</view>
 </template>
 
@@ -90,8 +90,10 @@
 		pageH: number
 		/** 宿主页面是否套了多屏设计画布（true=预览卡片按缩放比自缩放） */
 		hostScaled: boolean
+		/** 引用排版模式：true=短行诗句（首页诗，不缩进段落、开引号随文流）；false=正文流式段落 */
+		quoteAlign: boolean
 	}>()
-	const emit = defineEmits(['toast', 'shareImage', 'overlayChanged'])
+	const emit = defineEmits(['toast', 'shareImage', 'overlayChanged', 'dismiss'])
 
 	/** 预览卡片缩放比：画布内宿主用设计画布缩放比；画布外宿主（首页诗卡/阅读页）的 rpx 在宽屏按
 	 *  窗口宽无钳制放大（鸿蒙三屏 1.477 倍，卡片/头像角标/按钮全成巨物），按设计列宽口径
@@ -149,6 +151,11 @@
 	const coverReady = computed(() : boolean => coverUrl.value.length > 0)
 	/** 分享按钮可点（封面就绪，或生成失败放行） */
 	const shareActionReady = computed(() : boolean => coverReady.value || coverFailed.value)
+	/** 仅「保存为图片」一个操作按钮（非微信端无分享按钮，单独展示时按主按钮高亮；有分享按钮时仍只突出分享） */
+	let onlySaveAction = true
+	// #ifdef MP-WEIXIN
+	onlySaveAction = false
+	// #endif
 	/** 打开分享时的内容快照（渲染与绘制共用非空数据） */
 	const shareData = ref<ShareQuoteCtx>({
 		farBefore: '',
@@ -188,8 +195,9 @@
 		}
 		// 开引号仅在上/下文渐出场景渲染（“ 位于文字流中不影响对齐）；“ 恰在段首时（无上/下文，
 		// 选区起点即段首）渲染会推歪首段文字、与后续段左缘参差，故不渲染——各段统一「段首两全角
-		// 缩进」文字左缘对齐，闭引号贴尾不受影响（与画布 buildShareQuoteRuns 同规则）
-		if (!quoteStartsAtParaStart()) {
+		// 缩进」文字左缘对齐，闭引号贴尾不受影响（与画布 buildShareQuoteRuns 同规则）；
+		// 诗句模式不缩进段落，开引号随文流渲染（与画布同规则）
+		if (props.quoteAlign || !quoteStartsAtParaStart()) {
 			runs.push({ text: '“', cls: 'share-quote-mark' } as ShareViewRun)
 		}
 		runs.push({ text: d.quote, cls: 'share-quote-main' } as ShareViewRun)
@@ -206,7 +214,7 @@
 			if (cur.length == 0) {
 				return
 			}
-			if (paras.length > 0 || quoteStartsAtParaStart()) {
+			if (!props.quoteAlign && (paras.length > 0 || quoteStartsAtParaStart())) {
 				cur.unshift({ text: '　　', cls: '' } as ShareViewRun)
 			}
 			paras.push(cur)
@@ -278,8 +286,14 @@
 	function closeShare() : void {
 		shareOpen.value = false
 		// 仅上行空串（避免后续右上角菜单转发误用本次引文图）；本机封面缓存保留，
-		// 同一内容再次打开可即时复用，不再经历生成/上传/回取的空窗期
+		// 同一内容再次打开可即时复用，不再经历生成/上传/回取的等待窗口
 		emit('shareImage', '')
+	}
+
+	/** 保存成功：收起分享预览并通知宿主清除选区/气泡，回到正文 */
+	function finishSaveSuccess() : void {
+		closeShare()
+		emit('dismiss')
 	}
 
 	/** 当前分享用封面路径（''=未定；服务端 URL 优先。供宿主 ref 直读——emit 事件链
@@ -302,11 +316,13 @@
 	const SHARE_RING_R = 23.0
 	const SHARE_LOGO_R = 20.0
 	const SHARE_INK = '#0e0f0c'
-	/** 画布用墨色透明梯度与底色（与 SCSS 侧 rgba($bai-ink, x)/令牌同值：远端引文/近端引文/引号/元信息/卡片白底） */
-	const SHARE_FAR = 'rgba($bai-ink, 0.18)'
-	const SHARE_NEAR = 'rgba($bai-ink, 0.4)'
-	const SHARE_QUOTE = 'rgba($bai-ink, 0.25)'
-	const SHARE_META = 'rgba($bai-ink, 0.45)'
+	/** 画布用墨色透明梯度与底色（与 SCSS 侧 rgba($bai-ink, x)/令牌同值：远端引文/近端引文/引号/元信息/卡片白底；
+	 *  画布脚本字符串无法做 SCSS 变量插值，须写真实 rgba 数值——写成 'rgba($bai-ink, x)' 是非法颜色，
+	 *  鸿蒙端会沿用上一个颜色或不绘制，导致前文/引号/标题缺失） */
+	const SHARE_FAR = 'rgba(14, 15, 12, 0.18)'
+	const SHARE_NEAR = 'rgba(14, 15, 12, 0.4)'
+	const SHARE_QUOTE = 'rgba(14, 15, 12, 0.25)'
+	const SHARE_META = 'rgba(14, 15, 12, 0.45)'
 	const SHARE_CANVAS_BG = '#ffffff'
 	/** 想法块正蓝（与 SCSS 令牌 $bai-positive 同值：画布绘制无法引用 SCSS 变量） */
 	const SHARE_THOUGHT = '#0066ff'
@@ -314,6 +330,9 @@
 	const SHARE_PARA_GAP = 20.0
 	/** 小间距（px，23rpx 间距换算，390 基准 ÷2）：引文块/想法块/出处行之间距 */
 	const SHARE_GAP_SM = 11.5
+	/** 隐藏导出画布高度（px）：鸿蒙端画布导出取布局尺寸，按卡片实测高度动态撑高避免长卡被裁切 */
+	const exportCanvasHeightPx = ref(500)
+	const shareCanvasStyle = computed<string>(() : string => 'width:' + SHARE_CARD_W + 'px;height:' + exportCanvasHeightPx.value + 'px')
 
 	/** 分享卡片绘制辅助：文本按宽度折行（\n 强制换行保留段落结构；返回行数组，供画布高度预算与逐行绘制） */
 	function wrapCanvasLines(ctx : CanvasRenderingContext2D, text : string, maxW : number, font : string) : string[] {
@@ -442,7 +461,7 @@
 			if (paraRuns.length == 0) {
 				return
 			}
-			if (out.length > 0 || indentFirst) {
+			if (!props.quoteAlign && (out.length > 0 || indentFirst)) {
 				paraRuns.unshift({ text: '　　', fs: 12.5, bold: false, color: SHARE_INK } as ShareRun)
 			}
 			out.push({ lines: layoutShareRuns(ctx, paraRuns, maxW) } as QuotePara)
@@ -463,27 +482,28 @@
 		return out
 	}
 
-	/** 构建引文富文本运行段（上/下文渐出 + 大引号 + 选中文本） */
+	/** 构建引文富文本运行段（上/下文渐出 + 大引号 + 选中文本；前后文与选中文本同字号，只靠颜色区分） */
 	function buildShareQuoteRuns() : ShareRun[] {
 		const runs : ShareRun[] = [] as ShareRun[]
 		const d = shareData.value
 		if (d.farBefore.length > 0) {
-			runs.push({ text: d.farBefore, fs: 12.5, bold: false, color: SHARE_FAR } as ShareRun)
+			runs.push({ text: d.farBefore, fs: 13.5, bold: false, color: SHARE_FAR } as ShareRun)
 		}
 		if (d.nearBefore.length > 0) {
-			runs.push({ text: d.nearBefore, fs: 12.5, bold: false, color: SHARE_NEAR } as ShareRun)
+			runs.push({ text: d.nearBefore, fs: 13.5, bold: false, color: SHARE_NEAR } as ShareRun)
 		}
-		// 开引号仅在上/下文渐出场景渲染（与预览 shareParas 同规则：段首场景不渲染保证左缘对齐）
-		if (!quoteStartsAtParaStart()) {
+		// 开引号仅在上/下文渐出场景渲染（与预览 shareParas 同规则：段首场景不渲染保证左缘对齐）；
+		// 诗句模式不缩进段落，开引号随文流渲染
+		if (props.quoteAlign || !quoteStartsAtParaStart()) {
 			runs.push({ text: '“', fs: 20, bold: true, color: SHARE_QUOTE } as ShareRun)
 		}
-		runs.push({ text: d.quote, fs: 13.5, bold: true, color: SHARE_INK } as ShareRun)
+		runs.push({ text: d.quote, fs: 13.5, bold: false, color: SHARE_INK } as ShareRun)
 		runs.push({ text: '”', fs: 20, bold: true, color: SHARE_QUOTE } as ShareRun)
 		if (d.nearAfter.length > 0) {
-			runs.push({ text: d.nearAfter, fs: 12.5, bold: false, color: SHARE_NEAR } as ShareRun)
+			runs.push({ text: d.nearAfter, fs: 13.5, bold: false, color: SHARE_NEAR } as ShareRun)
 		}
 		if (d.farAfter.length > 0) {
-			runs.push({ text: d.farAfter, fs: 12.5, bold: false, color: SHARE_FAR } as ShareRun)
+			runs.push({ text: d.farAfter, fs: 13.5, bold: false, color: SHARE_FAR } as ShareRun)
 		}
 		return runs
 	}
@@ -499,7 +519,7 @@
 	function layoutShareCard(quoteParas : QuotePara[], thL : string[]) : ShareCardLayout {
 		let quoteBlockH = 0.0
 		for (let i = 0; i < quoteParas.length; i++) {
-			if (i > 0) {
+			if (i > 0 && !props.quoteAlign) {
 				quoteBlockH += SHARE_PARA_GAP
 			}
 			quoteBlockH += quoteParas[i].lines.length * SHARE_LINE_H
@@ -534,7 +554,7 @@
 	function drawShareQuoteBlock(ctx : CanvasRenderingContext2D, quoteParas : QuotePara[], hungMark : boolean) : void {
 		let top = SHARE_CARD_TOP + SHARE_HEADER_H + SHARE_LINE_H + 11.5
 		for (let i = 0; i < quoteParas.length; i++) {
-			if (i > 0) {
+			if (i > 0 && !props.quoteAlign) {
 				top += SHARE_PARA_GAP
 			}
 			if (i == 0 && hungMark) {
@@ -597,6 +617,7 @@
 			a.click()
 			a.remove()
 			emit('toast', t('sel.savedDownloads'))
+			finishSaveSuccess()
 		} catch (e) {
 			emit('toast', t('sel.saveFail'))
 		}
@@ -615,6 +636,7 @@
 					filePath: res2.tempFilePath,
 					success: () => {
 						emit('toast', t('sel.savedAlbum'))
+						finishSaveSuccess()
 					},
 					fail: () => {
 						emit('toast', t('sel.saveFailPerm'))
@@ -645,6 +667,125 @@
 		})
 		// #endif
 	}
+
+	// #ifdef APP-HARMONY
+	/** 鸿蒙端导出：CanvasContext.toDataURL → base64 写缓存文件 → 保存相册（鸿蒙不支持 canvasToTempFilePath） */
+	function exportShareCanvasHarmony(cc : CanvasContext) : void {
+		let dataUrl = ''
+		try {
+			dataUrl = cc.toDataURL('image/png')
+		} catch (e) {
+			emit('toast', t('sel.saveFail'))
+			return
+		}
+		let b64 = dataUrl
+		const comma = b64.indexOf(',')
+		if (comma >= 0) {
+			b64 = b64.substring(comma + 1)
+		}
+		if (b64.length == 0) {
+			emit('toast', t('sel.saveFail'))
+			return
+		}
+		const filePath = uni.env.CACHE_PATH + '/share_card_' + Date.now().toString() + '.png'
+		uni.getFileSystemManager().writeFile({
+			filePath: filePath,
+			data: b64,
+			encoding: 'base64',
+			success: (_res) => {
+				uni.saveImageToPhotosAlbum({
+					filePath: filePath,
+					success: () => {
+						emit('toast', t('sel.savedAlbum'))
+						finishSaveSuccess()
+					},
+					fail: () => {
+						emit('toast', t('sel.saveFailPerm'))
+					}
+				})
+			},
+			fail: (_err) => {
+				emit('toast', t('sel.saveFail'))
+			}
+		})
+	}
+
+	/** 鸿蒙端绘制并导出长图（CanvasContext 提供 createImage/getContext；按布局高度撑高隐藏画布后绘制） */
+	function drawAndExportHarmony(cc : CanvasContext) : void {
+		const ctx = cc.getContext('2d')
+		if (ctx == null) {
+			emit('toast', t('sel.saveFail'))
+			return
+		}
+		const dpr = uni.getWindowInfo().pixelRatio
+		const quoteParas = layoutShareParas(ctx, buildShareQuoteRuns(), SHARE_TEXT_W, quoteStartsAtParaStart())
+		const thL = shareData.value.thoughtText.length > 0 ? wrapCanvasLines(ctx, shareData.value.thoughtText, SHARE_TEXT_W, '12.5px sans-serif') : ([] as string[])
+		const layout = layoutShareCard(quoteParas, thL)
+		exportCanvasHeightPx.value = Math.max(1, Math.ceil(layout.H))
+		// 等隐藏画布按新尺寸完成布局后再绘制
+		setTimeout(() : void => {
+			// 重设前先归零变换，避免多次保存累积 scale(dpr)
+			ctx.resetTransform()
+			ctx.canvas.width = SHARE_CARD_W * dpr
+			ctx.canvas.height = layout.H * dpr
+			ctx.scale(dpr, dpr)
+			drawShareCardBase(ctx, layout.cardH)
+			drawShareQuoteBlock(ctx, quoteParas, !props.quoteAlign && quoteStartsAtParaStart())
+			if (thL.length > 0) {
+				drawShareThoughtBlock(ctx, thL, layout.thoughtTop)
+			}
+			drawShareSource(ctx, layout.sourceTop)
+			let logoDrawn = false
+			let logo : any = null
+			const finish = (withLogo : boolean) : void => {
+				if (logoDrawn) {
+					return
+				}
+				logoDrawn = true
+				drawAvatar(ctx, SHARE_CARD_W / 2, SHARE_CARD_TOP, SHARE_RING_R, SHARE_LOGO_R, logo, withLogo)
+				// 等鸿蒙画布绘制指令刷新后再取图
+				setTimeout(() : void => {
+					exportShareCanvasHarmony(cc)
+				}, 100)
+			}
+			if (props.logoSrc.length > 0) {
+				const img = cc.createImage()
+				logo = img
+				img.onload = () : void => {
+					finish(true)
+				}
+				img.onerror = () : void => {
+					finish(false)
+				}
+				img.src = props.logoSrc
+				setTimeout(() : void => {
+					finish(false)
+				}, 1500)
+			} else {
+				finish(false)
+			}
+		}, 100)
+	}
+
+	/** 鸿蒙端保存分享长图：经 CanvasContext 异步获取上下文后绘制导出 */
+	function saveShareImageHarmony() : void {
+		const proxy = self == null ? null : self.proxy
+		if (proxy == null) {
+			emit('toast', t('sel.saveFail'))
+			return
+		}
+		uni.createCanvasContextAsync({
+			id: 'share-canvas',
+			component: proxy,
+			success: (cc : CanvasContext) => {
+				drawAndExportHarmony(cc)
+			},
+			fail: () => {
+				emit('toast', t('sel.saveFail'))
+			}
+		})
+	}
+	// #endif
 
 	/** 转发封面构图常量（官方要求转发封面显示长宽比 5:4）：专用构图替代全量长图——
 	 *  长图作封面会被微信按 5:4 裁剪，展示区域不可控 */
@@ -780,7 +921,7 @@
 		canvas.height = L.H * dpr
 		ctx.scale(dpr, dpr)
 		drawShareCardBase(ctx, L.cardH)
-		drawShareQuoteBlock(ctx, quoteParas, quoteStartsAtParaStart())
+		drawShareQuoteBlock(ctx, quoteParas, !props.quoteAlign && quoteStartsAtParaStart())
 		if (thL.length > 0) {
 			drawShareThoughtBlock(ctx, thL, L.thoughtTop)
 		}
@@ -839,6 +980,10 @@
 			return
 		}
 		drawAndExport(canvas, false)
+		return
+		// #endif
+		// #ifdef APP-HARMONY
+		saveShareImageHarmony()
 		return
 		// #endif
 		// #ifndef WEB
@@ -1062,7 +1207,7 @@
 	}
 
 	.share-card-text {
-		font-size: 25rpx;
+		font-size: 27rpx;
 		line-height: 42rpx;
 	}
 
@@ -1079,11 +1224,16 @@
 		margin-top: 40rpx;
 	}
 
+	/* 前后文与选中文本同字号，只靠颜色区分（显式字号：鸿蒙端嵌套 text 不继承父级 font-size） */
 	.share-ctx-far {
+		font-size: 27rpx;
+		line-height: 42rpx;
 		color: rgba($bai-ink, 0.18);
 	}
 
 	.share-ctx-near {
+		font-size: 27rpx;
+		line-height: 42rpx;
 		color: rgba($bai-ink, 0.4);
 	}
 
@@ -1095,7 +1245,7 @@
 
 	.share-quote-main {
 		font-size: 27rpx;
-		font-weight: 700;
+		line-height: 42rpx;
 		color: $bai-ink;
 	}
 
@@ -1139,6 +1289,12 @@
 	.share-action-share {
 		/* App 原生端 gap 不生效（规范 3.4）：保存/分享按钮间距改 margin */
 		margin-left: 15rpx;
+		background-color: $bai-ink;
+		border-color: $bai-ink;
+	}
+
+	/* 独占操作条的主按钮（仅保存为图片时）与分享按钮同款黑底白字 */
+	.share-action-primary {
 		background-color: $bai-ink;
 		border-color: $bai-ink;
 	}

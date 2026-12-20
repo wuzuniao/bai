@@ -148,9 +148,11 @@
 			:logo-src="logoSrc"
 			:page-h="pageH"
 			:host-scaled="hostScaled"
+			:quote-align="quoteAlign"
 			@toast="emit('toast', $event)"
 			@share-image="emit('shareImage', $event)"
 			@overlay-changed="onOverlayChanged"
+			@dismiss="emit('dismiss')"
 		/>
 
 		<!-- 字典查询子组件（划词查询：二维卡片矩阵/简繁多字典/保存图片/分享/帮助卡片；头部头像与分享卡片同源） -->
@@ -545,8 +547,8 @@
 		const pLeft = overlayX(para.left ?? 0)
 		const pRight = overlayX(para.right ?? 0)
 		const pBottom = overlayY(para.bottom ?? 0)
-		// 下限取 0.28 字：首页诗行尾标点单元仅 27rpx（约 0.4 字宽）需通过；0 宽异常矩形仍被拒
-		if (aWidth > m.charW * 2 || aWidth < m.charW * 0.28) {
+		// 下限取 0.1 字：首页诗行尾标点单元仅 27rpx（约 0.4 字宽）、标题区时间作者间的空格单元约 0.17 字宽均需通过；0 宽异常矩形仍被拒
+		if (aWidth > m.charW * 2 || aWidth < m.charW * 0.1) {
 			return false
 		}
 		const cy = aTop + aHeight / 2

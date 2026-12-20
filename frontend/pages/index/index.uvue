@@ -713,7 +713,7 @@
 				let col = count - 1
 				for (let i = 0; i < count; i++) {
 					if (pressX <= (unitRects[i].right ?? 0)) {
-						col = i.toInt()
+						col = i
 						break
 					}
 				}
@@ -824,18 +824,77 @@
 
 	const selText = computed(() : string => selectionText())
 
-	/** 分享卡片内容快照（首页诗无上下文渐出，出处固定为标题区元信息） */
+	/** 首页诗分享上下文（前后各 24 字窗口，与阅读页 buildShareQuoteCtx 同口径）：
+	 *  诗句 16 行以行尾标点相连拼成连续文本（不插换行，避免被分享卡片按段落缩进/加段距）；
+	 *  选区落在标题/时间作者区（origin >= 16）时不提供上下文 */
+	function poemShareContextOf(s : SelSpan) : string[] {
+		const lineCount = poemLines.value.length
+		if (s.fromCid != 0 || s.toCid != 0 || s.fromOrigin < 0 || s.toOrigin >= lineCount) {
+			return ['', '', '', ''] as string[]
+		}
+		const paras = poemParasOf(0)
+		let full = ''
+		for (let li = 0; li < lineCount; li++) {
+			full += paras[li].text
+		}
+		const lineLen = LINE_CHAR_COUNT
+		const fromStart = Math.max(0, Math.min(s.fromStart, lineLen - 1))
+		const toEnd = Math.max(0, Math.min(s.toEnd, lineLen - 1))
+		const startIdx = s.fromOrigin * lineLen + fromStart
+		const endIdx = s.toOrigin * lineLen + toEnd
+		const ctxStart = Math.max(0, startIdx - 24)
+		const ctxEnd = Math.min(full.length, endIdx + 1 + 24)
+		const before = full.slice(ctxStart, startIdx)
+		const after = full.slice(endIdx + 1, ctxEnd)
+		const halfB = Math.ceil(before.length / 2)
+		const halfA = Math.floor(after.length / 2)
+		return [before.slice(0, halfB), before.slice(halfB), after.slice(0, halfA), after.slice(halfA)] as string[]
+	}
+
+	/** 诗句分享文本按句号断行：去掉原诗每行间换行，仅在句号后换行（一句一行）；
+	 *  trimEnd=true 用于选中句（末尾不留换行，闭引号仍贴句末），上下文保留句末换行使后续段另起一行 */
+	function poemSentenceLines(text : string, trimEnd : boolean) : string {
+		let out = ''
+		for (let i = 0; i < text.length; i++) {
+			const ch = text.charAt(i)
+			if (ch == '\n') {
+				continue
+			}
+			out += ch
+			if (ch == '。') {
+				out += '\n'
+			}
+		}
+		return trimEnd ? out.trim() : out
+	}
+
+	/** 分享卡片内容快照（首页诗按连续诗文生成前后次要文本，出处固定为标题区元信息） */
 	const shareCtx = computed<ShareQuoteCtx | null>(() : ShareQuoteCtx | null => {
 		const s = selSpan.value
 		if (s == null) {
 			return null
 		}
+		const n = normalizeSpan(s)
+		const ctx = poemShareContextOf(n)
+		const quote = poemSentenceLines(selectionText(), true)
+		const farBefore = poemSentenceLines(ctx[0], false)
+		const nearBefore = poemSentenceLines(ctx[1], false)
+		let nearAfter = poemSentenceLines(ctx[2], false)
+		let farAfter = poemSentenceLines(ctx[3], false)
+		// 选中内容以句号收尾时，闭引号紧跟句号后，后续次要文本另起一行
+		if (quote.endsWith('。') && (nearAfter.length > 0 || farAfter.length > 0)) {
+			if (nearAfter.length > 0) {
+				nearAfter = '\n' + nearAfter
+			} else {
+				farAfter = '\n' + farAfter
+			}
+		}
 		return {
-			farBefore: '',
-			nearBefore: '',
-			quote: selectionText(),
-			nearAfter: '',
-			farAfter: '',
+			farBefore: farBefore,
+			nearBefore: nearBefore,
+			quote: quote,
+			nearAfter: nearAfter,
+			farAfter: farAfter,
 			thoughtText: thoughtTextOfSpan(s, thoughts.value),
 			source: '无足鸟著 2017年2月',
 			bookTitle: '无题'
