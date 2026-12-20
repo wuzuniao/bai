@@ -7,6 +7,10 @@
  *     同一段内容再次播放直接用 AVPlayer 播放缓存文件，不再调用合成引擎；
  *     缓存上限 32MB / 300 文件，超出按修改时间淘汰最旧文件；合成失败回退直接播报（无缓存）；
  *   - 文件播放无逐字回调，字级进度由页面按文本估算兜底；回退直接播报时同样估算；
+ *     start 事件携带缓存文件实际时长（ms），供页面估算器按真实音频时长对齐进度；
+ *   - **WAV 头声道数固定单声道**：CoreSpeechKit 的 PCM 输出实测为单声道 16k/16bit；StartResponse.audioChannel
+ *     实测返回 3（是 soundChannel 场景通道号而非声道数），若原样写入 WAV 头会被 AVPlayer 按 3 声道
+ *     错误解交错播放成 3 倍速（2026-12-20 鸿蒙模拟器实测）；
  *   - createEngine extraParams 带 isBackStage: true；播放期间申请 AUDIO_PLAYBACK 长时任务与通知；
  *   - 停止/错误/卸载时停引擎、停播放器并 stopBackgroundRunning，避免长时任务与通知残留；
  *   - 长时任务与通知须在工程 module.json5 声明 KEEP_BACKGROUND_RUNNING + backgroundModes audioPlayback。
@@ -32,10 +36,12 @@ const ABILITY_NAME = 'EntryAbility'
 const CACHE_DIR_NAME = 'wz_tts_cache'
 const CACHE_MAX_BYTES = 32 * 1024 * 1024
 const CACHE_MAX_FILES = 300
-// PCM 输出格式默认值（16k / 16bit / 单声道）；实际以 onStart 的 StartResponse 回传为准
+// PCM 输出格式默认值（16k / 16bit）；采样率/位深以 onStart 的 StartResponse 回传为准
 const WAV_DEFAULT_SAMPLE_RATE = 16000
 const WAV_DEFAULT_BITS = 16
-const WAV_DEFAULT_CHANNELS = 1
+// 声道数固定单声道：StartResponse.audioChannel 实测返回 3（对应 soundChannel 场景通道号，并非声道数），
+// 按 3 声道写 WAV 头会让播放器把单声道 PCM 按 3 采样一帧解码（3 倍速、听不清），故不可采信该字段
+const WAV_CHANNELS = 1
 
 let listener: ((event: string) => void) | null = null
 let engine: textToSpeech.TextToSpeechEngine | null = null
@@ -57,7 +63,6 @@ let backgroundActive = false
 let cacheDirPath = ''
 let wavSampleRate = WAV_DEFAULT_SAMPLE_RATE
 let wavBits = WAV_DEFAULT_BITS
-let wavChannels = WAV_DEFAULT_CHANNELS
 
 // 合成/播放状态
 let requestSeq = 0
@@ -76,9 +81,10 @@ function emit(event: string): void {
 	}
 }
 
-/** 缓存键：文本 + 语速 + 音调（双多项式哈希拼接，避免不同文本撞键；语速/音调用完整精度防撞键） */
+/** 缓存键：文本 + 语速 + 音调（双多项式哈希拼接，避免不同文本撞键；语速/音调用完整精度防撞键）。
+ *  版本号 v2：v1 版本缓存的 WAV 头声道数错误（3 声道致 3 倍速），升级后旧缓存不可再复用 */
 function cacheKey(text: string): string {
-	const input = 'v1|' + rateValue.toString() + '|' + pitchValue.toString() + '|' + text
+	const input = 'v2|' + rateValue.toString() + '|' + pitchValue.toString() + '|' + text
 	let h1 = 5381
 	let h2 = 52711
 	for (let i = 0; i < input.length; i++) {
@@ -204,10 +210,10 @@ function buildWav(pcm: ArrayBuffer): ArrayBuffer {
 	writeAscii(dst, 12, 'fmt ')
 	writeU32(dst, 16, 16)
 	writeU16(dst, 20, 1)
-	writeU16(dst, 22, wavChannels)
+	writeU16(dst, 22, WAV_CHANNELS)
 	writeU32(dst, 24, wavSampleRate)
-	writeU32(dst, 28, wavSampleRate * wavChannels * bytesPerSample)
-	writeU16(dst, 32, wavChannels * bytesPerSample)
+	writeU32(dst, 28, wavSampleRate * WAV_CHANNELS * bytesPerSample)
+	writeU16(dst, 32, WAV_CHANNELS * bytesPerSample)
 	writeU16(dst, 34, wavBits)
 	writeAscii(dst, 36, 'data')
 	writeU32(dst, 40, dataLen)
@@ -320,10 +326,23 @@ function releasePlayer(): void {
 	}
 }
 
-/** 播放缓存 wav 文件（AVPlayer）；播放开始才派发 start 事件 */
+/** 缓存 WAV 时长（ms）：去掉 44 字节头后按「采样率 × 声道 × 位深/8」换算（PCM 16k/16bit/单声道即 32 字节/ms） */
+function wavDurationMs(size: number): number {
+	if (size <= 44) {
+		return 0
+	}
+	const bytesPerSec = wavSampleRate * WAV_CHANNELS * (wavBits / 8)
+	if (bytesPerSec <= 0) {
+		return 0
+	}
+	return Math.round((size - 44) * 1000 / bytesPerSec)
+}
+
+/** 播放缓存 wav 文件（AVPlayer）；播放开始才派发 start 事件（附带文件时长供页面进度估算对齐） */
 function playFile(path: string, segId: string): void {
 	releasePlayer()
 	try {
+		const durationMs = wavDurationMs(fs.statSync(path).size)
 		const file = fs.openSync(path, fs.OpenMode.READ_ONLY)
 		playerFd = file.fd
 		const fdPath = 'fd://' + file.fd
@@ -359,7 +378,7 @@ function playFile(path: string, segId: string): void {
 				} else if (state == 'playing') {
 					rangeStart = 0
 					rangeEnd = 0
-					emit('start|' + segId)
+					emit('start|' + segId + '|' + durationMs)
 				} else if (state == 'completed') {
 					emit('done|' + segId)
 					releasePlayer()
@@ -741,9 +760,7 @@ export function initTts(rate: number, pitch: number): void {
 					if (response.sampleBit > 0) {
 						wavBits = response.sampleBit
 					}
-					if (response.audioChannel > 0) {
-						wavChannels = response.audioChannel
-					}
+					// response.audioChannel 不采信（实测返回 3 是 soundChannel 场景号，写入 WAV 头会致 3 倍速），声道恒单声道
 					// 合成到文件阶段不派发 start；直接播报回退（playType=1）在真正开播时派发
 					if (directMode && requestId == currentRequestId) {
 						rangeStart = 0

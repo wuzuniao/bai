@@ -6,7 +6,8 @@
  *      每段记录 {id, cid, origin, start, end}，进度事件据此映射回段内字符区间；
  *   2. 入队与预取：起始章整章入队后异步预取下一章（原生队列自持，后台 JS 挂起时播到预取边界）；
  *   3. 进度解析：插件 range 事件（字/词范围）直出位置；无 range 事件时按字耗时估算推进（标点权重、
- *      段起止重同步，供鸿蒙/Web 兜底）；
+ *      段起止重同步，供鸿蒙/Web 兜底）；鸿蒙缓存文件播放的 start 事件附带真实音频时长（ms），
+ *      估算器以其作为本片段总时长，进度在片尾精确对齐（避免估算滞后在句子间跳字）；
  *   4. 状态同步：getTtsState() 解析供回前台对齐（被通知/锁屏停止、播完、出错按原生时间戳上行）。
  *
  * 依赖方向：reader.uvue 传入 ReaderTtsBridge（章节取文/加载与上行回调），本模块不直接依赖页面状态。
@@ -209,6 +210,8 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 	let fallbackLastChar = -1
 	let fallbackWeights: number[] = []
 	let fallbackTotalWeight = 0.0
+	/** 本片段真实音频时长（ms，0=未知，按权重估算总时长）；来自 start 事件可选时长字段 */
+	let fallbackDurationMs = 0.0
 
 	function clearFallback() : void {
 		if (rangeWaitTimer >= 0) {
@@ -223,6 +226,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 		fallbackLastChar = -1
 		fallbackWeights = []
 		fallbackTotalWeight = 0.0
+		fallbackDurationMs = 0.0
 	}
 
 	function emitPos(pos: TtsPosition) : void {
@@ -263,7 +267,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 		if (len <= 0 || fallbackTotalWeight <= 0) {
 			return 0
 		}
-		const totalMs = fallbackTotalWeight * CHAR_DURATION_MS
+		const totalMs = fallbackDurationMs > 0 ? fallbackDurationMs : fallbackTotalWeight * CHAR_DURATION_MS
 		if (elapsedMs >= totalMs) {
 			return len - 1
 		}
@@ -279,9 +283,10 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 		return len - 1
 	}
 
-	function startFallbackTimer(chunk: TtsChunkEntry, delayMs: number) : void {
+	function startFallbackTimer(chunk: TtsChunkEntry, delayMs: number, durationMs: number) : void {
 		clearFallback()
 		fallbackChunk = chunk
+		fallbackDurationMs = durationMs > 0 ? durationMs : 0.0
 		const len = chunk.text.length
 		const weights: number[] = []
 		let total = 0.0
@@ -421,14 +426,15 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 		})
 	}
 
-	function handleStart(id: string) : void {
+	/** durationMs 为 start 事件附带的本片段真实音频时长（0=未知，按字权重估算总时长） */
+	function handleStart(id: string, durationMs: number) : void {
 		const chunk = chunks.get(id)
 		if (chunk == null) {
 			return
 		}
 		playingCid = chunk.cid
 		emitPos(posOfChunk(chunk, 0, 0))
-		startFallbackTimer(chunk, FALLBACK_RANGE_WAIT_MS)
+		startFallbackTimer(chunk, FALLBACK_RANGE_WAIT_MS, durationMs)
 		maybePrefetch()
 	}
 
@@ -446,6 +452,13 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 
 	function handleDone(id: string) : void {
 		const chunk = chunks.get(id)
+		if (chunk != null) {
+			// 片段播完先把进度收到段尾（估算略滞后时也不跳字），随后下一片段 start 再从段首顺序推进
+			const last = chunk.text.length - 1
+			if (last >= 0) {
+				emitPos(posOfChunk(chunk, last, last))
+			}
+		}
 		if (chunk != null && fallbackChunk != null && fallbackChunk!.id == id) {
 			clearFallback()
 		}
@@ -480,7 +493,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 			return
 		}
 		if (kind == 'start') {
-			handleStart(partAt(parts, 1))
+			handleStart(partAt(parts, 1), parseIntSafe(partAt(parts, 2)))
 			return
 		}
 		if (kind == 'range') {
@@ -588,7 +601,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 				}
 				// 仅无 range 引擎启动估算兜底；支持 range 的端由后续 range 回调继续推进（避免回前台从头估算回跳）
 				if (!anyRangeReceived) {
-					startFallbackTimer(chunk, FALLBACK_RANGE_WAIT_MS)
+					startFallbackTimer(chunk, FALLBACK_RANGE_WAIT_MS, 0)
 				}
 			}
 			maybePrefetch()

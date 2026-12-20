@@ -17,7 +17,7 @@
  *   ready
  *   initfail|code
  *   langmissing|code
- *   start|id
+ *   start|id[|durationMs]       （durationMs 为可选的音频时长毫秒，供无 range 端按真实时长对齐估算进度）
  *   range|id|start|end          （end 为独占端点，相对该片段文本）
  *   done|id
  *   drained
