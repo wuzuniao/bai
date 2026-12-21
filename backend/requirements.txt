@@ -8,6 +8,8 @@ httpx>=0.24.0
 cryptography>=42.0.0
 python-multipart>=0.0.6
 opencc-python-reimplemented>=0.1.7
+# 古诗词导入脚本（backend/scripts/import_poetry.py）字级拼音与词组级多音字消歧
+pypinyin>=0.53.0
 # 字典导入脚本（backend/scripts/import_dictionary.py）依赖
 ijson>=3.2.0
 openpyxl>=3.1.0

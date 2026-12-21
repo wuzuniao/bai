@@ -1,0 +1,15 @@
+/**
+ * 首页随机诗词触发标记：从书架/我的点击底部导航“首页”时，在跳转前写入；
+ * 新首页实例 onShow 消费后触发随机取诗。
+ */
+let pendingHomePoemRefresh = false
+
+export function markHomePoemRefresh() : void {
+	pendingHomePoemRefresh = true
+}
+
+export function consumeHomePoemRefresh() : boolean {
+	const value = pendingHomePoemRefresh
+	pendingHomePoemRefresh = false
+	return value
+}

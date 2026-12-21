@@ -4529,6 +4529,9 @@
 			from: from,
 			firstLen: -1,
 			secondOrigin: -1,
+			segOrigins: null,
+			segStarts: null,
+			segEnds: null,
 			charX: cx,
 			lineEnds: pends,
 			lineRights: prights

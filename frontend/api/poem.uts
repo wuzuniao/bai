@@ -1,0 +1,10 @@
+/**
+ * 首页诗词接口（公共只读，不依赖登录态）
+ * GET /api/v1/poems/random：表间均等 + 表内等概率随机返回一首诗词
+ */
+import type { ApiResponse } from '@/utils/requestDefs.ts'
+import { request, apiOpts } from '@/utils/request.uts'
+
+export function fetchRandomPoem() : Promise<ApiResponse> {
+	return request(apiOpts('/api/v1/poems/random', 'GET', null, 15000, false))
+}

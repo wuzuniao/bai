@@ -267,3 +267,441 @@ CREATE TABLE IF NOT EXISTS `dict_glyphs` (
   UNIQUE KEY `uk_dict_glyph_source_file` (`source_code`, `file_name`),
   KEY `idx_dict_glyph_token` (`source_code`, `token`)
 ) COMMENT='字典原版字形图';
+
+
+-- =============================================================
+-- 古诗词数据表（13 张正文表 + 1 张作者表）
+-- 说明：
+-- 1. 与业务同库 wuzuniao_bai；幂等可重放（CREATE TABLE IF NOT EXISTS）
+-- 2. 数据由 backend/scripts/import_poetry.py 导入，SQL 仅含表结构
+-- 3. 正文表只保存数据内容本身，不设随机/展示/计数等业务字段
+-- 4. poem_key 为层级唯一标识（名称→名称+作者→名称+作者+表行号），全局唯一由导入审计保证
+-- 5. lines_json 按句保存字级拼音（chars: [{char, pinyin}]，punct: 句末标点）
+-- 6. raw_json 保留源条目完整字段及校验通过的补充信息（序/注/异文等）
+-- =============================================================
+
+USE `wuzuniao_bai`;
+
+-- 0. 作者表（所有正文表共用，author_id 应用层关联，不设物理外键）
+CREATE TABLE IF NOT EXISTS `poem_authors` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `name` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL COMMENT '作者显示名',
+  `dynasty` VARCHAR(32) COLLATE utf8mb4_bin NOT NULL DEFAULT '' COMMENT '朝代',
+  `aliases` JSON NULL COMMENT '别名/异名列表',
+  `courtesy_name` VARCHAR(128) NOT NULL DEFAULT '' COMMENT '字',
+  `art_name` VARCHAR(128) NOT NULL DEFAULT '' COMMENT '号',
+  `birth_year` INT NULL COMMENT '出生年（公元，负数=公元前）',
+  `death_year` INT NULL COMMENT '去世年',
+  `birth_place` VARCHAR(128) NOT NULL DEFAULT '' COMMENT '籍贯/出生地',
+  `death_place` VARCHAR(128) NOT NULL DEFAULT '' COMMENT '卒地',
+  `biography` MEDIUMTEXT NULL COMMENT '生平/小传',
+  `occupations` JSON NULL COMMENT '职业列表',
+  `period` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '时期（如 Early Tang）',
+  `gender` VARCHAR(16) NOT NULL DEFAULT '' COMMENT '性别',
+  `wikidata_id` VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'Wikidata QID',
+  `cbdb_id` VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'CBDB ID',
+  `viaf_id` VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'VIAF ID',
+  `loc_id` VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'Library of Congress ID',
+  `wikipedia_url` VARCHAR(255) NOT NULL DEFAULT '',
+  `wikisource_url` VARCHAR(255) NOT NULL DEFAULT '',
+  `image_url` VARCHAR(255) NOT NULL DEFAULT '',
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '' COMMENT '来源标识',
+  `source_type` VARCHAR(32) NOT NULL DEFAULT '' COMMENT '来源类型：chinese_poetry/openqts/yuding/wikidata/cbdb/manual',
+  `raw_json` JSON NULL COMMENT '外部来源原始元数据',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_author_name_dynasty` (`name`, `dynasty`),
+  KEY `idx_poem_author_wikidata` (`wikidata_id`),
+  KEY `idx_poem_author_cbdb` (`cbdb_id`)
+) COMMENT='古诗词作者信息';
+
+-- 1. 全唐诗
+CREATE TABLE IF NOT EXISTS `poem_tangshi` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL COMMENT '层级唯一标识（不可变，纠错变更时迁移笔记）',
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '' COMMENT '源记录 id/UUID/稳定 hash',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL COMMENT '源 paragraphs 原样拼接',
+  `lines_json` JSON NOT NULL COMMENT '按句拆分，字级拼音',
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL COMMENT '源条目完整字段及补充信息',
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '去标点空白后的内容 hash',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '互见诗分组标识（非互见为空）',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_tangshi_key` (`poem_key`),
+  KEY `idx_poem_tangshi_source` (`source_uid`),
+  KEY `idx_poem_tangshi_hash` (`content_hash`),
+  KEY `idx_poem_tangshi_author` (`author_id`),
+  KEY `idx_poem_tangshi_interchange` (`interchange_group`)
+) COMMENT='全唐诗';
+
+-- 2. 全宋诗
+CREATE TABLE IF NOT EXISTS `poem_songshi` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_songshi_key` (`poem_key`),
+  KEY `idx_poem_songshi_source` (`source_uid`),
+  KEY `idx_poem_songshi_hash` (`content_hash`),
+  KEY `idx_poem_songshi_author` (`author_id`),
+  KEY `idx_poem_songshi_interchange` (`interchange_group`)
+) COMMENT='全宋诗';
+
+-- 3. 全宋词
+CREATE TABLE IF NOT EXISTS `poem_songci` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_songci_key` (`poem_key`),
+  KEY `idx_poem_songci_source` (`source_uid`),
+  KEY `idx_poem_songci_hash` (`content_hash`),
+  KEY `idx_poem_songci_author` (`author_id`),
+  KEY `idx_poem_songci_interchange` (`interchange_group`)
+) COMMENT='全宋词';
+
+-- 4. 五代词（花间集/南唐二主词）
+CREATE TABLE IF NOT EXISTS `poem_wudaici` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_wudaici_key` (`poem_key`),
+  KEY `idx_poem_wudaici_source` (`source_uid`),
+  KEY `idx_poem_wudaici_hash` (`content_hash`),
+  KEY `idx_poem_wudaici_author` (`author_id`),
+  KEY `idx_poem_wudaici_interchange` (`interchange_group`)
+) COMMENT='五代词';
+
+-- 5. 元曲
+CREATE TABLE IF NOT EXISTS `poem_yuanqu` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_yuanqu_key` (`poem_key`),
+  KEY `idx_poem_yuanqu_source` (`source_uid`),
+  KEY `idx_poem_yuanqu_hash` (`content_hash`),
+  KEY `idx_poem_yuanqu_author` (`author_id`),
+  KEY `idx_poem_yuanqu_interchange` (`interchange_group`)
+) COMMENT='元曲';
+
+-- 6. 诗经
+CREATE TABLE IF NOT EXISTS `poem_shijing` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_shijing_key` (`poem_key`),
+  KEY `idx_poem_shijing_source` (`source_uid`),
+  KEY `idx_poem_shijing_hash` (`content_hash`),
+  KEY `idx_poem_shijing_author` (`author_id`),
+  KEY `idx_poem_shijing_interchange` (`interchange_group`)
+) COMMENT='诗经';
+
+-- 7. 楚辞
+CREATE TABLE IF NOT EXISTS `poem_chuci` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_chuci_key` (`poem_key`),
+  KEY `idx_poem_chuci_source` (`source_uid`),
+  KEY `idx_poem_chuci_hash` (`content_hash`),
+  KEY `idx_poem_chuci_author` (`author_id`),
+  KEY `idx_poem_chuci_interchange` (`interchange_group`)
+) COMMENT='楚辞';
+
+-- 8. 别集（纳兰性德/曹操诗集/文选玉台独有诗）
+CREATE TABLE IF NOT EXISTS `poem_anthology` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_anthology_key` (`poem_key`),
+  KEY `idx_poem_anthology_source` (`source_uid`),
+  KEY `idx_poem_anthology_hash` (`content_hash`),
+  KEY `idx_poem_anthology_author` (`author_id`),
+  KEY `idx_poem_anthology_interchange` (`interchange_group`)
+) COMMENT='别集';
+
+-- 9. 古文观止
+CREATE TABLE IF NOT EXISTS `poem_guwen` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_guwen_key` (`poem_key`),
+  KEY `idx_poem_guwen_source` (`source_uid`),
+  KEY `idx_poem_guwen_hash` (`content_hash`),
+  KEY `idx_poem_guwen_author` (`author_id`),
+  KEY `idx_poem_guwen_interchange` (`interchange_group`)
+) COMMENT='古文观止';
+
+-- 10. 经部（四书五经除诗经 + 论语）
+CREATE TABLE IF NOT EXISTS `poem_classics` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_classics_key` (`poem_key`),
+  KEY `idx_poem_classics_source` (`source_uid`),
+  KEY `idx_poem_classics_hash` (`content_hash`),
+  KEY `idx_poem_classics_author` (`author_id`),
+  KEY `idx_poem_classics_interchange` (`interchange_group`)
+) COMMENT='经部（四书五经除诗经、论语）';
+
+-- 11. 蒙学
+CREATE TABLE IF NOT EXISTS `poem_mengxue` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_mengxue_key` (`poem_key`),
+  KEY `idx_poem_mengxue_source` (`source_uid`),
+  KEY `idx_poem_mengxue_hash` (`content_hash`),
+  KEY `idx_poem_mengxue_author` (`author_id`),
+  KEY `idx_poem_mengxue_interchange` (`interchange_group`)
+) COMMENT='蒙学';
+
+-- 12. 赋
+CREATE TABLE IF NOT EXISTS `poem_fu` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_fu_key` (`poem_key`),
+  KEY `idx_poem_fu_source` (`source_uid`),
+  KEY `idx_poem_fu_hash` (`content_hash`),
+  KEY `idx_poem_fu_author` (`author_id`),
+  KEY `idx_poem_fu_interchange` (`interchange_group`)
+) COMMENT='赋';
+
+-- 13. 乐府诗集
+CREATE TABLE IF NOT EXISTS `poem_yuefu` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `poem_key` VARCHAR(512) COLLATE utf8mb4_bin NOT NULL,
+  `source_uid` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  `title` VARCHAR(255) NOT NULL DEFAULT '',
+  `author_id` BIGINT NULL,
+  `author_name` VARCHAR(128) NOT NULL DEFAULT '',
+  `dynasty` VARCHAR(32) NOT NULL DEFAULT '',
+  `collection` VARCHAR(64) NOT NULL DEFAULT '',
+  `volume` VARCHAR(64) NOT NULL DEFAULT '',
+  `section` VARCHAR(255) NOT NULL DEFAULT '',
+  `chapter` VARCHAR(255) NOT NULL DEFAULT '',
+  `rhythmic` VARCHAR(128) NOT NULL DEFAULT '',
+  `raw_content` MEDIUMTEXT NOT NULL,
+  `lines_json` JSON NOT NULL,
+  `pinyin_source` VARCHAR(32) NOT NULL DEFAULT '',
+  `pinyin_version` VARCHAR(64) NOT NULL DEFAULT '',
+  `raw_json` JSON NULL,
+  `content_hash` VARCHAR(64) NOT NULL DEFAULT '',
+  `interchange_group` VARCHAR(64) NOT NULL DEFAULT '',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_poem_yuefu_key` (`poem_key`),
+  KEY `idx_poem_yuefu_source` (`source_uid`),
+  KEY `idx_poem_yuefu_hash` (`content_hash`),
+  KEY `idx_poem_yuefu_author` (`author_id`),
+  KEY `idx_poem_yuefu_interchange` (`interchange_group`)
+) COMMENT='乐府诗集';
+

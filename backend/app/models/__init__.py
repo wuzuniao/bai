@@ -9,6 +9,22 @@ from .reading import (
     UserBook,
     UserPreference,
 )
+from .poetry import (
+    PoemAnthology,
+    PoemAuthor,
+    PoemChuci,
+    PoemClassics,
+    PoemFu,
+    PoemGuwen,
+    PoemMengxue,
+    PoemShijing,
+    PoemSongci,
+    PoemSongshi,
+    PoemTangshi,
+    PoemWudaici,
+    PoemYuanqu,
+    PoemYuefu,
+)
 from .reward import CheckinRecord, CoinAccount, CoinTransaction, ReadingRewardClaim
 
 __all__ = [
@@ -28,4 +44,18 @@ __all__ = [
     "CoinAccount",
     "CoinTransaction",
     "ReadingRewardClaim",
+    "PoemAnthology",
+    "PoemAuthor",
+    "PoemChuci",
+    "PoemClassics",
+    "PoemFu",
+    "PoemGuwen",
+    "PoemMengxue",
+    "PoemShijing",
+    "PoemSongci",
+    "PoemSongshi",
+    "PoemTangshi",
+    "PoemWudaici",
+    "PoemYuanqu",
+    "PoemYuefu",
 ]

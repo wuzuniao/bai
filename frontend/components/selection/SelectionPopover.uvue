@@ -664,10 +664,10 @@
 		// NodeInfo 字段读取统一 ?? 0（可空值参与算术/赋给非空字段均编译失败）
 		if (fromPara != null && ((sameChapter && span.fromOrigin == span.toOrigin) || toPara != null)) {
 			const fp = fromPara!
-			// 终点段矩形：同段即起点段；跨段/跨章取 toPara（上方守卫已保证非空）。
-			// 不用「cond ? a : b!」三元——UTS codegen 对「三元+非空断言」的成员访问解析有缺陷
+			// 终点段矩形：优先取 toPara（同 origin 但换行视觉行分属不同矩形，如首页标题换行；
+			// 未传时退回起点段）。不用「cond ? a : b!」三元——UTS codegen 对「三元+非空断言」成员访问解析有缺陷
 			let ep = fp
-			if (!sameChapter || span.fromOrigin != span.toOrigin) {
+			if (toPara != null) {
 				ep = toPara!
 			}
 			// 估算兜底：真实行边界优先（起点用起点段、终点用终点段——跨段时两段行断点不同，
@@ -888,6 +888,13 @@
 			const cell = charCellAt(px - pr.left, cxN, endsN, pr.lineRights, paraLine, pr.from, pr.from + len - 1, isEnd)
 			if (cell[0] >= 0) {
 				effCharIdx = cell[0]
+				// 首页标题换行视觉行：行内下标按 segStarts 还原为该行首字符的绝对列位
+				const pSegO = pr.segOrigins
+				const pSegS = pr.segStarts
+				if (pSegO != null && pSegS != null && pSegO.length > 0) {
+					effOrigin = pSegO[0]
+					effCharIdx = pSegS[0] + cell[0]
+				}
 				snapX = pr.left + cell[1]
 				lineTop = pr.top + row * m.lineH
 				preciseDone = true
@@ -919,9 +926,31 @@
 			const snapCol = row == 0 ? sliceCharIdx : Math.max(0, sliceCharIdx - firstCap - (row - 1) * m.perLine)
 			const charIdx = sliceCharIdx + pr.from
 			effCharIdx = charIdx
-			// 合并行（首页诗宽屏"每行一句"：一个渲染行并置两个笔记段）——超过前段长度的字符索引
-			// 归入后段（secondOrigin），段内列 = 字符索引 - 前段长度；无合并（-1）按单段原样
-			if (pr.secondOrigin > 0 && charIdx >= pr.firstLen) {
+			// 首页诗分片行（一行可含多个笔记段或长句切片）：按行内字符下标定位所属段与段内列
+			const segO = pr.segOrigins
+			const segS = pr.segStarts
+			const segE = pr.segEnds
+			if (segO != null && segS != null && segE != null && segO.length > 0) {
+				let prevEnd = 0
+				let mapped = false
+				for (let si = 0; si < segO.length; si++) {
+					if (sliceCharIdx < segE[si]) {
+						effOrigin = segO[si]
+						effCharIdx = segS[si] + (sliceCharIdx - prevEnd)
+						mapped = true
+						break
+					}
+					prevEnd = segE[si]
+				}
+				if (!mapped) {
+					const lastSeg = segO.length - 1
+					const prev = lastSeg > 0 ? segE[lastSeg - 1] : 0
+					effOrigin = segO[lastSeg]
+					effCharIdx = segS[lastSeg] + (sliceCharIdx - prev)
+				}
+			} else if (pr.secondOrigin > 0 && charIdx >= pr.firstLen) {
+				// 合并行（首页诗宽屏"每行一句"：一个渲染行并置两个笔记段）——超过前段长度的字符索引
+				// 归入后段（secondOrigin），段内列 = 字符索引 - 前段长度；无合并（-1）按单段原样
 				effOrigin = pr.secondOrigin
 				effCharIdx = charIdx - pr.firstLen
 			}

@@ -24,6 +24,7 @@
 	import type { BottomNavItem } from './navItemDefs.ts'
 	import { rpxToPx, bottomInsetLayoutPx, navSinkEnabled } from '@/utils/layout.uts'
 	import { TAB_ROUTE_HOME, TAB_ROUTE_BOOKSHELF, TAB_ROUTE_SETTINGS } from '@/utils/rootnav.uts'
+	import { markHomePoemRefresh } from '@/utils/homePoemTrigger.uts'
 	import { t } from '@/utils/i18n.uts'
 	// 词典注册（底部导航文案）
 	import '@/utils/locales/common.uts'
@@ -137,6 +138,9 @@
 		switching = true
 		setTimeout(() : void => { switching = false }, 400)
 		const target = items[index].path
+		if (items[index].key == 'home') {
+			markHomePoemRefresh()
+		}
 		if (getCurrentPages().length > 1) {
 			uni.reLaunch({ url: target })
 			return

@@ -141,6 +141,11 @@ export type ParaRect = {
 	firstLen : number
 	/** 合并行后段所属段 origin（宽屏合并行=前段 origin+1；-1=无合并） */
 	secondOrigin : number
+	/** 首页诗渲染行分片表：行内每段的 origin / 段首列 / 段在行内的累计结束下标（独占）。
+	 *  一行可并置多个笔记段或承接同一长句的切片；其余端传 null 走单段/两段旧口径 */
+	segOrigins : number[] | null
+	segStarts : number[] | null
+	segEnds : number[] | null
 	/** 段落逐字符左缘（px，段落坐标含缩进：charX[k]=第 k 字左界、charX[段长]=末字右界；
 	 *  App 端 StaticLayout 逐字缓存下发、非 APP 端由离屏逐字探针实测下发（见 ParaGeom），
 	 *  首页诗等无实测数据的端点为 null——null 时拖动退回均匀字格口径） */

@@ -7,8 +7,29 @@ export type PoemChar = {
 	pinyin: string
 }
 
-/** 诗行（7 字单元 + 行尾标点） */
+/** 诗行（字单元 + 行尾标点；首页动态卡片支持任意字数的句子） */
 export type PoemLine = {
 	chars: PoemChar[]
 	punct: string
+}
+
+/** 首页随机诗词（后端 /api/v1/poems/random 返回并解析后的结构） */
+export type RandomPoem = {
+	poemKey: string
+	poemBookId: number
+	title: string
+	author: string
+	dynasty: string
+	collection: string
+	/** 卡片元信息行：【朝代】作者 */
+	meta: string
+	/** 版式：verse=诗体按句换行，flow=词曲/文章按分片连续折行 */
+	displayMode: string
+	/** 流式分片起始行下标（verse 为空） */
+	displayStarts: number[]
+	/** 流式段内强制换行行下标（如《文字蒙求》字头与释文分行；其余为空） */
+	displayBreaks: number[]
+	/** 流式首行缩进两字的行下标（文章段落；诗词曲为空） */
+	displayIndentStarts: number[]
+	lines: PoemLine[]
 }

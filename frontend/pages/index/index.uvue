@@ -5,24 +5,24 @@
 	     整页滚动、可滚到导航胶囊之下。展示区铺到页面顶部（内部用 padding 让出状态栏与居中留白），
 	     划词浮层的定位原点与 rect 同口径 -->
 	<view class="poem-stage" :style="stageStyle">
-		<scroll-view class="poem-scroll" direction="vertical" :show-scrollbar="false" @scroll="onScrollClear">
+		<scroll-view class="poem-scroll" direction="vertical" :show-scrollbar="false" :lower-threshold="200" @scroll="onScrollClear" @scrolltolower="loadMoreRows">
 			<view class="poem-inner" :style="innerStyle">
 				<!-- 诗文卡片（令牌 poem-card: 白底 圆角 xl 24px 内边距 24x16） -->
 				<view class="poem-card" :style="cardStyle">
-					<!-- 标题区（设计令牌 poem-title / poem-meta：标题一行、时间与作者一行，置于诗句上方） -->
+					<!-- 标题区（设计令牌 poem-title / poem-meta：标题可换行、时间与作者一行，置于诗句上方） -->
 					<view class="poem-head" :style="headStyle">
-						<!-- 标题区两行按字符单元渲染（每字一个 view：与诗句同一套划词协议）——
+						<!-- 标题区按视觉行渲染，每字一个 view（与诗句同一套划词协议）——
 						     长按起选/拖动吸附/选区高亮/划线想法条带都按字符单元 id 与实测矩形工作。
-						     标题行右侧带朗读喇叭（左侧等宽占位，使标题保持居中） -->
+						     标题可换行的每行两侧带等宽占位（首行右侧为朗读喇叭），使标题保持居中 -->
 						<view
 							v-for="(hl, hi) in headLines"
 							:key="hi"
 							class="poem-head-row"
 						>
-							<view v-if="hi == 0" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
+							<view v-if="hl.headIndex == 0" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
 							<view
 								class="poem-head-line"
-								:id="'poem-head-line-' + hi"
+								:id="hl.lineId"
 								@longpress="onHeadLongPress(hi, $event)"
 								@click="onHeadTap(hi, $event)"
 							>
@@ -30,16 +30,17 @@
 									v-for="(hu, ui) in hl.units"
 									:key="ui"
 									class="poem-head-unit"
-									:id="'poem-head-unit-' + hi + '-' + ui"
+									:id="hu.id"
 								>
 									<view v-if="hu.sel" class="poem-sel-band poem-head-sel"></view>
 									<view v-if="hu.decoClass != ''" :class="hu.decoClass"></view>
 									<text :class="hl.textClass" :style="hl.textStyle">{{ hu.char }}</text>
 								</view>
 							</view>
-							<!-- 标题右侧喇叭：点击朗读诗文正文，播放中再次点击停止（预热中图标置灰、播放中声波图标轮播） -->
+							<!-- 标题右侧喇叭：点击朗读诗文正文，播放中再次点击停止（预热中图标置灰、播放中声波图标轮播）；
+							     仅标题首行显示，其余标题行右侧保留等宽占位使各行标题水平居中 -->
 							<view
-								v-if="hi == 0"
+								v-if="hl.isFirstTitleRow"
 								class="poem-speak-btn"
 								:class="poemPreparing ? 'poem-speak-btn-preparing' : ''"
 								:style="speakBtnStyle"
@@ -47,11 +48,12 @@
 							>
 								<image class="poem-speak-icon" :style="speakIconStyle" :src="poemSpeakIcon" />
 							</view>
+							<view v-else-if="hl.headIndex == 0" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
 						</view>
 					</view>
-					<!-- 诗文主体：渲染行模型（8 行 = 每行两句，16 单元 = 两句 7 字 + 句末标点），
+					<!-- 诗文主体：渲染行模型（诗体按句换行、词曲文章按分片连续折行），
 					     单元 id 恒按笔记行号编码（poem-unit-<origin>-<col>），划词协议与行模型一致 -->
-					<view class="poem-body">
+					<view class="poem-body" :class="poemMode == 'flow' ? 'poem-body-flow' : ''">
 						<view
 							v-for="(rl, ri) in renderLines"
 							:key="ri"
@@ -101,7 +103,7 @@
 	     渲染在卡片之后（浮于内容之上），手机端换行后的诗句可滚动到导航胶囊之下；
 	     条带只占导航自身的视觉高度，不会把整块诗句区域的触摸挡住（零尺寸父层会被原生端裁掉越界子层，故给实高） -->
 	<view class="nav-strip" :style="navStripStyle">
-		<BottomNavBar active="home" />
+		<BottomNavBar active="home" @change="onNavChange" />
 	</view>
 	<!-- 划词气泡（复用阅读页 SelectionPopover：选区/手柄拖动与五项动作内聚；划线/想法写首页诗虚拟书 0，
 	     锚点实测与拖动行矩形由本页查询回传，选区变化经 spanChanged 镜像驱动行内高亮）。
@@ -145,8 +147,11 @@
 	import { useUserStore, avatarSrcOf } from '@/stores/user.uts'
 	import type { SelSpan, SpanSeg, TextMetrics, ParaRect, ShareQuoteCtx, Thought, UnderlineEntry, Paragraph } from '@/utils/readerTypesDefs.ts'
 	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, thoughtCovers, underlineAt, underlineRangesIn, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
-	import type { PoemLine } from '@/utils/poemDefs.ts'
+	import type { PoemLine, RandomPoem } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
+	import { fetchRandomPoem } from '@/api/poem.uts'
+	import { parseRandomPoem } from '@/utils/poemParse.uts'
+	import { consumeHomePoemRefresh } from '@/utils/homePoemTrigger.uts'
 	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX, winBottomInset, bottomInsetLayoutPx, viewportHeightPx, navSinkEnabled } from '@/utils/layout.uts'
 	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
@@ -161,8 +166,27 @@
 	// 语音提示文案（复用词典朗读的「不支持/失败」提示，避免重复词条）
 	import '@/utils/locales/dictionary.uts'
 
-	/** 诗文内容（8 联 16 行，逐字拼音取自设计稿，数据真源 utils/poem.uts） */
+	/** 诗文内容：默认《无题》来自 utils/poem.uts；随机诗由后端返回动态替换 */
 	const poemLines = ref<PoemLine[]>(POEM_LINES)
+	/** 标题区两行文本（默认《无题》；随机诗为 标题 / 【朝代】作者） */
+	const headTexts = ref<string[]>(['无题', '【2017年2月】无足鸟'])
+	/** 版式模式（后端 display_mode：verse=诗体按句换行，flow=词曲/文章按分片连续折行） */
+	const poemMode = ref<string>('verse')
+	/** 流式分片起始行下标（后端 display_starts；verse 为空） */
+	const poemStarts = ref<number[]>([] as number[])
+	/** 流式段内强制换行行下标（后端 display_breaks，如《文字蒙求》字头与释文分行） */
+	const poemBreaks = ref<number[]>([] as number[])
+	/** 流式首行缩进两字的行下标（后端 display_indent_starts，文章段落；诗词曲为空） */
+	const poemIndentStarts = ref<number[]>([] as number[])
+	/** 当前诗词对应的虚拟书 id：0=默认《无题》，随机诗=后端 poem_book_id */
+	const poemBookId = ref<number>(VIRTUAL_BOOK_ID)
+	/** 长文按句分批渲染：当前已渲染行数上限（初始 40 行，滚动到底追加） */
+	const RENDER_BATCH_SIZE = 40
+	const renderLimit = ref<number>(RENDER_BATCH_SIZE)
+	/** 随机诗词请求进行中标记（防重复点击/刷新并发） */
+	let randomPoemFetching = false
+	/** 首页 onShow 首次引导标记（避免重复触发 H5 刷新判断/待刷新消费） */
+	let homeBootHandled = false
 
 	/** 顶部留白（px，视口口径）：状态栏 + 16px，卡片展示区顶边 = 此值 */
 	const topInset = ref(48)
@@ -243,14 +267,35 @@
 
 
 	/** ===== 首页诗划词气泡（复用阅读页 SelectionPopover：选区/手柄/拖动与五项动作内聚组件） ===== */
-	/** 诗行字符容量：7 字 + 行尾标点（选区/划线/想法统一坐标口径，标点占每行末位 idx=7） */
-	const LINE_CHAR_COUNT = 8
 
-	/** 标题区两行文本（长按与诗句同协议：标题行占 origin 16、时间作者行占 origin 17，
-	 *  诗行 0-15 不动，笔记坐标沿用虚拟书 0 同一存储；显示按字符单元渲染，文本真源即此常量） */
-	const HEAD_TEXTS : string[] = ['无题', '2017年2月 无足鸟']
-	const HEAD_ORIGINS : number[] = [16, 17]
-	const HEAD_TITLE_ORIGIN = 16
+	/** 某句末字符列（标点单元列 = 字数；选区/笔记坐标上限） */
+	function lineMaxCol(origin : number) : number {
+		const line = poemLines.value[origin]
+		if (line == null) {
+			return 0
+		}
+		return line.chars.length
+	}
+
+	/** 某句总单元数（字数 + 句末标点单元） */
+	function lineUnitCount(origin : number) : number {
+		return lineMaxCol(origin) + 1
+	}
+
+	/** 标题区 origin 起点：诗行占 0..N-1，标题行 N、元信息行 N+1 */
+	function headTitleOrigin() : number {
+		return poemLines.value.length
+	}
+
+	function headOrigin(hi : number) : number {
+		return poemLines.value.length + hi
+	}
+
+	/** 标题区行号（0=标题、1=元信息）⇄ origin */
+	function headIndexOfOrigin(origin : number) : number {
+		const hi = origin - poemLines.value.length
+		return hi >= 0 && hi < headTexts.value.length ? hi : -1
+	}
 
 	/** 划词气泡与提示组件引用。vdom 模式（规范 3.4）下 ref 标注为页面自定义 Expose 类型会在运行时
 	 *  cast 失败（组件实例类不实现页面接口），官方方式为 ComponentPublicInstance + $callMethod；
@@ -267,13 +312,14 @@
 	const contentColor = READER_THEME_LIGHT.maskTextColor
 
 	/** ===== 自适应排版（卡片已移出设计画布，全部尺寸按窗口 px 推导） =====
-	 *  卡片宽 = min(可用宽, 诗句宽 + 2×内边距)（贴合诗句，不另设列宽上限——双屏 712px 用满可用宽）。
-	 *  版式全端统一：**每行一整句**（16 单元 = 两句 7 字 + 逗号/句号，行末以句号收尾）共 8 行；
-	 *  标题区在诗句上方（标题一行、时间与作者一行）。
-	 *  字号取「宽度约束」与「高度约束」较小者；手机档（窗口宽 < 460px）卡片左右外边距与左右/下
-	 *  内边距同口径收窄到设计值的一半（底部不留等量留白），省出的横向空间给诗句单元——拼音最长
-	 *  音节实测约 17.7px（6px 字号），18px 单元几乎顶满，故两侧留白必须让位。
-	 *  卡片高度只由内容决定（行距固定，不随窗口高度伸缩）：装得下时在导航上方竖向居中，
+	 *  版式由内容决定：后端返回 display_mode（verse 诗体按句换行 / flow 词曲文章按分片连续折行）
+	 *  与 display_starts（flow 分片起始行）。卡片宽 = 最宽渲染行（同时不窄于标题区所需宽）+ 2×内边距，
+	 *  再受窗口可用宽限制——短诗卡片收窄贴合内容，宽屏下长句/长段落按可用宽展开；
+	 *  超长内容在单行上限处折行（诗体 / 流式分档，见下）。
+	 *  字号只按宽度档位固定（单屏约 22px / 双屏 37px / 三屏上限 39px），不随内容长度缩小；
+	 *  手机档（窗口宽 < 460px）卡片左右外边距与左右/下内边距同口径收窄到设计值的一半，
+	 *  省出横向空间给诗句单元——拼音最长音节实测约 17.7px（6px 字号），18px 单元几乎顶满。
+	 *  卡片高度只由内容决定（行距固定、分片间另留明确空白）：装得下时在导航上方竖向居中，
 	 *  内容超高时整页滚动，可滚到导航胶囊之下。 */
 	/** 手机档窗口宽上限（px）：低于此值收窄卡片外边距与内边距（拼音需要更多横向排列宽度） */
 	const PHONE_WIN_W = 460
@@ -286,8 +332,17 @@
 	/** 手机档卡片内边距比例（左右与下）：设计值的一半——左右让宽给诗句/拼音，底部与左右同宽 */
 	const PHONE_PAD_RATIO = 8 / 390
 	const PAD_Y_RATIO = 24 / 390
-	/** 行距（u）：行盒 1.68u（拼音区 0.4 + 汉字行 1.28）+ 行间空 0.17u——固定密度，不随卡片高度伸缩 */
-	const LINE_PITCH_U = 1.85
+	/** 行间空档（u）：行盒 1.68u（拼音区 0.4 + 汉字行 1.28）+ 行间空 0.17u——固定密度，不随卡片高度伸缩 */
+	const LINE_GAP_U = 0.17
+	/** 分片间隔（u，额外叠加在行间空档上）：词上下阕、文章段落之间留出明确空白 */
+	const STANZA_GAP_U = 0.8
+	/** 流式段落首行缩进（单元数）：词曲分片 / 文章源段落按中文段落格式首行缩进两字，续行顶格 */
+	const FLOW_INDENT_UNITS = 2
+	/** 单行最大单元数上限（宽屏）：诗体短句居中排版与流式连续文本分档，防止超长行横跨过大 */
+	const VERSE_MAX_ROW_UNITS = 24
+	const FLOW_MAX_ROW_UNITS = 32
+	/** 宽屏字号上限：单屏约 22px / 双屏 37px / 三屏 39px（仅由宽度档位决定，不随内容长度缩小） */
+	const MAX_UNIT_W = 39
 	/** 标题区比例（对诗句字号 u，取设计令牌 poem-title 28px / poem-meta 14px 对诗句 22px）：
 	 *  标题行 1.27u×1.6 + 元信息行 0.64u×1.7（令牌行高比）+ 与诗句间距 0.8u（px 侧按 unitW 计算并取整） */
 	const TITLE_FONT_U = 1.27
@@ -295,13 +350,332 @@
 	const META_FONT_U = 0.64
 	const META_LH_U = 1.7
 	const HEAD_GAP_U = 0.8
-	const HEADER_U = TITLE_FONT_U * TITLE_LH_U + META_FONT_U * META_LH_U + HEAD_GAP_U
 	/** 导航占位（rpx 设计值，按列宽换算视觉尺寸）：胶囊顶（底距 + 胶囊高 84）+ 与正文间距；
 	 *  多屏下沉时另加系统底部安全区（视口 px）——导航已抬到系统任务栏之上，占位须同步，末行诗句才能滚到胶囊之上。
 	 *  单屏 / H5 / 小程序沿用 170（胶囊顶 46+84=130 + 40 余量，改造前版式与卡片尺寸不变）；
 	 *  多屏下沉（底距 18）收紧到 114（102 + 12 间距），把让出的竖向空间交给诗词卡片放大 */
 	const NAV_RESERVE_RPX = 170
 	const NAV_RESERVE_RPX_WIDE = 114
+
+	/** 标点/闭引号字符集：折行优先在其后断开，硬折行时避免下一行以它们开头 */
+	const BREAK_CHARS = '，。！？；：、,.!?;:．”’」』）】》〉"'
+	const SENTENCE_END_CHARS = '。！？!?．.'
+	/** 诗体分组/流式分片的中间模型：只含字符单元与分片标记，不掺杂选区/笔记装饰 */
+	type PoemBaseUnit = {
+		/** 笔记行号（DB 句读行下标 = 笔记坐标 origin） */
+		origin : number
+		/** origin 内字符列（标点单元列 = 字数） */
+		col : number
+		char : string
+		pinyin : string
+		punct : string
+		isPunct : boolean
+	}
+	type PoemBaseLine = {
+		units : PoemBaseUnit[]
+		/** 行前额外间隔标记：0=普通行，1=分片首行（叠加 STANZA_GAP_U） */
+		gap : number
+		/** 行首缩进单元数（流式段落首行缩进 2 字，续行/诗体为 0；计入卡片内容宽与折行容量） */
+		indent : number
+	}
+	type LineRange = {
+		start : number
+		end : number
+	}
+
+	function isBreakChar(ch : string) : boolean {
+		return ch.length > 0 && BREAK_CHARS.indexOf(ch) >= 0
+	}
+
+	function isSentenceEndChar(ch : string) : boolean {
+		return ch.length > 0 && SENTENCE_END_CHARS.indexOf(ch) >= 0
+	}
+
+	function isBreakUnit(u : PoemBaseUnit) : boolean {
+		if (u.isPunct) {
+			return true
+		}
+		return isBreakChar(u.char)
+	}
+
+	/** 该句读行是否含 ASCII 可见字符（__TOC__、卷号等目录痕行） */
+	function lineHasAscii(line : PoemLine) : boolean {
+		for (let i = 0; i < line.chars.length; i++) {
+			const code = line.chars[i].char.charCodeAt(0) ?? 0
+			if (code > 32 && code < 128) {
+				return true
+			}
+		}
+		return false
+	}
+
+	/** 把一条 DB 句读行展开为渲染单元（无标点时不补空占位单元，避免流式连续文本出现空列） */
+	function appendLineUnits(out : PoemBaseUnit[], line : PoemLine, origin : number) : void {
+		for (let ci = 0; ci < line.chars.length; ci++) {
+			out.push({
+				origin: origin,
+				col: ci,
+				char: line.chars[ci].char,
+				pinyin: line.chars[ci].pinyin,
+				punct: '',
+				isPunct: false
+			} as PoemBaseUnit)
+		}
+		if (line.punct.length > 0) {
+			out.push({
+				origin: origin,
+				col: line.chars.length,
+				char: '',
+				pinyin: '',
+				punct: line.punct,
+				isPunct: true
+			} as PoemBaseUnit)
+		}
+	}
+
+	/** 单元扁平序列按行宽折行：行末优先落在标点上（标点串/闭引号不拆开），无标点可断则硬折；
+	 *  硬折时把下一行开头的标点/闭引号回退给上一行，避免行首出现标点；
+	 *  firstIndent 为首行缩进单元数（首行可用宽相应扣减，保证含缩进不超过 maxUnits） */
+	function wrapFlatUnits(units : PoemBaseUnit[], maxUnits : number, firstIndent : number) : PoemBaseUnit[][] {
+		const rows : PoemBaseUnit[][] = []
+		const n = units.length
+		let start = 0
+		let rowIndex = 0
+		while (start < n) {
+			let cap = maxUnits
+			if (rowIndex == 0 && firstIndent > 0) {
+				cap = Math.max(1, maxUnits - firstIndent)
+			}
+			if (n - start <= cap) {
+				rows.push(units.slice(start, n))
+				break
+			}
+			const limit = start + cap
+			let brk = -1
+			for (let i = limit; i > start; i--) {
+				if (isBreakUnit(units[i - 1]) && (i >= n || !isBreakUnit(units[i]))) {
+					brk = i
+					break
+				}
+			}
+			let end = brk > start ? brk : limit
+			if (brk <= start) {
+				while (end > start + 1 && end < n && isBreakUnit(units[end])) {
+					end--
+				}
+			}
+			if (end <= start) {
+				end = start + 1
+			}
+			rows.push(units.slice(start, end))
+			start = end
+			rowIndex++
+		}
+		return rows
+	}
+
+	/** 诗体分组：以句末标点收尾为一整句（组内逗号/分号不换行）；
+	 *  无句末标点时（楚辞/千字文等）在「逗号句后的无标点句」或「两句无标点短句成对」处收句 */
+	function buildVerseGroups(lines : PoemLine[]) : LineRange[] {
+		const groups : LineRange[] = []
+		let gs = 0
+		let hasComma = false
+		let clauseCount = 0
+		for (let i = 0; i < lines.length; i++) {
+			const p = lines[i].punct
+			clauseCount++
+			let isEnd = false
+			if (p.length > 0 && isSentenceEndChar(p)) {
+				isEnd = true
+			} else if (p.length == 0) {
+				if (hasComma || clauseCount >= 2 || lineHasAscii(lines[i])) {
+					isEnd = true
+				}
+			} else {
+				hasComma = true
+			}
+			if (isEnd) {
+				groups.push({ start: gs, end: i + 1 } as LineRange)
+				gs = i + 1
+				hasComma = false
+				clauseCount = 0
+			}
+		}
+		if (gs < lines.length) {
+			groups.push({ start: gs, end: lines.length } as LineRange)
+		}
+		return groups
+	}
+
+	function buildVerseBaseLines(lines : PoemLine[], maxUnits : number) : PoemBaseLine[] {
+		const out : PoemBaseLine[] = []
+		const groups = buildVerseGroups(lines)
+		for (let g = 0; g < groups.length; g++) {
+			const units : PoemBaseUnit[] = []
+			for (let li = groups[g].start; li < groups[g].end; li++) {
+				appendLineUnits(units, lines[li], li)
+			}
+			if (units.length == 0) {
+				continue
+			}
+			const wraps = wrapFlatUnits(units, maxUnits, 0)
+			for (let w = 0; w < wraps.length; w++) {
+				out.push({ units: wraps[w], gap: 0, indent: 0 } as PoemBaseLine)
+			}
+		}
+		return out
+	}
+
+	/** 升序行下标表是否包含目标行（后端下发数组均升序，二分查找） */
+	function numberListHas(values : number[], target : number) : boolean {
+		let lo = 0
+		let hi = values.length - 1
+		while (lo <= hi) {
+			const mid = Math.floor((lo + hi) / 2)
+			const v = values[mid]
+			if (v == target) {
+				return true
+			}
+			if (v < target) {
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+		return false
+	}
+
+	/** 流式基础行：按 starts 分段（段首分片间隔），按 breaks 段内强制分行（如《文字蒙求》字头与释文分行），
+	 *  indentStarts 标出的行起首行缩进两字；每个分段/分行内部仍按标点优先连续折行 */
+	function buildFlowBaseLines(lines : PoemLine[], starts : number[], breaks : number[], indentStarts : number[], maxUnits : number) : PoemBaseLine[] {
+		const out : PoemBaseLine[] = []
+		const n = lines.length
+		if (n == 0) {
+			return out
+		}
+		const bounds : number[] = [0]
+		for (let i = 0; i < starts.length; i++) {
+			const s = starts[i]
+			if (s > bounds[bounds.length - 1] && s < n) {
+				bounds.push(s)
+			}
+		}
+		const indentUnits = Math.min(FLOW_INDENT_UNITS, Math.max(0, maxUnits - 1))
+		let breakPos = 0
+		for (let bi = 0; bi < bounds.length; bi++) {
+			const segStart = bounds[bi]
+			const segEnd = bi + 1 < bounds.length ? bounds[bi + 1] : n
+			while (breakPos < breaks.length && breaks[breakPos] <= segStart) {
+				breakPos++
+			}
+			const runStarts : number[] = [segStart] as number[]
+			let scan = breakPos
+			while (scan < breaks.length && breaks[scan] < segEnd) {
+				const b = breaks[scan]
+				if (b > runStarts[runStarts.length - 1]) {
+					runStarts.push(b)
+				}
+				scan++
+			}
+			breakPos = scan
+			let segmentStarted = false
+			for (let ri = 0; ri < runStarts.length; ri++) {
+				const runStart = runStarts[ri]
+				const runEnd = ri + 1 < runStarts.length ? runStarts[ri + 1] : segEnd
+				const units : PoemBaseUnit[] = []
+				for (let li = runStart; li < runEnd; li++) {
+					appendLineUnits(units, lines[li], li)
+				}
+				if (units.length == 0) {
+					continue
+				}
+				const indent = numberListHas(indentStarts, runStart) ? indentUnits : 0
+				const wraps = wrapFlatUnits(units, maxUnits, indent)
+				for (let w = 0; w < wraps.length; w++) {
+					const gap = w == 0 && !segmentStarted && out.length > 0 ? 1 : 0
+					const rowIndent = w == 0 ? indent : 0
+					out.push({ units: wraps[w], gap: gap, indent: rowIndent } as PoemBaseLine)
+					segmentStarted = true
+				}
+			}
+		}
+		return out
+	}
+
+	/** 标题/元信息视觉行范围（字符下标 [start, end)） */
+	type HeadTextRange = {
+		start : number
+		end : number
+	}
+
+	/** 标题/元信息估算字宽：CJK/全角字符按 1 字宽、ASCII 按 0.6、空格按 0.3（与内联自然字宽近似） */
+	function headCharWidth(ch : string, fontPx : number) : number {
+		const code = ch.charCodeAt(0) ?? 0
+		if (code <= 32) {
+			return fontPx * 0.3
+		}
+		if (code < 128) {
+			return fontPx * 0.6
+		}
+		return fontPx
+	}
+
+	function headTextWidth(text : string, fontPx : number) : number {
+		let w = 0
+		for (let i = 0; i < text.length; i++) {
+			w += headCharWidth(text.charAt(i), fontPx)
+		}
+		return w
+	}
+
+	/** 行首避免出现闭标点/闭引号，行尾避免出现开标点/开引号 */
+	function isNoLineStartChar(ch : string) : boolean {
+		return ch.length > 0 && '，。！？；：、）】》」』”’…,.!?;:)'.indexOf(ch) >= 0
+	}
+
+	function isNoLineEndChar(ch : string) : boolean {
+		return ch.length > 0 && '（【《「『“‘('.indexOf(ch) >= 0
+	}
+
+	/** 按可用宽度把标题/元信息文本拆成视觉行（每行至少 1 字，闭标点不落行首、开标点不落行尾） */
+	function wrapHeadText(text : string, fontPx : number, maxW : number) : HeadTextRange[] {
+		const rows : HeadTextRange[] = []
+		const n = text.length
+		if (n == 0) {
+			return rows
+		}
+		let start = 0
+		while (start < n) {
+			let w = 0
+			let end = start
+			while (end < n) {
+				const cw = headCharWidth(text.charAt(end), fontPx)
+				if (end > start && w + cw > maxW) {
+					break
+				}
+				w += cw
+				end++
+			}
+			if (end <= start) {
+				end = start + 1
+			}
+			// 下一行首若是闭标点：把本行最后一字下移（单字行时把标点收入本行）
+			if (end < n && isNoLineStartChar(text.charAt(end))) {
+				if (end - start > 1) {
+					end--
+				} else {
+					end++
+				}
+			}
+			// 本行尾若是开标点：把该字移到下一行（单字行除外）
+			if (end > start + 1 && isNoLineEndChar(text.charAt(end - 1))) {
+				end--
+			}
+			rows.push({ start: start, end: end } as HeadTextRange)
+			start = end
+		}
+		return rows
+	}
 
 	/** 手机档判定（窗口宽）：宽档回到设计外边距 */
 	const isPhoneCard = computed<boolean>(() : boolean => pageW.value < PHONE_WIN_W)
@@ -329,12 +703,6 @@
 	})
 	/** 卡片宽上限（border-box，含内边距）：窗口宽 - 2×外边距（不另设列宽上限，双屏即用满可用宽） */
 	const maxCardW = computed(() : number => Math.max(120, pageW.value - 2 * outerGap.value))
-	/** 每行单元数：恒 16（两句并排 = 一行一整句，行末标点即句号） */
-	const unitsPerLine = computed(() : number => LINE_CHAR_COUNT * 2)
-	/** 是否两句并排渲染（8 行）：渲染行模型与划词「合并行」换算都按此判断 */
-	const twoSentencesPerRow = computed(() : boolean => unitsPerLine.value > LINE_CHAR_COUNT)
-	/** 渲染行数（诗 16 句两两并排 = 8 行） */
-	const rowCount = computed(() : number => twoSentencesPerRow.value ? 8 : 16)
 	/** 导航视觉占位（px）：导航在缩放条带内，视觉尺寸只由列宽决定（折叠/旋转后同样正确）。
 	 *  多屏下沉时取收紧值（胶囊顶 102 + 12 间距）+ 安全区，让诗词卡片吃到让出的空间；
 	 *  单屏 / H5 / 小程序保持改造前的 170rpx 占位（卡片版式不变） */
@@ -346,19 +714,13 @@
 	})
 	/** 卡片可用区高度：页面高 - 顶部状态栏留白 - 导航占位 */
 	const availH = computed<number>(() : number => Math.max(160, pageH.value - topInset.value - navReserve.value))
-	/** 正文可用高度（高度约束换算字号用）：可用区 - 上下内边距 */
-	const contentH = computed<number>(() : number => Math.max(100, availH.value - padY.value - padBottom.value))
-	/** 宽度约束下的单元宽（= 字号） */
-	const widthUnitW = computed(() : number => Math.floor((maxCardW.value - 2 * padX.value) / unitsPerLine.value))
-	/** 内容总高（以单元宽 u 为单位）：标题区 + 行数 × 固定行距 */
-	function contentUnitH() : number {
-		return HEADER_U + rowCount.value * LINE_PITCH_U
-	}
-	/** 高度约束下的单元宽：标题区 + 诗句刚好装进正文可用高度 */
-	const heightUnitW = computed<number>(() : number => Math.floor(contentH.value / contentUnitH()))
-	/** 最终单元宽 = 字号：取宽/高约束较小者（手机档由收窄外边距后的可用宽推导，卡片贴合诗句不溢出） */
+	/** 可用内容宽（卡片内边距以内，px） */
+	const availContentW = computed<number>(() : number => Math.max(40, maxCardW.value - 2 * padX.value))
+	/** 宽度约束下的单元宽（按 16 单元设计基准计算） */
+	const widthUnitW = computed<number>(() : number => Math.floor(availContentW.value / 16))
+	/** 最终单元宽 = 字号：只按宽度档位固定（单屏约 22 / 双屏 37 / 三屏上限 39），不随内容长度缩小 */
 	const unitW = computed<number>(() : number => {
-		return Math.max(12, Math.min(widthUnitW.value, heightUnitW.value))
+		return Math.max(12, Math.min(widthUnitW.value, MAX_UNIT_W))
 	})
 	/** 标题区字号/行高（px，随单元宽派生）：行高按令牌比（标题 1.6 / 元信息 1.7，均≥1.25 倍字号） */
 	const titleFont = computed<number>(() : number => Math.max(14, Math.round(unitW.value * TITLE_FONT_U)))
@@ -366,33 +728,6 @@
 	const metaFont = computed<number>(() : number => Math.max(11, Math.round(unitW.value * META_FONT_U)))
 	const metaLH = computed<number>(() : number => Math.round(metaFont.value * META_LH_U))
 	const headGap = computed<number>(() : number => Math.round(unitW.value * HEAD_GAP_U))
-	const lineW = computed<number>(() : number => unitsPerLine.value * unitW.value)
-	/** 卡片宽：贴合诗句（≤ 可用宽，居中） */
-	const cardW = computed<number>(() : number => Math.min(maxCardW.value, lineW.value + 2 * padX.value))
-	/** 卡片圆角（px）：设计稿 16px/390 卡宽 ≈ 4%，画布外 rpx 会被窗口宽放大（32rpx 在三屏成 47px，明显过大），
-	 *  故按卡宽比例取 px 并限幅 */
-	const cardRadius = computed<number>(() : number => Math.max(12, Math.min(26, Math.round(cardW.value * 0.04))))
-	/** 行盒：拼音区 0.4u + 汉字行 1.28u（汉字行高 ≥1.25 倍字号，App 原生端不裁字顶） */
-	const pinyinLH = computed<number>(() : number => Math.round(unitW.value * 0.4))
-	const charLH = computed<number>(() : number => Math.round(unitW.value * 1.28))
-	const lineH = computed<number>(() : number => pinyinLH.value + charLH.value)
-	/** 行间空（px）：固定密度（行距 1.85u - 行盒 1.68u），不随卡片高度伸缩 */
-	const lineGap = computed<number>(() : number => Math.max(0, Math.round(unitW.value * (LINE_PITCH_U - 1.68))))
-	/** 卡片内容高（px，按行距估算）：标题区 + 行数 × 行距，用于在导航上方竖向居中 */
-	const cardH = computed<number>(() : number => Math.round(contentUnitH() * unitW.value) + padY.value + padBottom.value)
-	/** 卡片上方留白：可用区内竖向居中；内容超出可用区时不留（从状态栏留白下开始，整页滚动） */
-	const cardTopPad = computed<number>(() : number => topInset.value + Math.max(0, Math.round((availH.value - cardH.value) / 2)))
-
-	/** 展示区 / 滚动内容 / 卡片 / 标题区 的内联样式（vapor 模板只读数据属性）。
-	 *  展示区从页面顶铺到底边（定位原点与 rect 同口径，划词浮层取其坐标），
-	 *  顶部状态栏留白与竖向居中留白由滚动内容的 padding-top 承担；底部留出导航占位，
-	 *  使末行诗句能滚到导航胶囊之上（手机端换行后整页滚动） */
-	const stageStyle = computed<string>(() : string => 'left:0;right:0;top:0;height:' + pageH.value + 'px')
-	const innerStyle = computed<string>(() : string => 'padding-top:' + cardTopPad.value + 'px;padding-bottom:' + navReserve.value + 'px')
-	const cardStyle = computed<string>(() : string => 'width:' + cardW.value + 'px;padding-top:' + padY.value + 'px;padding-right:' + padX.value + 'px;padding-bottom:' + padBottom.value + 'px;padding-left:' + padX.value + 'px;border-radius:' + cardRadius.value + 'px')
-	const headStyle = computed<string>(() : string => 'margin-bottom:' + headGap.value + 'px')
-	const titleStyle = computed<string>(() : string => 'font-size:' + titleFont.value + 'px;line-height:' + titleLH.value + 'px')
-	const metaStyle = computed<string>(() : string => 'font-size:' + metaFont.value + 'px;line-height:' + metaLH.value + 'px')
 	/** 标题右侧朗读喇叭（px 随标题字号派生）：图标 = 标题字号 0.85 倍，
 	 *  点击热区比图标四周各扩 6px，左侧同宽占位使标题字视觉居中于卡片。
 	 *  底对齐（喇叭可见底缘贴齐标题字底）：行盒与喇叭均底对齐后，再用 margin-bottom 微调——
@@ -413,17 +748,113 @@
 	const speakIconStyle = computed<string>(() : string => 'width:' + speakIconSize.value + 'px;height:' + speakIconSize.value + 'px')
 	const speakBtnStyle = computed<string>(() : string => 'width:' + speakBtnSize.value + 'px;height:' + speakBtnSize.value + 'px;margin-left:' + speakGap.value + 'px;margin-bottom:' + speakBottomMargin.value + 'px')
 	const speakSpacerStyle = computed<string>(() : string => 'width:' + (speakBtnSize.value + speakGap.value) + 'px;height:1px')
+	/** 单行最大单元数：受可用宽可容纳单元数与档位上限共同约束 */
+	const maxRowUnits = computed<number>(() : number => {
+		const fit = Math.max(1, Math.floor(availContentW.value / unitW.value))
+		const cap = poemMode.value == 'flow' ? FLOW_MAX_ROW_UNITS : VERSE_MAX_ROW_UNITS
+		return Math.max(1, Math.min(fit, cap))
+	})
+	/** 基础渲染行（只含内容与分片标记；选区/装饰带在 renderLines 叠加） */
+	const baseLines = computed<PoemBaseLine[]>(() : PoemBaseLine[] => {
+		const lines = poemLines.value
+		if (lines.length == 0) {
+			return [] as PoemBaseLine[]
+		}
+		if (poemMode.value == 'flow') {
+			return buildFlowBaseLines(lines, poemStarts.value, poemBreaks.value, poemIndentStarts.value, maxRowUnits.value)
+		}
+		return buildVerseBaseLines(lines, maxRowUnits.value)
+	})
+	/** 全诗最宽行的单元数（决定卡片内容宽，渲染行数截断不影响卡片宽） */
+	const maxRowUnitsInPoem = computed<number>(() : number => {
+		let m = 1
+		const rows = baseLines.value
+		for (let i = 0; i < rows.length; i++) {
+			const len = rows[i].units.length + rows[i].indent
+			if (len > m) {
+				m = len
+			}
+		}
+		return m
+	})
+	/** 标题左右等宽占位（左侧占位 + 右侧喇叭含左间距）：保证标题在可用区居中且不压住喇叭 */
+	const speakSideW = computed<number>(() : number => speakBtnSize.value + speakGap.value)
+	/** 标题自然宽（未换行估算宽，px）与元信息自然宽 */
+	const titleNaturalW = computed<number>(() : number => {
+		const title = headTexts.value.length > 0 ? headTexts.value[0] : ''
+		return headTextWidth(title, titleFont.value)
+	})
+	const metaNaturalW = computed<number>(() : number => {
+		const meta = headTexts.value.length > 1 ? headTexts.value[1] : ''
+		return headTextWidth(meta, metaFont.value)
+	})
+	/** 标题区所需宽度（px，含两侧喇叭占位与元信息行），不足时卡片按标题撑宽 */
+	const headNeedW = computed<number>(() : number => {
+		const titleW = titleNaturalW.value + 2 * speakSideW.value
+		return Math.ceil(Math.max(titleW, metaNaturalW.value))
+	})
+	/** 卡片内容宽：最宽渲染行（同时容下标题区），不超过可用宽（超长标题在可用宽内换行） */
+	const cardContentW = computed<number>(() : number => Math.min(availContentW.value, Math.max(maxRowUnitsInPoem.value * unitW.value, headNeedW.value)))
+	/** 标题可用排版宽（扣掉两侧等宽占位后的内容宽，px） */
+	const titleBoxW = computed<number>(() : number => Math.max(1, cardContentW.value - 2 * speakSideW.value - 2))
+	/** 标题/元信息换行后的视觉行范围（标题容纳不下时按可用宽折行） */
+	const titleRanges = computed<HeadTextRange[]>(() : HeadTextRange[] => {
+		const title = headTexts.value.length > 0 ? headTexts.value[0] : ''
+		return wrapHeadText(title, titleFont.value, titleBoxW.value)
+	})
+	const metaRanges = computed<HeadTextRange[]>(() : HeadTextRange[] => {
+		const meta = headTexts.value.length > 1 ? headTexts.value[1] : ''
+		return wrapHeadText(meta, metaFont.value, Math.max(1, cardContentW.value))
+	})
+	/** 卡片宽：内容宽 + 两侧内边距（≤ 可用宽，居中） */
+	const cardW = computed<number>(() : number => Math.min(maxCardW.value, cardContentW.value + 2 * padX.value))
+	/** 卡片圆角（px）：设计稿 16px/390 卡宽 ≈ 4%，画布外 rpx 会被窗口宽放大（32rpx 在三屏成 47px，明显过大），
+	 *  故按卡宽比例取 px 并限幅 */
+	const cardRadius = computed<number>(() : number => Math.max(12, Math.min(26, Math.round(cardW.value * 0.04))))
+	/** 行盒：拼音区 0.4u + 汉字行 1.28u（汉字行高 ≥1.25 倍字号，App 原生端不裁字顶） */
+	const pinyinLH = computed<number>(() : number => Math.round(unitW.value * 0.4))
+	const charLH = computed<number>(() : number => Math.round(unitW.value * 1.28))
+	const lineH = computed<number>(() : number => pinyinLH.value + charLH.value)
+	/** 行间空（px）：固定密度（0.17u），不随卡片高度伸缩 */
+	const lineGap = computed<number>(() : number => Math.max(0, Math.round(unitW.value * LINE_GAP_U)))
+	/** 分片间隔（px，额外叠加在行间空档上）：词上下阕、文章段落之间留出明确空白 */
+	const stanzaGapPx = computed<number>(() : number => Math.round(unitW.value * STANZA_GAP_U))
+	/** 卡片内容高（px）：标题区 + 已渲染行数 × 行高 + 行间空档 + 分片间隔（长文按 renderLimit 分批增长） */
+	const cardH = computed<number>(() : number => {
+		const rows = baseLines.value
+		const shown = Math.min(rows.length, renderLimit.value)
+		let stanzaBreaks = 0
+		for (let i = 1; i < shown; i++) {
+			if (rows[i].gap > 0) {
+				stanzaBreaks++
+			}
+		}
+		const gaps = shown > 1 ? (shown - 1) * lineGap.value : 0
+		const bodyH = shown * lineH.value + gaps + stanzaBreaks * stanzaGapPx.value
+		const titleH = titleRanges.value.length * titleLH.value
+		const metaH = metaRanges.value.length * metaLH.value
+		return titleH + metaH + headGap.value + bodyH + padY.value + padBottom.value
+	})
+	/** 卡片上方留白：可用区内竖向居中；内容超出可用区时不留（从状态栏留白下开始，整页滚动） */
+	const cardTopPad = computed<number>(() : number => topInset.value + Math.max(0, Math.round((availH.value - cardH.value) / 2)))
 
-	/** 行间留白（px）：固定密度行距，首行不留（卡片高度由内容决定，不再靠均分剩余高度） */
-	function gapTopOf(k : number) : number {
-		return k <= 0 ? 0 : lineGap.value
-	}
-	/** 排版度量（划词换算）：诗行单行无缩进，行盒高 = 拼音区 + 汉字行高，字步进 = 单元宽；
-	 *  perLine 借用阅读页「首行容量 = perLine - 2」公式：首页无缩进容量恒满行，取行单元数 + 2，
-	 *  使拖动映射的行数钳制恒为 0（否则行底触点会被误判到第二行、字符恒收敛到行尾标点，手柄不跟字） */
+	/** 展示区 / 滚动内容 / 卡片 / 标题区 的内联样式（vapor 模板只读数据属性）。
+	 *  展示区从页面顶铺到底边（定位原点与 rect 同口径，划词浮层取其坐标），
+	 *  顶部状态栏留白与竖向居中留白由滚动内容的 padding-top 承担；底部留出导航占位，
+	 *  使末行诗句能滚到导航胶囊之上（手机端换行后整页滚动） */
+	const stageStyle = computed<string>(() : string => 'left:0;right:0;top:0;height:' + pageH.value + 'px')
+	const innerStyle = computed<string>(() : string => 'padding-top:' + cardTopPad.value + 'px;padding-bottom:' + navReserve.value + 'px')
+	const cardStyle = computed<string>(() : string => 'width:' + cardW.value + 'px;padding-top:' + padY.value + 'px;padding-right:' + padX.value + 'px;padding-bottom:' + padBottom.value + 'px;padding-left:' + padX.value + 'px;border-radius:' + cardRadius.value + 'px')
+	const headStyle = computed<string>(() : string => 'margin-bottom:' + headGap.value + 'px')
+	const titleStyle = computed<string>(() : string => 'font-size:' + titleFont.value + 'px;line-height:' + titleLH.value + 'px')
+	const metaStyle = computed<string>(() : string => 'font-size:' + metaFont.value + 'px;line-height:' + metaLH.value + 'px')
+
+	/** 排版度量（划词换算）：每个视觉行单独回传 ParaRect（行长不一、行内可分片），
+	 *  perLine 取极大值使 SelectionPopover 的段落行列估算恒落在当前行内（row=0），
+	 *  行内字符归属由 ParaRect 的 segOrigins/segStarts/segEnds 精确映射 */
 	const poemMetrics = computed<TextMetrics>(() : TextMetrics => {
 		return {
-			perLine: unitsPerLine.value + 2,
+			perLine: 100000,
 			lineH: lineH.value,
 			charW: unitW.value,
 			fullCharW: unitW.value,
@@ -432,13 +863,13 @@
 	})
 
 	/** 想法查看卡片宽度上限（px）：卡片内容宽——卡片居中，内容区居中，想法卡与诗句左右对齐 */
-	const thoughtCardMaxW = computed<number>(() : number => lineW.value)
+	const thoughtCardMaxW = computed<number>(() : number => cardContentW.value)
 
-	/** ===== 渲染行模型（单句一行与两句并排同一套模板/协议） ===== */
+	/** ===== 渲染行模型（由基础行叠加选区/笔记条带） ===== */
 	type PoemRenderUnit = {
-		/** 笔记行号（origin 空间 0-15，单元 id 与划线/想法数据按此编码） */
+		/** 笔记行号（DB 句读行下标，单元 id 与划线/想法数据按此编码） */
 		origin : number
-		/** origin 内字符列（0-6 字 / 7 标点） */
+		/** origin 内字符列（字数位为句末标点列） */
 		col : number
 		char : string
 		pinyin : string
@@ -450,9 +881,9 @@
 	}
 	type PoemRenderLine = {
 		units : PoemRenderUnit[]
-		/** 整行内联样式（宽 = 单元数×单元宽、行距 margin-top 按句组） */
+		/** 整行内联样式（宽 = 单元数×单元宽、行距 margin-top 按行间/分片间隔） */
 		lineStyle : string
-		/** 条带样式串（renderLines 内预计算：选区高亮/划线/想法，合并行内两 origin 各一段） */
+		/** 条带样式串（renderLines 内预计算：选区高亮/划线/想法，按行内各 origin 分段求交） */
 		selStyles : string[]
 		underlineStyles : string[]
 		thoughtStyles : string[]
@@ -461,14 +892,23 @@
 	/** 标题区字符单元（自然字宽，不设固定宽）：选区高亮/划线/想法按字符位独立渲染，
 	 *  与诗行单元条带同色同层（单元容器 position:relative 作为条带定位基准） */
 	type PoemHeadUnit = {
+		id : string
 		char : string
 		sel : boolean
 		decoClass : string
 	}
 	type PoemHeadLine = {
+		/** 视觉行 DOM id（poem-head-line-<视觉行序号>） */
+		lineId : string
 		units : PoemHeadUnit[]
 		textClass : string
 		textStyle : string
+		/** 所属 headTexts 下标：0=标题、1=元信息 */
+		headIndex : number
+		/** 该视觉行首字符在 headTexts[headIndex] 中的列下标 */
+		startCol : number
+		/** 是否标题首行（承载朗读喇叭与左侧占位） */
+		isFirstTitleRow : boolean
 	}
 
 	/** 单元内联样式（宽窄屏同一口径：等宽单元无右距、字号 = 单元宽、行高随单元宽派生）。
@@ -545,8 +985,9 @@
 				continue
 			}
 			if (t.fromOrigin <= origin && origin <= t.toOrigin) {
-				const st = Math.max(0, Math.min(t.fromOrigin == origin ? t.fromStart : 0, LINE_CHAR_COUNT - 1))
-				const en = Math.max(st, Math.min(t.toOrigin == origin ? t.toEnd : LINE_CHAR_COUNT - 1, LINE_CHAR_COUNT - 1))
+				const maxCol = lineMaxCol(origin)
+				const st = Math.max(0, Math.min(t.fromOrigin == origin ? t.fromStart : 0, maxCol))
+				const en = Math.max(st, Math.min(t.toOrigin == origin ? t.toEnd : maxCol, maxCol))
 				bands.push([st, en])
 			}
 		}
@@ -557,9 +998,10 @@
 	 *  被想法覆盖的区域只显示正蓝想法线、不残留灰色划线；区间端点钳制进本行字符位） */
 	function lineUnderlineBands(origin : number) : number[][] {
 		let ranges : number[][] = [] as number[][]
-		for (const r of underlineRangesIn(underlines.value, 0, origin, LINE_CHAR_COUNT - 1)) {
-			const st = Math.max(0, Math.min(r[0], LINE_CHAR_COUNT - 1))
-			const en = Math.max(st, Math.min(r[1], LINE_CHAR_COUNT - 1))
+		const maxCol = lineMaxCol(origin)
+		for (const r of underlineRangesIn(underlines.value, 0, origin, maxCol)) {
+			const st = Math.max(0, Math.min(r[0], maxCol))
+			const en = Math.max(st, Math.min(r[1], maxCol))
 			ranges.push([st, en])
 		}
 		for (const b of lineThoughtBands(origin)) {
@@ -582,140 +1024,219 @@
 	}
 
 
+	/** 渲染行条带样式：按行内连续 origin 段逐个求交（支持一行多段与长句切片，段内列号按该段起始列偏移） */
 	function bandStylesForUnits(units : PoemRenderUnit[]) : PoemLineBands {
-		const origins : number[] = [] as number[]
-		for (const u of units) {
-			if (origins.indexOf(u.origin) < 0) {
-				origins.push(u.origin)
-			}
-		}
 		const sel : string[] = [] as string[]
 		const underline : string[] = [] as string[]
 		const thought : string[] = [] as string[]
-		for (const origin of origins) {
-			let s = -1
-			let e = -1
-			for (let i = 0; i < units.length; i++) {
-				if (units[i].origin == origin) {
-					if (s < 0) {
-						s = i
-					}
-					e = i
+		let i = 0
+		while (i < units.length) {
+			const origin = units[i].origin
+			const s = i
+			while (i < units.length && units[i].origin == origin) {
+				i++
+			}
+			const e = i - 1
+			const baseCol = units[s].col
+			const rowMaxCol = units[e].col
+			const lineMax = lineMaxCol(origin)
+			const r = lineSelRange(origin, lineMax)
+			if (r != null) {
+				const cs = Math.max(r[0], baseCol)
+				const ce = Math.min(r[1], rowMaxCol)
+				if (ce >= cs) {
+					sel.push(selBandStyleOf(s + (cs - baseCol), s + (ce - baseCol)))
 				}
 			}
-			const r = lineSelRange(origin, LINE_CHAR_COUNT - 1)
-			if (r != null) {
-				sel.push(selBandStyleOf(s + r[0], s + r[1]))
-			}
 			for (const b of lineUnderlineBands(origin)) {
-				underline.push(decoBandStyleOf(s + b[0], s + b[1]))
+				const cs = Math.max(b[0], baseCol)
+				const ce = Math.min(b[1], rowMaxCol)
+				if (ce >= cs) {
+					underline.push(decoBandStyleOf(s + (cs - baseCol), s + (ce - baseCol)))
+				}
 			}
 			for (const b of lineThoughtBands(origin)) {
-				thought.push(decoBandStyleOf(s + b[0], s + b[1]))
+				const cs = Math.max(b[0], baseCol)
+				const ce = Math.min(b[1], rowMaxCol)
+				if (ce >= cs) {
+					thought.push(decoBandStyleOf(s + (cs - baseCol), s + (ce - baseCol)))
+				}
 			}
 		}
 		return { sel: sel, underline: underline, thought: thought } as PoemLineBands
 	}
 
-	/** 渲染行序列：单句一行 = 16 行（每行 7 字 + 标点单元）；两句并排 = 8 行（两笔记行并置 16 单元）。
-	 *  单元样式两模式同口径（px 由 unitW 派生），行样式含宽度与句组行距 */
+	/** 当前渲染行（由基础行叠加选区/笔记条带；长文按 renderLimit 分批渲染，滚动到底追加） */
 	const renderLines = computed<PoemRenderLine[]>(() : PoemRenderLine[] => {
-		const lines : PoemRenderLine[] = []
-		const src = poemLines.value
-		if (!twoSentencesPerRow.value) {
-			for (let li = 0; li < src.length; li++) {
-				const line = src[li]
-				const units : PoemRenderUnit[] = []
-				for (let ci = 0; ci < line.chars.length; ci++) {
-					units.push({ origin: li, col: ci, char: line.chars[ci].char, pinyin: line.chars[ci].pinyin, punct: '', isPunct: false, unitStyle: unitStyleOf.value, pinyinStyle: pinyinStyleOf.value, textStyle: charStyleOf.value } as PoemRenderUnit)
-				}
-				units.push({ origin: li, col: LINE_CHAR_COUNT - 1, char: '', pinyin: '', punct: line.punct, isPunct: true, unitStyle: punctUnitStyleOf.value, pinyinStyle: pinyinStyleOf.value, textStyle: punctTextStyleOf.value } as PoemRenderUnit)
-				const bands = bandStylesForUnits(units)
-				lines.push({ units: units, lineStyle: 'width:' + lineW.value + 'px;margin-top:' + gapTopOf(li) + 'px', selStyles: bands.sel, underlineStyles: bands.underline, thoughtStyles: bands.thought } as PoemRenderLine)
-			}
-			return lines
-		}
-		for (let k = 0; k * 2 + 1 < src.length; k++) {
-			const a = src[k * 2]
-			const b = src[k * 2 + 1]
+		const base = baseLines.value
+		const limit = Math.min(base.length, renderLimit.value)
+		const out : PoemRenderLine[] = []
+		for (let ri = 0; ri < limit; ri++) {
+			const bl = base[ri]
 			const units : PoemRenderUnit[] = []
-			for (let ci = 0; ci < a.chars.length; ci++) {
-				units.push({ origin: k * 2, col: ci, char: a.chars[ci].char, pinyin: a.chars[ci].pinyin, punct: '', isPunct: false, unitStyle: unitStyleOf.value, pinyinStyle: pinyinStyleOf.value, textStyle: charStyleOf.value } as PoemRenderUnit)
+			for (let ui = 0; ui < bl.units.length; ui++) {
+				const bu = bl.units[ui]
+				units.push({
+					origin: bu.origin,
+					col: bu.col,
+					char: bu.char,
+					pinyin: bu.pinyin,
+					punct: bu.punct,
+					isPunct: bu.isPunct,
+					unitStyle: bu.isPunct ? punctUnitStyleOf.value : unitStyleOf.value,
+					pinyinStyle: pinyinStyleOf.value,
+					textStyle: bu.isPunct ? punctTextStyleOf.value : charStyleOf.value
+				} as PoemRenderUnit)
 			}
-			units.push({ origin: k * 2, col: LINE_CHAR_COUNT - 1, char: '', pinyin: '', punct: a.punct, isPunct: true, unitStyle: punctUnitStyleOf.value, pinyinStyle: pinyinStyleOf.value, textStyle: punctTextStyleOf.value } as PoemRenderUnit)
-			for (let ci = 0; ci < b.chars.length; ci++) {
-				units.push({ origin: k * 2 + 1, col: ci, char: b.chars[ci].char, pinyin: b.chars[ci].pinyin, punct: '', isPunct: false, unitStyle: unitStyleOf.value, pinyinStyle: pinyinStyleOf.value, textStyle: charStyleOf.value } as PoemRenderUnit)
-			}
-			units.push({ origin: k * 2 + 1, col: LINE_CHAR_COUNT - 1, char: '', pinyin: '', punct: b.punct, isPunct: true, unitStyle: punctUnitStyleOf.value, pinyinStyle: pinyinStyleOf.value, textStyle: punctTextStyleOf.value } as PoemRenderUnit)
 			const bands = bandStylesForUnits(units)
-			// 首行不留行距（与窄屏 li==0 同口径）
-			lines.push({ units: units, lineStyle: 'width:' + lineW.value + 'px;margin-top:' + gapTopOf(k) + 'px', selStyles: bands.sel, underlineStyles: bands.underline, thoughtStyles: bands.thought } as PoemRenderLine)
-		}
-		return lines
-	})
-
-	/** ===== 标题区划词（标题/时间作者：字符单元渲染，选区协议与诗句一致） ===== */
-	/** 标题区行号（0=标题、1=时间作者）⇄ 笔记 origin：诗行占 0-15，标题区续用 16/17 */
-	function headIndexOfOrigin(origin : number) : number {
-		const hi = origin - HEAD_TITLE_ORIGIN
-		return hi >= 0 && hi < HEAD_TEXTS.length ? hi : -1
-	}
-
-	/** 标题区渲染行（vapor 模板只读数据属性）：每字一个单元，选区覆盖与划线/想法命中按字符位
-	 *  预计算；空格用不换行空格显示（单字符 text 节点里的普通空格会被折叠成 0 宽，
-	 *  复制/笔记文本仍取 HEAD_TEXTS 原文的普通空格） */
-	const headLines = computed<PoemHeadLine[]>(() : PoemHeadLine[] => {
-		const out : PoemHeadLine[] = []
-		for (let hi = 0; hi < HEAD_TEXTS.length; hi++) {
-			const text = HEAD_TEXTS[hi]
-			const origin = HEAD_ORIGINS[hi]
-			const maxCol = text.length - 1
-			const rng = lineSelRange(origin, maxCol)
-			const units : PoemHeadUnit[] = []
-			for (let ci = 0; ci < text.length; ci++) {
-				let covered = false
-				for (const t of thoughts.value) {
-					if (t.fromCid != 0 || t.toCid != 0) {
-						continue
-					}
-					if (thoughtCovers(t, 0, origin, ci)) {
-						covered = true
-						break
-					}
-				}
-				let decoClass = ''
-				if (covered) {
-					decoClass = 'poem-line-band poem-head-band poem-line-band-thought'
-				} else if (underlineAt(underlines.value, 0, origin, ci) != null) {
-					decoClass = 'poem-line-band poem-head-band poem-line-band-underline'
-				}
-				let sel = false
-				if (rng != null) {
-					sel = ci >= rng[0] && ci <= rng[1]
-				}
-				const ch = text.charAt(ci)
-				units.push({ char: ch == ' ' ? '\u00A0' : ch, sel: sel, decoClass: decoClass } as PoemHeadUnit)
+			let gap = 0
+			if (ri > 0) {
+				gap = lineGap.value + (bl.gap > 0 ? stanzaGapPx.value : 0)
 			}
-			out.push({ units: units, textClass: hi == 0 ? 'poem-title' : 'poem-meta', textStyle: hi == 0 ? titleStyle.value : metaStyle.value } as PoemHeadLine)
+			out.push({
+				units: units,
+				lineStyle: 'width:' + (units.length * unitW.value) + 'px;margin-left:' + (bl.indent * unitW.value) + 'px;margin-top:' + gap + 'px',
+				selStyles: bands.sel,
+				underlineStyles: bands.underline,
+				thoughtStyles: bands.thought
+			} as PoemRenderLine)
 		}
 		return out
 	})
 
-	/** 标题区当前拖动范围（行号，-1=诗句）：拖动开始事件据此决定回传哪一组段落矩形 */
+	/** 滚动到底：追加下一批渲染行（完整内容始终可继续下滑展示） */
+	function loadMoreRows() : void {
+		const total = baseLines.value.length
+		if (renderLimit.value < total) {
+			renderLimit.value = Math.min(total, renderLimit.value + RENDER_BATCH_SIZE)
+		}
+	}
+
+	/** ===== 标题区划词（标题/时间作者：字符单元渲染，选区协议与诗句一致） ===== */
+
+	/** 构造单个标题区视觉行（每字一个单元，选区覆盖与划线/想法命中按字符绝对列位预计算；
+	 *  空格用不换行空格显示，复制/笔记文本仍取 headTexts.value 原文普通空格） */
+	function buildHeadLine(headIndex : number, text : string, start : number, end : number, textClass : string, textStyle : string, rowIndex : number, firstTitle : boolean) : PoemHeadLine {
+		const origin = headOrigin(headIndex)
+		const maxCol = text.length - 1
+		const rng = lineSelRange(origin, maxCol)
+		const units : PoemHeadUnit[] = []
+		for (let ci = start; ci < end; ci++) {
+			let covered = false
+			for (const t of thoughts.value) {
+				if (t.fromCid != 0 || t.toCid != 0) {
+					continue
+				}
+				if (thoughtCovers(t, 0, origin, ci)) {
+					covered = true
+					break
+				}
+			}
+			let decoClass = ''
+			if (covered) {
+				decoClass = 'poem-line-band poem-head-band poem-line-band-thought'
+			} else if (underlineAt(underlines.value, 0, origin, ci) != null) {
+				decoClass = 'poem-line-band poem-head-band poem-line-band-underline'
+			}
+			let sel = false
+			if (rng != null) {
+				sel = ci >= rng[0] && ci <= rng[1]
+			}
+			const ch = text.charAt(ci)
+			units.push({
+				id: 'poem-head-unit-' + headIndex + '-' + ci,
+				char: ch == ' ' ? '\u00A0' : ch,
+				sel: sel,
+				decoClass: decoClass
+			} as PoemHeadUnit)
+		}
+		return {
+			lineId: 'poem-head-line-' + rowIndex,
+			units: units,
+			textClass: textClass,
+			textStyle: textStyle,
+			headIndex: headIndex,
+			startCol: start,
+			isFirstTitleRow: firstTitle
+		} as PoemHeadLine
+	}
+
+	/** 标题区渲染行（vapor 模板只读数据属性）：标题可换行为多视觉行，元信息随后；选区/笔记坐标仍按
+	 *  headTexts 下标（0=标题、1=元信息）与字符绝对列位工作，与笔记存储协议兼容 */
+	const headLines = computed<PoemHeadLine[]>(() : PoemHeadLine[] => {
+		const out : PoemHeadLine[] = []
+		const titleText = headTexts.value.length > 0 ? headTexts.value[0] : ''
+		const tRanges = titleRanges.value
+		for (let r = 0; r < tRanges.length; r++) {
+			const rng = tRanges[r]
+			out.push(buildHeadLine(0, titleText, rng.start, rng.end, 'poem-title', titleStyle.value, out.length, r == 0))
+		}
+		const metaText = headTexts.value.length > 1 ? headTexts.value[1] : ''
+		const mRanges = metaRanges.value
+		for (let r = 0; r < mRanges.length; r++) {
+			const rng = mRanges[r]
+			out.push(buildHeadLine(1, metaText, rng.start, rng.end, 'poem-meta', metaStyle.value, out.length, false))
+		}
+		return out
+	})
+
+	/** 标题区当前拖动范围（视觉行序号，-1=诗句）：拖动开始事件据此刷新同一 headIndex 的矩形组 */
 	let headDragIndex = -1
 
-	/** 标题区单行 → 拖动段落矩形（字符左缘取实测单元矩形；行断点恒 1 行，
-	 *  拖动只在这条线内扩展/收缩，不跨到诗句或其他标题行） */
-	function headParaRectOf(hi : number, unitRects : NodeInfo[], line : NodeInfo) : ParaRect {
+	/** 标题区某视觉行在 DOM 单元序列中的起始偏移（headLines 视觉行顺序与 DOM `.poem-head-unit` 顺序一致） */
+	function headRowUnitOffset(rowIdx : number) : number {
+		let off = 0
+		const rows = headLines.value
+		for (let i = 0; i < rowIdx && i < rows.length; i++) {
+			off += rows[i].units.length
+		}
+		return off
+	}
+
+	/** 某 headIndex 内字符列所属视觉行序号（标题换行后按行定位端点矩形；未命中返回 -1） */
+	function headRowOfChar(headIdx : number, col : number) : number {
+		const rows = headLines.value
+		for (let i = 0; i < rows.length; i++) {
+			const row = rows[i]
+			if (row.headIndex == headIdx && col >= row.startCol && col < row.startCol + row.units.length) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	/** 从全量单元矩形中切出某视觉行的单元矩形 */
+	function headRowUnits(allUnits : NodeInfo[], rowIdx : number) : NodeInfo[] {
+		const rows = headLines.value
+		const out : NodeInfo[] = []
+		if (rowIdx < 0 || rowIdx >= rows.length) {
+			return out
+		}
+		const offset = headRowUnitOffset(rowIdx)
+		const count = rows[rowIdx].units.length
+		for (let i = 0; i < count && offset + i < allUnits.length; i++) {
+			out.push(allUnits[offset + i]!)
+		}
+		return out
+	}
+
+	/** 标题区单视觉行 → 拖动段落矩形（字符左缘取实测单元矩形；标题多视觉行同属标题 origin，
+	 *  segStarts 记录该行首字符的绝对列位，行断点恒 1 行） */
+	function headParaRectOf(row : PoemHeadLine, unitRects : NodeInfo[], line : NodeInfo) : ParaRect {
 		const rowLeft = line.left ?? 0
 		const charX : number[] = []
 		for (const ur of unitRects) {
 			charX.push((ur.left ?? 0) - rowLeft)
 		}
-		charX.push((unitRects[unitRects.length - 1].right ?? 0) - rowLeft)
+		if (unitRects.length > 0) {
+			charX.push((unitRects[unitRects.length - 1].right ?? 0) - rowLeft)
+		} else {
+			charX.push(0)
+		}
+		const origin = headOrigin(row.headIndex)
 		return {
 			cid: 0,
-			origin: HEAD_ORIGINS[hi],
+			origin: origin,
 			left: rowLeft,
 			top: line.top ?? 0,
 			bottom: line.bottom ?? 0,
@@ -724,51 +1245,104 @@
 			from: 0,
 			firstLen: -1,
 			secondOrigin: -1,
+			segOrigins: [origin] as number[],
+			segStarts: [row.startCol] as number[],
+			segEnds: [unitRects.length] as number[],
 			charX: charX,
 			lineEnds: [unitRects.length - 1],
 			lineRights: [charX[charX.length - 1]]
 		} as ParaRect
 	}
 
-	/** 标题区几何查询（一次查询取整行字符单元 + 行矩形；`selectAll` 按 DOM 顺序，
-	 *  标题行单元在前、时间作者行单元紧随其后，按行内偏移切片） */
-	function queryHeadLine(hi : number, pressX : number, cb : (col : number, line : NodeInfo, unitRects : NodeInfo[]) => void) : void {
-		const count = HEAD_TEXTS[hi].length
-		const offset = hi == 0 ? 0 : HEAD_TEXTS[0].length
+	/** 标题区几何查询（一次取全部标题视觉行矩形与全部字符单元矩形） */
+	function queryHeadRows(cb : (lineRects : NodeInfo[], allUnits : NodeInfo[]) => void) : void {
 		uni.createSelectorQuery()
 			.selectAll('.poem-head-unit').boundingClientRect()
-			.select('#poem-head-line-' + hi).boundingClientRect()
+			.selectAll('.poem-head-line').boundingClientRect()
 			.exec((res) => {
-				// 平台边界：selectorQuery 多查询结果无统一静态类型（首项为 selectAll 的节点数组）
+				// 平台边界：selectorQuery 多查询结果无统一静态类型（元素为节点数组）
 				const arr = res as Array<any>
-				const all = arr[0] as NodeInfo[] | null
-				const line = arr[1] as NodeInfo | null
-				if (all == null || line == null || all.length < offset + count) {
+				const allUnits = arr[0] as NodeInfo[] | null
+				const lineRects = arr[1] as NodeInfo[] | null
+				if (allUnits == null || lineRects == null) {
 					return
 				}
-				const unitRects : NodeInfo[] = []
-				for (let i = 0; i < count; i++) {
-					unitRects.push(all[offset + i]!)
-				}
-				let col = count - 1
-				for (let i = 0; i < count; i++) {
-					if (pressX <= (unitRects[i].right ?? 0)) {
-						col = i.toInt()
-						break
-					}
-				}
-				cb(col, line, unitRects)
+				cb(lineRects, allUnits)
 			})
 	}
 
+	/** 同一 headIndex 下全部视觉行的拖动段落矩形（标题各换行行共用标题 origin，可跨行拖动；元信息为单行） */
+	function buildHeadDragRects(headIdx : number, lineRects : NodeInfo[], allUnits : NodeInfo[]) : ParaRect[] {
+		const out : ParaRect[] = []
+		const rows = headLines.value
+		for (let ri = 0; ri < rows.length && ri < lineRects.length; ri++) {
+			if (rows[ri].headIndex != headIdx) {
+				continue
+			}
+			const unitRects = headRowUnits(allUnits, ri)
+			if (unitRects.length == 0) {
+				continue
+			}
+			out.push(headParaRectOf(rows[ri], unitRects, lineRects[ri]))
+		}
+		return out
+	}
+
+	/** 标题区某视觉行的列位查询：返回该行首列 + 触点所在字符的绝对列位、行矩形与本行单元矩形 */
+	function queryHeadLine(rowIdx : number, pressX : number, cb : (col : number, line : NodeInfo, unitRects : NodeInfo[]) => void) : void {
+		const rows = headLines.value
+		if (rowIdx < 0 || rowIdx >= rows.length) {
+			return
+		}
+		const row = rows[rowIdx]
+		queryHeadRows((lineRects : NodeInfo[], allUnits : NodeInfo[]) : void => {
+			if (rowIdx >= lineRects.length) {
+				return
+			}
+			const unitRects = headRowUnits(allUnits, rowIdx)
+			if (unitRects.length == 0) {
+				return
+			}
+			let localCol = unitRects.length - 1
+			for (let i = 0; i < unitRects.length; i++) {
+				if (pressX <= (unitRects[i].right ?? 0)) {
+					localCol = i
+					break
+				}
+			}
+			cb(row.startCol + localCol, lineRects[rowIdx], unitRects)
+		})
+	}
+
 	/** 长按标题区：选中触点所在字符（与诗句单字起选同口径），命中想法/划线时恢复其完整选区；
-	 *  拖动范围限定在本行（标题与诗句分属不同 origin 段，跨行拖动会把诗句行整段纳入选区） */
-	function headLongPressAt(hi : number, pressX : number) : void {
-		headDragIndex = hi
-		queryHeadLine(hi, pressX, (col : number, line : NodeInfo, unitRects : NodeInfo[]) : void => {
-			const origin = HEAD_ORIGINS[hi]
-			const count = HEAD_TEXTS[hi].length
-			const rects : ParaRect[] = [headParaRectOf(hi, unitRects, line)]
+	 *  拖动范围限定在同一 headIndex（标题各视觉行之间可拖动，不跨到元信息或诗句 origin） */
+	function headLongPressAt(rowIdx : number, pressX : number) : void {
+		headDragIndex = rowIdx
+		const rows = headLines.value
+		if (rowIdx < 0 || rowIdx >= rows.length) {
+			return
+		}
+		const row = rows[rowIdx]
+		const headIdx = row.headIndex
+		const origin = headOrigin(headIdx)
+		queryHeadRows((lineRects : NodeInfo[], allUnits : NodeInfo[]) : void => {
+			if (rowIdx >= lineRects.length) {
+				return
+			}
+			const line = lineRects[rowIdx]
+			const unitRects = headRowUnits(allUnits, rowIdx)
+			if (unitRects.length == 0) {
+				return
+			}
+			let localCol = unitRects.length - 1
+			for (let i = 0; i < unitRects.length; i++) {
+				if (pressX <= (unitRects[i].right ?? 0)) {
+					localCol = i
+					break
+				}
+			}
+			const col = row.startCol + localCol
+			const rects = buildHeadDragRects(headIdx, lineRects, allUnits)
 			popoverRef.value?.$callMethod('setDragRects', rects)
 			const hit = thoughtAt(thoughts.value, 0, origin, col)
 			const ul = hit == null ? underlineAt(underlines.value, 0, origin, col) : null
@@ -792,7 +1366,8 @@
 					toEnd: col
 				} as SelSpan
 			}
-			popoverRef.value?.$callMethod('beginSelection', span, line.left ?? 0, line.top ?? 0, pressX, count, 0)
+			const count = headTexts.value[headIdx].length
+			popoverRef.value?.$callMethod('beginSelection', span, line.left ?? 0, line.top ?? 0, pressX, count, row.startCol)
 			popoverRef.value?.$callMethod('setSelectionKind', kind, thoughtSpan)
 		})
 	}
@@ -826,8 +1401,8 @@
 		for (let li = 0; li < poemLines.value.length; li++) {
 			paras.push({ text: lineText(li) } as Paragraph)
 		}
-		for (let hi = 0; hi < HEAD_TEXTS.length; hi++) {
-			paras.push({ text: HEAD_TEXTS[hi] } as Paragraph)
+		for (let hi = 0; hi < headTexts.value.length; hi++) {
+			paras.push({ text: headTexts.value[hi] } as Paragraph)
 		}
 		return paras
 	}
@@ -874,14 +1449,15 @@
 		}
 		const paras = poemParasOf(0)
 		let full = ''
+		const offsets : number[] = [] as number[]
 		for (let li = 0; li < lineCount; li++) {
+			offsets.push(full.length)
 			full += paras[li].text
 		}
-		const lineLen = LINE_CHAR_COUNT
-		const fromStart = Math.max(0, Math.min(s.fromStart, lineLen - 1))
-		const toEnd = Math.max(0, Math.min(s.toEnd, lineLen - 1))
-		const startIdx = s.fromOrigin * lineLen + fromStart
-		const endIdx = s.toOrigin * lineLen + toEnd
+		const fromStart = Math.max(0, Math.min(s.fromStart, lineMaxCol(s.fromOrigin)))
+		const toEnd = Math.max(0, Math.min(s.toEnd, lineMaxCol(s.toOrigin)))
+		const startIdx = offsets[s.fromOrigin] + fromStart
+		const endIdx = offsets[s.toOrigin] + toEnd
 		const ctxStart = Math.max(0, startIdx - 24)
 		const ctxEnd = Math.min(full.length, endIdx + 1 + 24)
 		const before = full.slice(ctxStart, startIdx)
@@ -929,6 +1505,9 @@
 				farAfter = '\n' + farAfter
 			}
 		}
+		const isDefault = poemBookId.value == VIRTUAL_BOOK_ID && headTexts.value[0] == '无题'
+		const source = isDefault ? '无足鸟著 2017年2月' : headTexts.value[1]
+		const bookTitle = headTexts.value[0]
 		return {
 			farBefore: farBefore,
 			nearBefore: nearBefore,
@@ -936,8 +1515,8 @@
 			nearAfter: nearAfter,
 			farAfter: farAfter,
 			thoughtText: thoughtTextOfSpan(s, thoughts.value),
-			source: '无足鸟著 2017年2月',
-			bookTitle: '无题'
+			source: source,
+			bookTitle: bookTitle
 		} as ShareQuoteCtx
 	})
 
@@ -947,60 +1526,71 @@
 
 	/** ===== 渲染函数（选区高亮与划线/想法装饰；条带样式经 renderLines 预计算，模板直读属性） ===== */
 
-	/** 笔记行号 → 渲染行索引（两句并排的合并行：两 origin 同属一个渲染行） */
-	function lineIndexOfOrigin(origin : number) : number {
-		return twoSentencesPerRow.value ? Math.floor(origin / 2) : origin
+	/** 笔记坐标（origin + 列）→ 渲染行索引（动态折行下同一 origin 可能跨多个渲染行） */
+	function rowIndexOfUnit(origin : number, col : number) : number {
+		const lines = renderLines.value
+		for (let ri = 0; ri < lines.length; ri++) {
+			const units = lines[ri].units
+			for (let ui = 0; ui < units.length; ui++) {
+				if (units[ui].origin == origin && units[ui].col == col) {
+					return ri
+				}
+			}
+		}
+		return -1
 	}
 
 
 	/** ===== 划词协议（选区状态在气泡组件，锚点实测与拖动行矩形由本页查询回传） ===== */
 
 	/** 行矩形 → 拖动映射缓存项（行间 margin 空隙以上一行下界补齐消除死区）。
-	 *  两句并排的合并行：一个渲染行并置两个笔记段——len=16、firstLen=8、secondOrigin=后段行号，
-	 *  气泡组件触点字符索引超前段长度时切分到后段（无合并时两字段为 -1，行为不变） */
+	 *  每个视觉行单独一项：行内按连续 origin 段填 segOrigins/segStarts/segEnds（兼容一行并置多段 / 长句切片） */
 	function buildDragRects(rects : NodeInfo[]) : ParaRect[] {
 		const dragRects : ParaRect[] = []
 		const lines = renderLines.value
 		for (let ri = 0; ri < rects.length && ri < lines.length; ri++) {
 			const units = lines[ri].units
+			if (units.length == 0) {
+				continue
+			}
 			// 卡片在画布外（无祖先 transform）：rect 与触点、poemMetrics 均为视口 px，同口径直接用
 			const rLeft = rects[ri].left ?? 0
 			const rTop = rects[ri].top ?? 0
 			const rBottom = rects[ri].bottom ?? 0
 			const rRight = rects[ri].right ?? 0
-			if (units.length > LINE_CHAR_COUNT) {
-				dragRects.push({
-					cid: 0,
-					origin: units[0].origin,
-					left: rLeft,
-					top: rTop,
-					bottom: rBottom,
-					right: rRight,
-					len: units.length,
-					from: 0,
-					firstLen: LINE_CHAR_COUNT,
-					secondOrigin: units[units.length - 1].origin,
-					charX: null,
-					lineEnds: null,
-					lineRights: null
-				} as ParaRect)
-			} else {
-				dragRects.push({
-					cid: 0,
-					origin: ri,
-					left: rLeft,
-					top: rTop,
-					bottom: rBottom,
-					right: rRight,
-					len: LINE_CHAR_COUNT,
-					from: 0,
-					firstLen: -1,
-					secondOrigin: -1,
-					charX: null,
-					lineEnds: null,
-					lineRights: null
-				} as ParaRect)
+			const segOrigins : number[] = [] as number[]
+			const segStarts : number[] = [] as number[]
+			const segEnds : number[] = [] as number[]
+			let idx = 0
+			while (idx < units.length) {
+				const og = units[idx].origin
+				segOrigins.push(og)
+				segStarts.push(units[idx].col)
+				let j = idx
+				while (j < units.length && units[j].origin == og) {
+					j++
+				}
+				segEnds.push(j)
+				idx = j
 			}
+			dragRects.push({
+				cid: 0,
+				origin: units[0].origin,
+				left: rLeft,
+				top: rTop,
+				bottom: rBottom,
+				right: rRight,
+				len: units.length,
+				from: 0,
+				firstLen: -1,
+				secondOrigin: -1,
+				segOrigins: segOrigins,
+				segStarts: segStarts,
+				segEnds: segEnds,
+				charX: null,
+				lineEnds: null,
+				lineRights: null
+			} as ParaRect)
 		}
 		for (let i = 1; i < dragRects.length; i++) {
 			if (dragRects[i].top > dragRects[i - 1].bottom) {
@@ -1055,8 +1645,9 @@
 			}
 			// 起点段矩形按选区起点行取（跨行想法的估算基准落在起点行；锚点实测以端点动态查询为准）
 			const sn = normalizeSpan(span)
-			const fromRi = lineIndexOfOrigin(sn.fromOrigin)
-			popoverRef.value?.$callMethod('beginSelection', span, rects[fromRi].left ?? 0, rects[fromRi].top ?? 0, clientX, LINE_CHAR_COUNT, 0)
+			const fromRiRaw = rowIndexOfUnit(sn.fromOrigin, sn.fromStart)
+			const fromRi = fromRiRaw >= 0 ? fromRiRaw : 0
+			popoverRef.value?.$callMethod('beginSelection', span, rects[fromRi].left ?? 0, rects[fromRi].top ?? 0, clientX, lineUnitCount(unit.origin), 0)
 			popoverRef.value?.$callMethod('setSelectionKind', kind, thoughtSpan)
 		}).exec()
 	}
@@ -1082,9 +1673,17 @@
 	 *  组件 view 锚点模式优先采用该值（锚点 right=单元盒右缘，比视觉右界窄） */
 	function endUnitRightPx(n : SelSpan) : number {
 		const u = poemMetrics.value.charW
-		const col = Math.max(0, Math.min(n.toEnd, LINE_CHAR_COUNT - 1))
-		const idx = twoSentencesPerRow.value ? (n.toOrigin % 2) * LINE_CHAR_COUNT + col : col
-		return (idx + 1) * u
+		const lines = renderLines.value
+		for (let ri = 0; ri < lines.length; ri++) {
+			const units = lines[ri].units
+			for (let ui = 0; ui < units.length; ui++) {
+				if (units[ui].origin == n.toOrigin && units[ui].col == n.toEnd) {
+					return (ui + 1) * u
+				}
+			}
+		}
+		const col = Math.max(0, Math.min(n.toEnd, lineMaxCol(n.toOrigin)))
+		return (col + 1) * u
 	}
 
 	/** 锚点实测（组件 emit queryAnchors）：同批次查询选区两端字符单元与所在行矩形回传差分定位；
@@ -1097,31 +1696,41 @@
 			return
 		}
 		const n = normalizeSpan(s)
-		// 标题区（origin 16/17）：只查本行字符单元与行矩形，终点右界取单元实测右缘
-		if (n.fromOrigin >= HEAD_TITLE_ORIGIN) {
-			const hi = headIndexOfOrigin(n.fromOrigin)
+		// 标题区（origin = 标题/元信息）：端点可能落在不同视觉行（标题换行），分别取两端所在行矩形
+		if (n.fromOrigin >= headTitleOrigin()) {
+			const headIdx = headIndexOfOrigin(n.fromOrigin)
+			const fromRowRaw = headRowOfChar(headIdx, n.fromStart)
+			const toRowRaw = headRowOfChar(headIdx, n.toEnd)
+			const fromRow = fromRowRaw >= 0 ? fromRowRaw : 0
+			const toRow = toRowRaw >= 0 ? toRowRaw : fromRow
 			uni.createSelectorQuery()
-				.select('#poem-head-unit-' + hi + '-' + n.fromStart).boundingClientRect()
-				.select('#poem-head-unit-' + hi + '-' + n.toEnd).boundingClientRect()
-				.select('#poem-head-line-' + hi).boundingClientRect()
+				.select('#poem-head-unit-' + headIdx + '-' + n.fromStart).boundingClientRect()
+				.select('#poem-head-unit-' + headIdx + '-' + n.toEnd).boundingClientRect()
+				.select('#poem-head-line-' + fromRow).boundingClientRect()
+				.select('#poem-head-line-' + toRow).boundingClientRect()
 				.exec((res) => {
 					const arr = res as Array<NodeInfo | null>
-					if (arr[0] == null || arr[1] == null || arr[2] == null) {
+					if (arr[0] == null || arr[1] == null || arr[2] == null || arr[3] == null) {
 						return
 					}
 					const a0 = arr[0]!
 					const a1 = arr[1]!
-					const line = arr[2]!
-					const lineLeft = line.left ?? 0
-					popoverRef.value?.$callMethod('setAnchors', n, a0, a1, line, line, 0, 0, null, null, [(a1.right ?? 0) - lineLeft], null, null)
+					const fromLine = arr[2]!
+					const toLine = arr[3]!
+					const toLeft = toLine.left ?? 0
+					popoverRef.value?.$callMethod('setAnchors', n, a0, a1, fromLine, toLine, 0, 0, null, null, [(a1.right ?? 0) - toLeft], null, null)
 				})
 			return
 		}
+		const fromRiRaw = rowIndexOfUnit(n.fromOrigin, n.fromStart)
+		const toRiRaw = rowIndexOfUnit(n.toOrigin, n.toEnd)
+		const fromRi = fromRiRaw >= 0 ? fromRiRaw : 0
+		const toRi = toRiRaw >= 0 ? toRiRaw : 0
 		uni.createSelectorQuery()
 			.select('#poem-unit-' + n.fromOrigin + '-' + n.fromStart).boundingClientRect()
 			.select('#poem-unit-' + n.toOrigin + '-' + n.toEnd).boundingClientRect()
-			.select('#poem-line-' + lineIndexOfOrigin(n.fromOrigin)).boundingClientRect()
-			.select('#poem-line-' + lineIndexOfOrigin(n.toOrigin)).boundingClientRect()
+			.select('#poem-line-' + fromRi).boundingClientRect()
+			.select('#poem-line-' + toRi).boundingClientRect()
 			.exec((res) => {
 				const arr = res as Array<NodeInfo | null>
 				if (arr[0] == null || arr[1] == null) {
@@ -1149,13 +1758,16 @@
 		lineTapClearTimer = setTimeout(() => {
 			lineDragRecent = false
 		}, 1200)
-		// 标题区拖动只刷新本行（诗行拖动刷全部诗行；两处坐标段不同，不能互相覆盖）
+		// 标题区拖动刷新同一 headIndex 的全部视觉行（标题换行可跨行拖；诗行拖动刷全部诗行，两处坐标段不同）
 		if (headDragIndex >= 0) {
-			const hi = headDragIndex
-			queryHeadLine(hi, 0, (col : number, line : NodeInfo, unitRects : NodeInfo[]) : void => {
-				const rects : ParaRect[] = [headParaRectOf(hi, unitRects, line)]
-				popoverRef.value?.$callMethod('setDragRects', rects)
-			})
+			const rowIdx = headDragIndex
+			const rows = headLines.value
+			if (rowIdx >= 0 && rowIdx < rows.length) {
+				const headIdx = rows[rowIdx].headIndex
+				queryHeadRows((lineRects : NodeInfo[], allUnits : NodeInfo[]) : void => {
+					popoverRef.value?.$callMethod('setDragRects', buildHeadDragRects(headIdx, lineRects, allUnits))
+				})
+			}
 			return
 		}
 		uni.createSelectorQuery().selectAll('.poem-line').boundingClientRect((res : any) : void => {
@@ -1378,7 +1990,11 @@
 			clearSelection()
 			return
 		}
-		const origin = HEAD_ORIGINS[hi]
+		const rows = headLines.value
+		if (hi < 0 || hi >= rows.length) {
+			return
+		}
+		const origin = headOrigin(rows[hi].headIndex)
 		let hasThought = false
 		for (const t of thoughts.value) {
 			if (t.fromCid == 0 && t.toCid == 0 && t.fromOrigin <= origin && origin <= t.toOrigin) {
@@ -1397,17 +2013,17 @@
 		})
 	}
 
-	/** ===== 首页诗笔记（虚拟书 0：进入页面锁定虚拟书，登录态云端拉取覆盖缓存，未登录/失败静默保缓存） ===== */
+	/** ===== 首页诗笔记（虚拟书 0=默认《无题》，随机诗=后端 poem_book_id；进入页面锁定虚拟书，云端拉取覆盖缓存） ===== */
 
-	/** 首页坐标位区间（[首列, 末列]）：诗行 origin 0-15（8 位）、标题 16（2 位）、时间作者 17（11 位）；
-	 *  其他 origin 的笔记不属于首页（历史脏数据/其他书籍误写）返回 null */
+	/** 首页坐标位区间（[首列, 末列]）：诗行动态 0..N-1（列上限=该句字数）、标题/元信息 origin N/N+1；
+	 *  其他 origin 的笔记不属于当前首页诗词（历史脏数据/其他书籍误写）返回 null */
 	function originColRange(origin : number) : number[] | null {
 		if (origin >= 0 && origin < poemLines.value.length) {
-			return [0, LINE_CHAR_COUNT - 1]
+			return [0, lineMaxCol(origin)]
 		}
 		const hi = headIndexOfOrigin(origin)
-		if (hi >= 0 && hi < HEAD_TEXTS.length) {
-			return [0, HEAD_TEXTS[hi].length - 1]
+		if (hi >= 0 && hi < headTexts.value.length) {
+			return [0, headTexts.value[hi].length - 1]
 		}
 		return null
 	}
@@ -1461,12 +2077,79 @@
 		reloadNotesMirror()
 	}
 
-	/** 进入页面：锁定虚拟书 + 云端拉取覆盖缓存（与阅读页打开书籍同口径，拉取容错收口 readerTypes） */
+	/** 进入页面/切换诗词：锁定当前虚拟书 + 云端拉取覆盖缓存（容错收口 readerTypes） */
 	async function loadHomeNotes() : Promise<void> {
-		setActiveBookId(VIRTUAL_BOOK_ID)
+		const bookId = poemBookId.value
+		setActiveBookId(bookId)
 		reloadNotesMirror()
-		await fetchNotesToCache(VIRTUAL_BOOK_ID)
-		reloadNotesMirror()
+		await fetchNotesToCache(bookId)
+		if (poemBookId.value == bookId) {
+			reloadNotesMirror()
+		}
+	}
+
+	/** 应用后端随机诗词：替换卡片内容/标题/版式/虚拟书并加载对应笔记（失败时不会调用） */
+	function applyRandomPoem(poem : RandomPoem) : void {
+		stopPoemSpeech()
+		clearSelection()
+		selSpan.value = null
+		headTexts.value = [poem.title, poem.meta.length > 0 ? poem.meta : '佚名']
+		poemMode.value = poem.displayMode
+		poemStarts.value = poem.displayStarts
+		poemBreaks.value = poem.displayBreaks
+		poemIndentStarts.value = poem.displayIndentStarts
+		poemLines.value = poem.lines
+		poemBookId.value = poem.poemBookId
+		renderLimit.value = RENDER_BATCH_SIZE
+		loadHomeNotes()
+	}
+
+	/** 向后端随机取一首诗并替换首页卡片；失败保留当前内容 */
+	async function refreshRandomPoem() : Promise<void> {
+		if (randomPoemFetching) {
+			return
+		}
+		randomPoemFetching = true
+		try {
+			const res = await fetchRandomPoem()
+			if (res.code == 0 && res.data != null) {
+				const poem = parseRandomPoem(res.data)
+				if (poem != null) {
+					applyRandomPoem(poem)
+				}
+			}
+		} catch (_e) {
+			// 接口失败/超时保留当前诗词卡片
+		} finally {
+			randomPoemFetching = false
+		}
+	}
+
+	/** 底部导航点击“首页”：当前页点击直接触发随机取诗（跨页点击由待刷新标记在 onShow 消费） */
+	function onNavChange(index : number) : void {
+		if (index == 0) {
+			refreshRandomPoem()
+		}
+	}
+
+	/** 首页首次 onShow 引导：消费跨页待刷新标记；H5 同标签刷新触发随机取诗，新标签/冷启动保持《无题》不请求 */
+	function handleHomeBootTrigger() : void {
+		if (homeBootHandled) {
+			return
+		}
+		homeBootHandled = true
+		if (consumeHomePoemRefresh()) {
+			refreshRandomPoem()
+			return
+		}
+		// #ifdef WEB
+		const bootKey = 'bai_home_poem_booted'
+		const booted = window.sessionStorage.getItem(bootKey)
+		window.sessionStorage.setItem(bootKey, '1')
+		if (booted != null && booted != '') {
+			refreshRandomPoem()
+		}
+		// #endif
 	}
 
 	/** 浮层设计缩放比：卡片在画布外，宽屏 rpx 按窗口宽无钳制放大（三屏 1.477 倍），
@@ -1623,7 +2306,7 @@
 		poemSpeaking.value = false
 		initTts(1.0, 1.0)
 		// 短文本流式直读：首字出声快于整段合成落盘，且不占用缓存目录
-		enqueue(id, text, '无题', TTS_ENQUEUE_STREAM)
+		enqueue(id, text, headTexts.value[0], TTS_ENQUEUE_STREAM)
 		// 兜底复位：个别环境语音引擎无任何回调时按字数上限自动收回播放态，避免按钮常亮
 		const maxMs = Math.max(8000, text.length * 500 + 5000)
 		const curId = id
@@ -1660,6 +2343,7 @@
 		setTimeout(() : void => { syncViewport() }, 300)
 		setTimeout(() : void => { syncViewport() }, 900)
 		setTimeout(() : void => { syncViewport() }, 1800)
+		handleHomeBootTrigger()
 		loadHomeNotes()
 	})
 
@@ -1784,10 +2468,15 @@
 		font-family: $bai-font-ui;
 	}
 
-	/* 诗文主体：按固定行距自然堆叠（行间留白由 .poem-line 的 margin-top 提供），不参与剩余高度分配 */
+	/* 诗文主体：按固定行距自然堆叠（行间留白由 .poem-line 的 margin-top 提供），不参与剩余高度分配；
+	   诗体行居中，流式（词曲/文章）左对齐以保持段落行首齐整 */
 	.poem-body {
 		flex-direction: column;
 		align-items: center;
+	}
+
+	.poem-body-flow {
+		align-items: flex-start;
 	}
 
 	/* 诗行：宽度与行距由内联样式按单元宽推导；relative 作为选区高亮条（absolute）的定位基准 */

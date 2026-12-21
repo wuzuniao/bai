@@ -1,0 +1,93 @@
+/**
+ * 首页随机诗词响应解析（手动逐字段映射，避免 JSON.parse<自定义类型> 跨端问题）
+ */
+import type { PoemChar, PoemLine, RandomPoem } from './poemDefs.ts'
+
+function parseLine(obj : UTSJSONObject) : PoemLine | null {
+	const chars : PoemChar[] = [] as PoemChar[]
+	const rawChars = obj.getArray('chars')
+	if (rawChars != null) {
+		for (let i = 0; i < rawChars.length; i++) {
+			const rawUnit = rawChars[i]
+			if (rawUnit == null) {
+				continue
+			}
+			const unit = rawUnit as UTSJSONObject
+			chars.push({
+				char: unit.getString('char') ?? '',
+				pinyin: unit.getString('pinyin') ?? ''
+			} as PoemChar)
+		}
+	}
+	if (chars.length == 0) {
+		return null
+	}
+	return {
+		chars: chars,
+		punct: obj.getString('punct') ?? ''
+	} as PoemLine
+}
+
+/** 解析 JSON 中的升序行下标数组（字段缺失/非数组返回空数组） */
+function parseNumberList(obj : UTSJSONObject, key : string) : number[] {
+	const out : number[] = [] as number[]
+	const raw = obj.getArray(key)
+	if (raw != null) {
+		const nums = raw as Array<number>
+		for (let i = 0; i < nums.length; i++) {
+			out.push(nums[i])
+		}
+	}
+	return out
+}
+
+/** 解析随机诗词 data；字段缺失/无有效诗句时返回 null（前端保留当前内容） */
+export function parseRandomPoem(data : UTSJSONObject | null) : RandomPoem | null {
+	if (data == null) {
+		return null
+	}
+	const rawLines = data.getArray('lines')
+	if (rawLines == null) {
+		return null
+	}
+	const lines : PoemLine[] = [] as PoemLine[]
+	for (let i = 0; i < rawLines.length; i++) {
+		const rawLine = rawLines[i]
+		if (rawLine == null) {
+			continue
+		}
+		const line = parseLine(rawLine as UTSJSONObject)
+		if (line != null) {
+			lines.push(line)
+		}
+	}
+	if (lines.length == 0) {
+		return null
+	}
+	const title = data.getString('title') ?? ''
+	const author = data.getString('author') ?? ''
+	const dynasty = data.getString('dynasty') ?? ''
+	let meta = ''
+	if (dynasty.length > 0 && author.length > 0) {
+		meta = '【' + dynasty + '】' + author
+	} else if (author.length > 0) {
+		meta = author
+	} else if (dynasty.length > 0) {
+		meta = '【' + dynasty + '】'
+	}
+	const bookId = data.getNumber('poem_book_id') ?? 0
+	return {
+		poemKey: data.getString('poem_key') ?? '',
+		poemBookId: bookId,
+		title: title.length > 0 ? title : '无题',
+		author: author,
+		dynasty: dynasty,
+		collection: data.getString('collection') ?? '',
+		meta: meta,
+		displayMode: data.getString('display_mode') ?? 'verse',
+		displayStarts: parseNumberList(data, 'display_starts'),
+		displayBreaks: parseNumberList(data, 'display_breaks'),
+		displayIndentStarts: parseNumberList(data, 'display_indent_starts'),
+		lines: lines
+	} as RandomPoem
+}

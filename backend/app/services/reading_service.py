@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.auth_client import auth_client
 from ..core.exceptions import BusinessError
+from ..core.poetry_identity import is_home_poem_book_id
 from ..models import (
     ReadingBookmark,
     ReadingDailyStat,
@@ -306,7 +307,7 @@ class ReadingService:
         self, db: AsyncSession, user_id: int, book_id: int
     ) -> dict[str, list[dict[str, Any]]] | None:
         """书籍的划线与想法列表（书籍不存在返回 None；虚拟书 0 为首页诗，直接放行）"""
-        if book_id != self.VIRTUAL_BOOK_ID and await self.get_book(db, user_id, book_id) is None:
+        if not is_home_poem_book_id(book_id) and await self.get_book(db, user_id, book_id) is None:
             return None
         result = await db.execute(
             select(ReadingNote)
@@ -376,7 +377,7 @@ class ReadingService:
         enabled=true 不存在则新增（已存在无操作），enabled=false 存在则删除。
         返回 {id, deleted}；书籍不存在返回 None（虚拟书 0 为首页诗，直接放行）
         """
-        if book_id != self.VIRTUAL_BOOK_ID and await self.get_book(db, user_id, book_id) is None:
+        if not is_home_poem_book_id(book_id) and await self.get_book(db, user_id, book_id) is None:
             return None
         result = await db.execute(
             select(ReadingNote).where(
@@ -420,7 +421,7 @@ class ReadingService:
         """写入想法（含划线文本快照）：同一选区端点已有想法则原地更新为最后一次内容、
         更早的重复行一并删除（同一高亮区域只保留最后一条）；返回 {id}；
         书籍不存在返回 None（虚拟书 0 为首页诗，直接放行）"""
-        if book_id != self.VIRTUAL_BOOK_ID and await self.get_book(db, user_id, book_id) is None:
+        if not is_home_poem_book_id(book_id) and await self.get_book(db, user_id, book_id) is None:
             return None
         result = await db.execute(
             select(ReadingNote)
@@ -478,7 +479,7 @@ class ReadingService:
     ) -> dict[str, Any] | None:
         """删除想法（按跨段选区端点定位；同一区域只保留一条，命中的行全部删除）。
         返回 {deleted}；书籍不存在返回 None（虚拟书 0 为首页诗，直接放行）"""
-        if book_id != self.VIRTUAL_BOOK_ID and await self.get_book(db, user_id, book_id) is None:
+        if not is_home_poem_book_id(book_id) and await self.get_book(db, user_id, book_id) is None:
             return None
         result = await db.execute(
             select(ReadingNote).where(
