@@ -76,6 +76,7 @@ export function parseRandomPoem(data : UTSJSONObject | null) : RandomPoem | null
 		meta = '【' + dynasty + '】'
 	}
 	const bookId = data.getNumber('poem_book_id') ?? 0
+	const script = data.getString('script') ?? ''
 	return {
 		poemKey: data.getString('poem_key') ?? '',
 		poemBookId: bookId,
@@ -84,6 +85,7 @@ export function parseRandomPoem(data : UTSJSONObject | null) : RandomPoem | null
 		dynasty: dynasty,
 		collection: data.getString('collection') ?? '',
 		meta: meta,
+		script: script.length > 0 ? script : 'zh-Hans',
 		displayMode: data.getString('display_mode') ?? 'verse',
 		displayStarts: parseNumberList(data, 'display_starts'),
 		displayBreaks: parseNumberList(data, 'display_breaks'),

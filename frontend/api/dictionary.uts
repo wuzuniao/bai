@@ -2,6 +2,7 @@
  * 字典查询接口（直连本项目后端，公共只读接口）
  * --------------------------------------------------------------------------
  * - POST /api/v1/dictionary/analyze：划词分析（提取多字词/单字，返回多字典卡片）
+ * - POST /api/v1/dictionary/convert：简繁转换查询（按目标字体转换文本，只读不改数据）
  * - GET  /api/v1/dictionary/sources：字典来源与授权说明（帮助卡片）
  * - 返回 ApiResponse（code=0 成功，data 为内层业务数据）；解析在 utils/dictionaryParse.uts
  */
@@ -13,6 +14,14 @@ export function analyzeDictionary(text: string) : Promise<ApiResponse> {
 	const data = {} as UTSJSONObject
 	data['text'] = text
 	return request(apiOpts('/api/v1/dictionary/analyze', 'POST', data, 15000, false))
+}
+
+/** 简繁转换查询（text 为待转换文本，target 为目标字体 zh-Hans/zh-Hant；公共只读接口，不依赖登录态） */
+export function convertDictionaryScript(text: string, target: string) : Promise<ApiResponse> {
+	const data = {} as UTSJSONObject
+	data['text'] = text
+	data['target'] = target
+	return request(apiOpts('/api/v1/dictionary/convert', 'POST', data, 15000, false))
 }
 
 /** 字典来源与授权/使用说明（公共只读接口，不依赖登录态） */

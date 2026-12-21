@@ -38,7 +38,7 @@
 								</view>
 							</view>
 							<!-- 标题右侧喇叭：点击朗读诗文正文，播放中再次点击停止（预热中图标置灰、播放中声波图标轮播）；
-							     仅标题首行显示，其余标题行右侧保留等宽占位使各行标题水平居中 -->
+							     仅标题首行显示（其右为简繁切换按钮），其余标题行右侧保留等宽占位使各行标题水平居中 -->
 							<view
 								v-if="hl.isFirstTitleRow"
 								class="poem-speak-btn"
@@ -48,7 +48,18 @@
 							>
 								<image class="poem-speak-icon" :style="speakIconStyle" :src="poemSpeakIcon" />
 							</view>
-							<view v-else-if="hl.headIndex == 0" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
+							<!-- 简繁切换按钮（喇叭右侧）：卡片简体时显示「繁」、繁体时显示「简」，点击查字典转换卡片全部内容；
+							     仅标题首行显示，查询中置灰 -->
+							<view
+								v-if="hl.isFirstTitleRow"
+								class="poem-script-btn"
+								:class="scriptConverting ? 'poem-script-btn-loading' : ''"
+								:style="scriptBtnStyle"
+								@click.stop="togglePoemScript"
+							>
+								<text class="poem-script-text" :class="scriptTextClass" :style="scriptTextStyle">{{ scriptToggleLabel }}</text>
+							</view>
+							<view v-if="hl.headIndex == 0 && !hl.isFirstTitleRow" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
 						</view>
 					</view>
 					<!-- 诗文主体：渲染行模型（诗体按句换行、词曲文章按分片连续折行），
@@ -147,9 +158,10 @@
 	import { useUserStore, avatarSrcOf } from '@/stores/user.uts'
 	import type { SelSpan, SpanSeg, TextMetrics, ParaRect, ShareQuoteCtx, Thought, UnderlineEntry, Paragraph } from '@/utils/readerTypesDefs.ts'
 	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, thoughtCovers, underlineAt, underlineRangesIn, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
-	import type { PoemLine, RandomPoem } from '@/utils/poemDefs.ts'
+	import type { PoemChar, PoemLine, RandomPoem } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
 	import { fetchRandomPoem } from '@/api/poem.uts'
+	import { convertDictionaryScript } from '@/api/dictionary.uts'
 	import { parseRandomPoem } from '@/utils/poemParse.uts'
 	import { consumeHomePoemRefresh } from '@/utils/homePoemTrigger.uts'
 	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX, winBottomInset, bottomInsetLayoutPx, viewportHeightPx, navSinkEnabled } from '@/utils/layout.uts'
@@ -170,6 +182,24 @@
 	const poemLines = ref<PoemLine[]>(POEM_LINES)
 	/** 标题区两行文本（默认《无题》；随机诗为 标题 / 【朝代】作者） */
 	const headTexts = ref<string[]>(['无题', '【2017年2月】无足鸟'])
+	/** 卡片原文/转换结果（简繁切换用）：标题、元信息、诗行与所属字体 */
+	type CardScriptContent = {
+		script : string
+		title : string
+		meta : string
+		lines : PoemLine[]
+	}
+	const CARD_SCRIPT_HANS = 'zh-Hans'
+	const CARD_SCRIPT_HANT = 'zh-Hant'
+	/** 当前卡片显示字体（zh-Hans 简体 / zh-Hant 繁体）：切换按钮标签与方向据此决定 */
+	const displayScript = ref<string>(CARD_SCRIPT_HANS)
+	/** 简繁转换查询进行中（防重复点击并置灰按钮） */
+	const scriptConverting = ref(false)
+	/** 卡片原文快照与转换缓存（只存在内存；切换仅改展示内容，不改后端数据） */
+	let cardOrigin : CardScriptContent = { script: CARD_SCRIPT_HANS, title: '无题', meta: '【2017年2月】无足鸟', lines: POEM_LINES } as CardScriptContent
+	let cardConverted : CardScriptContent[] = [] as CardScriptContent[]
+	/** 切换请求序号：切换诗词或发起新请求时自增，在途旧响应按序号丢弃 */
+	let scriptReqSeq = 0
 	/** 版式模式（后端 display_mode：verse=诗体按句换行，flow=词曲/文章按分片连续折行） */
 	const poemMode = ref<string>('verse')
 	/** 流式分片起始行下标（后端 display_starts；verse 为空） */
@@ -729,7 +759,7 @@
 	const metaLH = computed<number>(() : number => Math.round(metaFont.value * META_LH_U))
 	const headGap = computed<number>(() : number => Math.round(unitW.value * HEAD_GAP_U))
 	/** 标题右侧朗读喇叭（px 随标题字号派生）：图标 = 标题字号 0.85 倍，
-	 *  点击热区比图标四周各扩 6px，左侧同宽占位使标题字视觉居中于卡片。
+	 *  点击热区比图标四周各扩 6px，左侧同宽占位（含右侧简繁切换按钮）使标题字视觉居中于卡片。
 	 *  底对齐（喇叭可见底缘贴齐标题字底）：行盒与喇叭均底对齐后，再用 margin-bottom 微调——
 	 *  正值上提、负值下压。App 原生端实测文字字底距行盒底约 0.38×字号
 	 *  （与 H5 不同：原生 TextView 行盒底部留白更大），故按 0.2×字号 - 6 计算；
@@ -747,7 +777,20 @@
 	})
 	const speakIconStyle = computed<string>(() : string => 'width:' + speakIconSize.value + 'px;height:' + speakIconSize.value + 'px')
 	const speakBtnStyle = computed<string>(() : string => 'width:' + speakBtnSize.value + 'px;height:' + speakBtnSize.value + 'px;margin-left:' + speakGap.value + 'px;margin-bottom:' + speakBottomMargin.value + 'px')
-	const speakSpacerStyle = computed<string>(() : string => 'width:' + (speakBtnSize.value + speakGap.value) + 'px;height:1px')
+	/** 简繁切换按钮（标题喇叭右侧）：无背景纯文字，热区与喇叭同高，随标题字号派生；
+	 *  文案显示目标字体（卡片简体显示「繁」、繁体显示「简」）；负间距抵消喇叭热区右留白使其紧贴图标 */
+	const scriptFontSize = computed<number>(() : number => Math.max(10, Math.round(titleFont.value * 0.46)))
+	const scriptLineH = computed<number>(() : number => Math.max(12, Math.round(scriptFontSize.value * 1.3)))
+	const scriptGap = computed<number>(() : number => -speakGap.value)
+	const scriptBtnW = computed<number>(() : number => scriptFontSize.value + 8)
+	const scriptBtnStyle = computed<string>(() : string => 'width:' + scriptBtnW.value + 'px;height:' + speakBtnSize.value + 'px;margin-left:' + scriptGap.value + 'px;margin-bottom:' + speakBottomMargin.value + 'px')
+	const scriptTextStyle = computed<string>(() : string => 'font-size:' + scriptFontSize.value + 'px;line-height:' + scriptLineH.value + 'px')
+	const scriptToggleLabel = computed<string>(() : string => displayScript.value == CARD_SCRIPT_HANS ? '繁' : '简')
+	/** 「繁」字同码位但区域字形不同：简体字体渲染呈简体写法，切到繁体字体栈显示传统字形 */
+	const scriptTextClass = computed<string>(() : string => displayScript.value == CARD_SCRIPT_HANS ? 'poem-script-text-tc' : '')
+	/** 标题两侧等宽占位宽：右侧 = 朗读喇叭 + 简繁切换按钮（各含左间距），左侧同宽占位保证标题居中且不压住按钮 */
+	const headSideW = computed<number>(() : number => speakBtnSize.value + speakGap.value + scriptBtnW.value + scriptGap.value)
+	const speakSpacerStyle = computed<string>(() : string => 'width:' + headSideW.value + 'px;height:1px')
 	/** 单行最大单元数：受可用宽可容纳单元数与档位上限共同约束 */
 	const maxRowUnits = computed<number>(() : number => {
 		const fit = Math.max(1, Math.floor(availContentW.value / unitW.value))
@@ -777,8 +820,6 @@
 		}
 		return m
 	})
-	/** 标题左右等宽占位（左侧占位 + 右侧喇叭含左间距）：保证标题在可用区居中且不压住喇叭 */
-	const speakSideW = computed<number>(() : number => speakBtnSize.value + speakGap.value)
 	/** 标题自然宽（未换行估算宽，px）与元信息自然宽 */
 	const titleNaturalW = computed<number>(() : number => {
 		const title = headTexts.value.length > 0 ? headTexts.value[0] : ''
@@ -788,15 +829,15 @@
 		const meta = headTexts.value.length > 1 ? headTexts.value[1] : ''
 		return headTextWidth(meta, metaFont.value)
 	})
-	/** 标题区所需宽度（px，含两侧喇叭占位与元信息行），不足时卡片按标题撑宽 */
+	/** 标题区所需宽度（px，含两侧按钮占位与元信息行），不足时卡片按标题撑宽 */
 	const headNeedW = computed<number>(() : number => {
-		const titleW = titleNaturalW.value + 2 * speakSideW.value
+		const titleW = titleNaturalW.value + 2 * headSideW.value
 		return Math.ceil(Math.max(titleW, metaNaturalW.value))
 	})
 	/** 卡片内容宽：最宽渲染行（同时容下标题区），不超过可用宽（超长标题在可用宽内换行） */
 	const cardContentW = computed<number>(() : number => Math.min(availContentW.value, Math.max(maxRowUnitsInPoem.value * unitW.value, headNeedW.value)))
 	/** 标题可用排版宽（扣掉两侧等宽占位后的内容宽，px） */
-	const titleBoxW = computed<number>(() : number => Math.max(1, cardContentW.value - 2 * speakSideW.value - 2))
+	const titleBoxW = computed<number>(() : number => Math.max(1, cardContentW.value - 2 * headSideW.value - 2))
 	/** 标题/元信息换行后的视觉行范围（标题容纳不下时按可用宽折行） */
 	const titleRanges = computed<HeadTextRange[]>(() : HeadTextRange[] => {
 		const title = headTexts.value.length > 0 ? headTexts.value[0] : ''
@@ -1505,7 +1546,7 @@
 				farAfter = '\n' + farAfter
 			}
 		}
-		const isDefault = poemBookId.value == VIRTUAL_BOOK_ID && headTexts.value[0] == '无题'
+		const isDefault = poemBookId.value == VIRTUAL_BOOK_ID
 		const source = isDefault ? '无足鸟著 2017年2月' : headTexts.value[1]
 		const bookTitle = headTexts.value[0]
 		return {
@@ -2093,13 +2134,21 @@
 		stopPoemSpeech()
 		clearSelection()
 		selSpan.value = null
-		headTexts.value = [poem.title, poem.meta.length > 0 ? poem.meta : '佚名']
+		const meta = poem.meta.length > 0 ? poem.meta : '佚名'
+		const script = poem.script.length > 0 ? poem.script : CARD_SCRIPT_HANS
+		// 重置原文快照与转换缓存；序号自增丢弃在途的旧诗转换响应
+		cardOrigin = { script: script, title: poem.title, meta: meta, lines: poem.lines } as CardScriptContent
+		cardConverted = [] as CardScriptContent[]
+		scriptReqSeq++
+		scriptConverting.value = false
+		headTexts.value = [poem.title, meta]
 		poemMode.value = poem.displayMode
 		poemStarts.value = poem.displayStarts
 		poemBreaks.value = poem.displayBreaks
 		poemIndentStarts.value = poem.displayIndentStarts
 		poemLines.value = poem.lines
 		poemBookId.value = poem.poemBookId
+		displayScript.value = script
 		renderLimit.value = RENDER_BATCH_SIZE
 		loadHomeNotes()
 	}
@@ -2318,6 +2367,122 @@
 		}, maxMs)
 	}
 
+	/** ===== 标题简繁切换（查字典转换卡片全部展示内容；只读查询，不改后端数据） ===== */
+
+	/** 卡片内容 → 转换查询文本：标题、元信息、各诗行纯汉字按行拼接（换行隔离词组上下文） */
+	function cardConvertSourceText(content : CardScriptContent) : string {
+		let out = content.title + '\n' + content.meta
+		for (let li = 0; li < content.lines.length; li++) {
+			let lineText = ''
+			const chars = content.lines[li].chars
+			for (let ci = 0; ci < chars.length; ci++) {
+				lineText += chars[ci].char
+			}
+			out += '\n' + lineText
+		}
+		return out
+	}
+
+	/** 解析转换响应并按原行结构回填字符（拼音/标点保持原文；行数或字数不一致视为失败返回 null） */
+	function parseConvertedCardContent(converted : string, origin : CardScriptContent, target : string) : CardScriptContent | null {
+		const parts = converted.split('\n')
+		if (parts.length != origin.lines.length + 2) {
+			return null
+		}
+		const lines : PoemLine[] = [] as PoemLine[]
+		for (let li = 0; li < origin.lines.length; li++) {
+			const src = origin.lines[li]
+			const text = parts[li + 2]
+			if (text.length != src.chars.length) {
+				return null
+			}
+			const chars : PoemChar[] = [] as PoemChar[]
+			for (let ci = 0; ci < src.chars.length; ci++) {
+				chars.push({ char: text.charAt(ci), pinyin: src.chars[ci].pinyin } as PoemChar)
+			}
+			lines.push({ chars: chars, punct: src.punct } as PoemLine)
+		}
+		return {
+			script: target,
+			title: parts[0],
+			meta: parts[1],
+			lines: lines
+		} as CardScriptContent
+	}
+
+	/** 在内存缓存中查目标字体的转换结果 */
+	function findConvertedCard(target : string) : CardScriptContent | null {
+		for (let i = 0; i < cardConverted.length; i++) {
+			if (cardConverted[i].script == target) {
+				return cardConverted[i]
+			}
+		}
+		return null
+	}
+
+	/** 应用卡片展示内容（切换简繁/还原原文共用）：停朗读、清选区，替换标题/元信息/诗行与当前显示字体 */
+	function applyCardContent(content : CardScriptContent) : void {
+		stopPoemSpeech()
+		clearSelection()
+		selSpan.value = null
+		headTexts.value = [content.title, content.meta]
+		poemLines.value = content.lines
+		displayScript.value = content.script
+	}
+
+	/** 点击简繁切换按钮：按当前显示字体的反向字体查字典转换原文并展示（简体→繁体、繁体→简体） */
+	async function togglePoemScript() : Promise<void> {
+		if (scriptConverting.value) {
+			return
+		}
+		const target = displayScript.value == CARD_SCRIPT_HANS ? CARD_SCRIPT_HANT : CARD_SCRIPT_HANS
+		if (target == cardOrigin.script) {
+			// 切回原文：直接还原原文快照，避免二次转换造成字形漂移
+			applyCardContent(cardOrigin)
+			return
+		}
+		const cached = findConvertedCard(target)
+		if (cached != null) {
+			applyCardContent(cached)
+			return
+		}
+		const source = cardOrigin
+		const queryText = cardConvertSourceText(source)
+		scriptConverting.value = true
+		scriptReqSeq++
+		const reqId = scriptReqSeq
+		let convertedText = ''
+		let ok = false
+		try {
+			const res = await convertDictionaryScript(queryText, target)
+			if (res.code == 0 && res.data != null) {
+				const rawText = res.data.getString('text')
+				if (rawText != null) {
+					convertedText = rawText
+					ok = true
+				}
+			}
+		} catch (_e) {
+			ok = false
+		}
+		if (reqId != scriptReqSeq) {
+			// 请求期间已切换诗词或发起新请求：丢弃本次结果
+			return
+		}
+		scriptConverting.value = false
+		if (!ok) {
+			showToast(t('dict.error'))
+			return
+		}
+		const parsed = parseConvertedCardContent(convertedText, source, target)
+		if (parsed == null) {
+			showToast(t('dict.error'))
+			return
+		}
+		cardConverted.push(parsed)
+		applyCardContent(parsed)
+	}
+
 	/** 切走页面停止朗读（不后台残留语音） */
 	onHide(() : void => {
 		stopPoemSpeech()
@@ -2431,6 +2596,41 @@
 
 	.poem-speak-btn-preparing {
 		opacity: 0.45;
+	}
+
+	/* 标题右侧简繁切换按钮：无背景纯文字，热区与喇叭同高；尺寸/间距由内联样式按标题字号派生 */
+	.poem-script-btn {
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.poem-script-btn-loading {
+		opacity: 0.45;
+	}
+
+	.poem-script-text {
+		color: $bai-ink;
+		font-family: $bai-font-ui;
+		font-weight: $bai-font-weight-strong;
+	}
+
+	/* 繁体标签「繁」用繁体区域字形字体栈（同码位在简/繁字体中字形不同）；
+	   App 端 font-family 只认单个系统族名，按端单写，未命中时回落默认黑体不影响功能 */
+	.poem-script-text-tc {
+		/* #ifndef APP */
+		font-family: 'Source Han Sans TC', 'Noto Sans TC', 'Noto Sans CJK TC', 'PingFang TC', 'Microsoft JhengHei', 'PMingLiU', sans-serif;
+		/* #endif */
+		/* #ifdef APP-ANDROID */
+		font-family: 'Noto Sans CJK TC';
+		/* #endif */
+		/* #ifdef APP-IOS */
+		font-family: 'PingFang TC';
+		/* #endif */
+		/* #ifdef APP-HARMONY */
+		font-family: 'HarmonyOS Sans TC';
+		/* #endif */
 	}
 
 	/* 标题区字符单元：relative 作为选区高亮/划线想法条带的定位基准（自然字宽，不设固定宽） */

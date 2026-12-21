@@ -14,6 +14,8 @@ from app.core.poetry_identity import poem_book_id_for
 from app.models.poetry import POEM_TABLE_CODES, POEM_TABLE_MODELS, PoemColumnsMixin
 from app.models.reading import ReadingNote
 
+from .dictionary_service import dictionary_service  # 模块级单例实例（勿导入模块本身）
+
 
 class PoetryService:
     """首页随机诗词与 poem_key 变更时的笔记迁移。"""
@@ -75,6 +77,11 @@ class PoetryService:
         table_code = POEM_TABLE_CODES[table_name]
         lines = self._normalize_lines(poem.lines_json)
         mode, starts, breaks, indent_starts = self._display_layout(table_name, poem, lines)
+        # 卡片原文的繁简字体（按全文特征字多数判定，供首页简繁切换按钮显示目标字体与切换方向）
+        script_text = f"{poem.title}{poem.author_name}{poem.dynasty}" + "".join(
+            "".join(str(c.get("char") or "") for c in line.get("chars") or [])
+            for line in lines
+        )
         return {
             "poem_key": poem.poem_key,
             "poem_book_id": poem_book_id_for(table_code, poem.poem_key),
@@ -84,6 +91,7 @@ class PoetryService:
             "collection": poem.collection,
             "rhythmic": poem.rhythmic,
             "table": table_name,
+            "script": dictionary_service.detect_script_majority(script_text),
             "lines": lines,
             "display_mode": mode,
             "display_starts": starts,

@@ -90,6 +90,25 @@ class DictionaryService:
                 return "zh-Hant"
         return "zh-Hans"
 
+    def detect_script_majority(self, text: str) -> str:
+        """按全文繁/简特征字数量判断文本字体（首页诗词卡片简繁切换用；与首字口径 _detect_script 区分）"""
+        trad = 0
+        simp = 0
+        for ch in text:
+            if not self.CJK_RE.match(ch):
+                continue
+            if self._t2s.convert(ch) != ch:
+                trad += 1
+            elif self._s2t.convert(ch) != ch:
+                simp += 1
+        return "zh-Hant" if trad > simp else "zh-Hans"
+
+    def convert_script(self, text: str, target: str) -> str:
+        """繁简转换查询（与字典卡片 simplified/traditional 同源 OpenCC 口径；只读，不改任何数据）"""
+        if target == "zh-Hans":
+            return self._t2s.convert(text)
+        return self._s2t.convert(text)
+
     @classmethod
     def _build_norm_map(
         cls, text: str

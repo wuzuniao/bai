@@ -23,6 +23,8 @@ export type RandomPoem = {
 	collection: string
 	/** 卡片元信息行：【朝代】作者 */
 	meta: string
+	/** 卡片原文繁简字体（zh-Hans 简体 / zh-Hant 繁体，后端按全文特征字多数判定） */
+	script: string
 	/** 版式：verse=诗体按句换行，flow=词曲/文章按分片连续折行 */
 	displayMode: string
 	/** 流式分片起始行下标（verse 为空） */
