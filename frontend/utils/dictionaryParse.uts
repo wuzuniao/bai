@@ -49,6 +49,7 @@ function parsePronunciation(obj : UTSJSONObject) : DictPronunciation {
 	return {
 		pinyin: obj.getString('pinyin') ?? '',
 		zhuyin: obj.getString('zhuyin') ?? '',
+		speak: obj.getString('speak') ?? '',
 		senses: senses
 	} as DictPronunciation
 }

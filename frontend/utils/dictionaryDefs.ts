@@ -15,6 +15,8 @@ export type DictSense = {
 export type DictPronunciation = {
 	pinyin: string
 	zhuyin: string
+	/** 语音播报文本（后端同音汉字映射；空串表示缺失，前端回退词头原文） */
+	speak: string
 	senses: DictSense[]
 }
 

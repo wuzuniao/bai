@@ -13,7 +13,7 @@
 					<view class="poem-head" :style="headStyle">
 						<!-- 标题区按视觉行渲染，每字一个 view（与诗句同一套划词协议）——
 						     长按起选/拖动吸附/选区高亮/划线想法条带都按字符单元 id 与实测矩形工作。
-						     标题可换行的每行两侧带等宽占位（首行右侧为朗读喇叭），使标题保持居中 -->
+						     标题可换行的每行两侧带等宽占位（末行右侧为朗读喇叭与简繁切换按钮），使标题保持居中 -->
 						<view
 							v-for="(hl, hi) in headLines"
 							:key="hi"
@@ -38,9 +38,9 @@
 								</view>
 							</view>
 							<!-- 标题右侧喇叭：点击朗读诗文正文，播放中再次点击停止（预热中图标置灰、播放中声波图标轮播）；
-							     仅标题首行显示（其右为简繁切换按钮），其余标题行右侧保留等宽占位使各行标题水平居中 -->
+							     仅标题最后一行显示（其右为简繁切换按钮），其余标题行右侧保留等宽占位使各行标题水平居中 -->
 							<view
-								v-if="hl.isFirstTitleRow"
+								v-if="hl.isLastTitleRow"
 								class="poem-speak-btn"
 								:class="poemPreparing ? 'poem-speak-btn-preparing' : ''"
 								:style="speakBtnStyle"
@@ -49,9 +49,9 @@
 								<image class="poem-speak-icon" :style="speakIconStyle" :src="poemSpeakIcon" />
 							</view>
 							<!-- 简繁切换按钮（喇叭右侧）：卡片简体时显示「繁」、繁体时显示「简」，点击查字典转换卡片全部内容；
-							     仅标题首行显示，查询中置灰 -->
+							     仅标题最后一行显示，查询中置灰 -->
 							<view
-								v-if="hl.isFirstTitleRow"
+								v-if="hl.isLastTitleRow"
 								class="poem-script-btn"
 								:class="scriptConverting ? 'poem-script-btn-loading' : ''"
 								:style="scriptBtnStyle"
@@ -59,7 +59,7 @@
 							>
 								<text class="poem-script-text" :class="scriptTextClass" :style="scriptTextStyle">{{ scriptToggleLabel }}</text>
 							</view>
-							<view v-if="hl.headIndex == 0 && !hl.isFirstTitleRow" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
+							<view v-if="hl.headIndex == 0 && !hl.isLastTitleRow" class="poem-speak-spacer" :style="speakSpacerStyle"></view>
 						</view>
 					</view>
 					<!-- 诗文主体：渲染行模型（诗体按句换行、词曲文章按分片连续折行），
@@ -948,8 +948,8 @@
 		headIndex : number
 		/** 该视觉行首字符在 headTexts[headIndex] 中的列下标 */
 		startCol : number
-		/** 是否标题首行（承载朗读喇叭与左侧占位） */
-		isFirstTitleRow : boolean
+		/** 是否标题最后一行（承载朗读喇叭与简繁切换按钮；其余标题行右侧为等宽占位） */
+		isLastTitleRow : boolean
 	}
 
 	/** 单元内联样式（宽窄屏同一口径：等宽单元无右距、字号 = 单元宽、行高随单元宽派生）。
@@ -1157,7 +1157,7 @@
 
 	/** 构造单个标题区视觉行（每字一个单元，选区覆盖与划线/想法命中按字符绝对列位预计算；
 	 *  空格用不换行空格显示，复制/笔记文本仍取 headTexts.value 原文普通空格） */
-	function buildHeadLine(headIndex : number, text : string, start : number, end : number, textClass : string, textStyle : string, rowIndex : number, firstTitle : boolean) : PoemHeadLine {
+	function buildHeadLine(headIndex : number, text : string, start : number, end : number, textClass : string, textStyle : string, rowIndex : number, lastTitle : boolean) : PoemHeadLine {
 		const origin = headOrigin(headIndex)
 		const maxCol = text.length - 1
 		const rng = lineSelRange(origin, maxCol)
@@ -1198,7 +1198,7 @@
 			textStyle: textStyle,
 			headIndex: headIndex,
 			startCol: start,
-			isFirstTitleRow: firstTitle
+			isLastTitleRow: lastTitle
 		} as PoemHeadLine
 	}
 
@@ -1210,7 +1210,7 @@
 		const tRanges = titleRanges.value
 		for (let r = 0; r < tRanges.length; r++) {
 			const rng = tRanges[r]
-			out.push(buildHeadLine(0, titleText, rng.start, rng.end, 'poem-title', titleStyle.value, out.length, r == 0))
+			out.push(buildHeadLine(0, titleText, rng.start, rng.end, 'poem-title', titleStyle.value, out.length, r == tRanges.length - 1))
 		}
 		const metaText = headTexts.value.length > 1 ? headTexts.value[1] : ''
 		const mRanges = metaRanges.value
@@ -2597,6 +2597,14 @@
 	.poem-speak-btn-preparing {
 		opacity: 0.45;
 	}
+
+	/* H5 端声波图标逐帧切换 src 会重建 image 节点，点击落在图标上时若跨过帧切换会丢失点击（播放中点击停止失效）；
+	   图标不接收指针事件，统一由稳定存在的按钮容器接收 */
+	/* #ifdef WEB */
+	.poem-speak-icon {
+		pointer-events: none;
+	}
+	/* #endif */
 
 	/* 标题右侧简繁切换按钮：无背景纯文字，热区与喇叭同高；尺寸/间距由内联样式按标题字号派生 */
 	.poem-script-btn {

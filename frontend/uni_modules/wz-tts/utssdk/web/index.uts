@@ -6,7 +6,10 @@
  *   - 仅前台可用：浏览器切后台/锁屏会挂起 speechSynthesis，页面层负责隐藏即停止听书并结算；
  *   - 有 onboundary 的浏览器按词边界回传 range（charLength 缺失按 1 字兜底）；无 boundary 由页面控制器定时估算；
  *   - 语音列表异步加载（voiceschanged），每次朗读前取一次并按 zh 前缀选择中文音色，缺失时仅设 lang=zh-CN 交给浏览器兜底；
- *   - stopTts 用会话代次作废旧语音的 onend/onerror/onboundary 回调，避免停止后误推进队列。
+ *   - stopTts 用会话代次作废旧语音的 onend/onerror/onboundary 回调，避免停止后误推进队列；
+ *   - Chrome 中 cancel() 后同任务内立即 speak() 会被取消动作吞掉（无声且无回调）：stopTts 记录
+ *     取消结算标记，下一段起播延后 CANCEL_SETTLE_MS 再播；当前片段若仍收到 interrupted/canceled
+ *     错误须清理 speaking/currentId 并上行错误，防止引擎状态残留导致后续全部无声。
  */
 
 /** 待播片段（章标题用于更新媒体信息，Web 端无锁屏控制，保留结构对齐） */
@@ -49,6 +52,11 @@ let rangeEnd: number = 0
 let stoppedAtMs: number = 0
 let stopReason: string = ''
 let session: number = 0
+/** 刚调用过 synth.cancel()：Chrome 中取消后同任务内立即 speak() 会被取消动作吞掉（无声且不回调），
+ *  下一段起播须等取消结算（仅这一次延后，普通起播不增加延迟） */
+let cancelSettle: boolean = false
+let speakDelayTimer: number = -1
+const CANCEL_SETTLE_MS: number = 150
 let bookTitle: string = ''
 let chapterTitle: string = ''
 
@@ -88,6 +96,14 @@ function finishDrained(): void {
 	stoppedAtMs = nowMs()
 	stopReason = 'complete'
 	emit('drained')
+}
+
+/** 清除取消结算后的延后起播定时器 */
+function clearSpeakDelay(): void {
+	if (speakDelayTimer >= 0) {
+		clearTimeout(speakDelayTimer)
+		speakDelayTimer = -1
+	}
 }
 
 /** 开启下一段朗读（串行：上一段 onend/onerror 后才推进） */
@@ -195,6 +211,16 @@ function startNext(): void {
 			code = `${e.error}`
 		}
 		if (code == 'interrupted' || code == 'canceled') {
+			// 当前片段被浏览器取消/打断（本插件 stopTts 已先递增 session 并清 currentId，不会走到这里）：
+			// 仍须清理内部状态并上行错误，否则 speaking/currentId 残留会让后续所有片段都无法起播
+			emit('error|' + segId + '|' + code)
+			speaking = false
+			currentId = ''
+			currentUtterance = null
+			queue = []
+			status = 'idle'
+			stoppedAtMs = nowMs()
+			stopReason = code
 			return
 		}
 		emit('error|' + segId + '|' + code)
@@ -206,15 +232,42 @@ function startNext(): void {
 		stoppedAtMs = nowMs()
 		stopReason = code
 	}
-	try {
-		synth.speak(u)
-	} catch (e) {
-		if (mySession == session && currentId == segId) {
+	// 实际向浏览器发起播报（取消结算延后执行时须重校验会话，避免已停止/已换段仍播报）
+	const speakNow = (): void => {
+		if (mySession != session || currentId != segId) {
+			return
+		}
+		const s = synthOf()
+		if (s == null) {
 			speaking = false
 			currentId = ''
 			currentUtterance = null
-			emit('error|' + segId + '|speakthrow')
+			status = 'error'
+			stopReason = 'nospeech'
+			stoppedAtMs = nowMs()
+			emit('error|' + segId + '|nospeech')
+			return
 		}
+		try {
+			s.speak(u)
+		} catch (e) {
+			if (mySession == session && currentId == segId) {
+				speaking = false
+				currentId = ''
+				currentUtterance = null
+				emit('error|' + segId + '|speakthrow')
+			}
+		}
+	}
+	if (cancelSettle) {
+		cancelSettle = false
+		clearSpeakDelay()
+		speakDelayTimer = setTimeout((): void => {
+			speakDelayTimer = -1
+			speakNow()
+		}, CANCEL_SETTLE_MS)
+	} else {
+		speakNow()
 	}
 }
 
@@ -265,6 +318,7 @@ export function enqueue(id: string, text: string, title: string, _mode: number):
 }
 
 export function stopTts(): void {
+	clearSpeakDelay()
 	session++
 	queue = []
 	speaking = false
@@ -280,6 +334,7 @@ export function stopTts(): void {
 	if (u != null && synth != null) {
 		try {
 			synth.cancel()
+			cancelSettle = true
 		} catch (e) {
 			// 忽略取消失败（浏览器未在朗读时 cancel 为无操作）
 		}
@@ -288,6 +343,7 @@ export function stopTts(): void {
 
 export function releaseTts(): void {
 	stopTts()
+	cancelSettle = false
 	engineReady = false
 	listener = null
 }

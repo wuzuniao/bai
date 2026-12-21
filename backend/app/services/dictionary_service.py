@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from opencc import OpenCC
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.dictionary import DictAlias, DictEntry, DictGlyph, DictPronunciation, DictSense, DictSource
@@ -58,10 +58,15 @@ class DictionaryService:
         r"\U00020000-\U000323af\U0002f800-\U0002fa1f]"
     )
 
+    #: 拼音音节（纯拉丁字母含声调/ü；用于同音字播报文本切分，其余符号原样保留）
+    PINYIN_TOKEN_RE = re.compile(r"^[a-züāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]+$", re.IGNORECASE)
+
     def __init__(self) -> None:
         # OpenCC 用于判断输入文本字体（仅判断，不转换展示文本）
         self._s2t = OpenCC("s2t")
         self._t2s = OpenCC("t2s")
+        # 单字读音 → 同音汉字映射（TTS 播报文本用，懒加载缓存）
+        self._homophone_map: dict[str, str] | None = None
 
     # ==================== 基础工具 ====================
 
@@ -74,6 +79,11 @@ class DictionaryService:
     def _chunks(cls, items: list[Any], size: int) -> list[list[Any]]:
         """列表分批（IN 查询批量）"""
         return [items[i : i + size] for i in range(0, len(items), size)]
+
+    @classmethod
+    def _normalize_pinyin(cls, pinyin: str) -> str:
+        """拼音归一化：去首尾空白，新华字典来源的拉丁小写字母 ɡ（U+0261）归一为 g"""
+        return (pinyin or "").strip().replace("\u0261", "g")
 
     def _detect_script(self, text: str) -> str:
         """判断输入文本字体：首字繁体→zh-Hant，首字简体→zh-Hans；首字无差异时按全文是否含繁体"""
@@ -250,6 +260,93 @@ class DictionaryService:
                 add(alias, entry, source)
         return char_map
 
+    async def _ensure_homophones(self, db: AsyncSession) -> dict[str, str]:
+        """单字读音 → 同音汉字映射（TTS 播报文本用；懒加载并缓存于服务实例）。
+
+        选字口径：同源单字词条只有唯一读音（读音集合按归一化拼音去重）且该读音等于目标音节，
+        使字符在任意语音引擎下默认读音就是目标音；同音字按「来源覆盖数 > 释义条数 > 简体字优先 >
+        码点」排序（来源越多、释义越多越常用）。库排序规则忽略声调，读音集合与匹配均不做 SQL 比较。
+        """
+        if self._homophone_map is not None:
+            return self._homophone_map
+        pron_rows = (
+            await db.execute(
+                select(
+                    DictEntry.id,
+                    DictEntry.word,
+                    DictEntry.source_code,
+                    DictPronunciation.pinyin,
+                )
+                .join(DictPronunciation, DictPronunciation.entry_id == DictEntry.id)
+                .where(DictEntry.word_type == self.WORD_TYPE_CHAR)
+            )
+        ).all()
+        sense_rows = (
+            await db.execute(
+                select(DictPronunciation.entry_id, func.count(DictSense.id))
+                .join(DictSense, DictSense.pronunciation_id == DictPronunciation.id)
+                .join(DictEntry, DictEntry.id == DictPronunciation.entry_id)
+                .where(DictEntry.word_type == self.WORD_TYPE_CHAR)
+                .group_by(DictPronunciation.entry_id)
+            )
+        ).all()
+        sense_counts: dict[int, int] = {entry_id: count for entry_id, count in sense_rows}
+        entry_prons: dict[int, set[str]] = {}
+        entry_meta: dict[int, tuple[str, str]] = {}
+        for entry_id, word, source_code, pinyin in pron_rows:
+            normalized = self._normalize_pinyin(pinyin)
+            bucket = entry_prons.setdefault(entry_id, set())
+            if normalized:
+                bucket.add(normalized)
+            entry_meta[entry_id] = (word, source_code)
+        # 同音字统计：音节 → 字 → [来源集合, 释义总数]
+        candidates: dict[str, dict[str, list[Any]]] = {}
+        for entry_id, (word, source_code) in entry_meta.items():
+            pinyins = entry_prons.get(entry_id, set())
+            if len(pinyins) != 1 or len(word) != 1:
+                continue
+            syllable = next(iter(pinyins))
+            by_word = candidates.setdefault(syllable, {})
+            stat = by_word.get(word)
+            if stat is None:
+                stat = [set(), 0]
+                by_word[word] = stat
+            stat[0].add(source_code)
+            stat[1] += sense_counts.get(entry_id, 0)
+        mapping: dict[str, str] = {}
+        for syllable, by_word in candidates.items():
+            best_word = ""
+            best_score: tuple[int, int, int, int] | None = None
+            for word, stat in by_word.items():
+                is_simplified = 1 if self._s2t.convert(word) != word else 0
+                score = (len(stat[0]), int(stat[1]), is_simplified, -ord(word))
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_word = word
+            mapping[syllable] = best_word
+        self._homophone_map = mapping
+        return mapping
+
+    def _speak_text_for(self, pinyin: str, homophones: dict[str, str]) -> str:
+        """读音拼音 → 中文播报文本（逐个音节替换为同音汉字；有音节缺失映射时返回空串由前端回退字头原文）"""
+        normalized = self._normalize_pinyin(pinyin)
+        if not normalized:
+            return ""
+        parts: list[str] = []
+        mapped_any = False
+        for token in re.split(r"([\s，、；;]+)", normalized):
+            if not token or token.isspace() or token in ("，", "、", "；", ";"):
+                continue
+            if self.PINYIN_TOKEN_RE.match(token):
+                mapped = homophones.get(token)
+                if mapped is None:
+                    return ""
+                parts.append(mapped)
+                mapped_any = True
+            else:
+                parts.append(token)
+        return "".join(parts) if mapped_any else ""
+
     async def _load_senses(
         self, db: AsyncSession, entry_ids: list[int]
     ) -> dict[int, list[dict[str, Any]]]:
@@ -283,6 +380,7 @@ class DictionaryService:
             for s in sense_rows:
                 sense_map.setdefault(s.pronunciation_id, []).append(s)
 
+        homophones = await self._ensure_homophones(db)
         result: dict[int, list[dict[str, Any]]] = {}
         for entry_id, plist in pron_map.items():
             pronunciations: list[dict[str, Any]] = []
@@ -302,6 +400,7 @@ class DictionaryService:
                     {
                         "pinyin": p.pinyin,
                         "zhuyin": p.zhuyin,
+                        "speak": self._speak_text_for(p.pinyin, homophones),
                         "senses": senses,
                     }
                 )
