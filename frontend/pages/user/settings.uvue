@@ -78,6 +78,22 @@
 
 				<!-- 公告管理已随「公告管理迁移 auth」（2026-10-02）下线：管理员经 auth 前端管理公告 -->
 
+				<!-- 朗读音色分组（仅支持朗读的端显示；独立成组，点击就就地展开可选音色，不进入子页） -->
+				<ListGroup v-if="ttsVoiceSupported" :disabled="false">
+					<ListCell :label="t('settings.ttsVoice')" tone="default" :bordered="false" :arrow="false" @select="toggleVoicePanel">
+						<text class="settings-page__voice-value">{{ currentVoiceLabel }}</text>
+					</ListCell>
+					<view v-if="voicePanelOpen" class="settings-page__voice-panel">
+						<view v-for="opt in voiceOptions" :key="opt.id" class="settings-page__voice-option" @click="selectVoice(opt)">
+							<text :class="opt.id == selectedVoiceId ? 'settings-page__voice-option-text settings-page__voice-option-text--on' : 'settings-page__voice-option-text'">{{ opt.label }}</text>
+							<view :class="opt.id == selectedVoiceId ? 'settings-page__voice-radio settings-page__voice-radio--on' : 'settings-page__voice-radio'"></view>
+						</view>
+						<view v-if="voicesLoaded && voiceOptions.length == 0" class="settings-page__voice-empty">
+							<text class="settings-page__voice-empty-text">{{ t('settings.ttsVoiceEmpty') }}</text>
+						</view>
+					</view>
+				</ListGroup>
+
 				<!-- 帮助入口分组：帮助中心 + 联系我们 -->
 				<ListGroup :disabled="false">
 					<ListCell :label="t('settings.help')" tone="default" :bordered="true" :arrow="true" @select="goHelp" />
@@ -100,6 +116,9 @@
 	import { t } from '@/utils/i18n.uts'
 	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
+	import { loadTtsVoiceId, saveTtsVoiceId } from '@/utils/readerTypes.uts'
+	import { subscribeTtsEvent, unsubscribeTtsEvent } from '@/utils/ttsHub.uts'
+	import { requestTtsVoices } from '@/uni_modules/wz-tts'
 	// 词典注册（settings 页文案 + 公共段）
 	import '@/pages/user/locales/settings.uts'
 	import '@/utils/locales/common.uts'
@@ -119,6 +138,117 @@
 	// 方法名为字符串，组件内方法改名时需同步此处。
 	const noticeRef = ref<ComponentPublicInstance | null>(null)
 
+	// ===== 朗读音色（仅支持朗读的端显示：微信小程序无 TTS 不显示；点击行就地展开各端可选音色） =====
+	const ttsVoiceSupported = computed((): boolean => {
+		// #ifdef MP-WEIXIN
+		return false
+		// #endif
+		// #ifndef MP-WEIXIN
+		return true
+		// #endif
+	})
+
+	type TtsVoiceOption = {
+		id: string
+		label: string
+	}
+
+	const voicePanelOpen = ref(false)
+	const voiceOptions = ref<TtsVoiceOption[]>([])
+	const voicesLoaded = ref(false)
+	const selectedVoiceId = ref('')
+	let voiceTtsToken = -1
+
+	/** 行右侧当前音色文案：未选择（或所选音色在当前端已不可用）展示默认音色，否则展示所选音色名称 */
+	const currentVoiceLabel = computed((): string => {
+		const id = selectedVoiceId.value
+		if (id.length == 0) {
+			return t('settings.ttsVoiceDefault')
+		}
+		const list = voiceOptions.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].id == id) {
+				return list[i].label
+			}
+		}
+		return t('settings.ttsVoiceDefault')
+	})
+
+	/** 解析插件 voices 事件负载（行分隔，每行 id\t显示名称） */
+	function parseVoicesPayload(payload : string) : TtsVoiceOption[] {
+		const list : TtsVoiceOption[] = []
+		if (payload.length == 0) {
+			return list
+		}
+		const lines = payload.split('\n')
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i]
+			if (line.length == 0) {
+				continue
+			}
+			const tab = line.indexOf('\t')
+			if (tab <= 0) {
+				continue
+			}
+			const id = line.substring(0, tab)
+			const label = line.substring(tab + 1)
+			if (id.length == 0) {
+				continue
+			}
+			list.push({ id: id, label: label.length > 0 ? label : id } as TtsVoiceOption)
+		}
+		return list
+	}
+
+	/** wz-tts 事件：仅处理音色列表回传，其余事件忽略 */
+	function onSettingsTtsEvent(ev : string) : void {
+		const sep = ev.indexOf('|')
+		const kind = sep >= 0 ? ev.substring(0, sep) : ev
+		if (kind != 'voices') {
+			return
+		}
+		const payload = sep >= 0 ? ev.substring(sep + 1) : ''
+		voiceOptions.value = parseVoicesPayload(payload)
+		voicesLoaded.value = true
+	}
+
+	function ensureVoiceSubscribed() : void {
+		if (voiceTtsToken < 0) {
+			voiceTtsToken = subscribeTtsEvent((ev : string) : void => {
+				onSettingsTtsEvent(ev)
+			})
+		}
+	}
+
+	/** 拉取当前端可选音色列表（插件按端返回：Android/iOS/Harmony/Web 各列本端可用音色） */
+	function requestVoiceList() : void {
+		ensureVoiceSubscribed()
+		voicesLoaded.value = false
+		requestTtsVoices()
+	}
+
+	function toggleVoicePanel() : void {
+		const next = !voicePanelOpen.value
+		voicePanelOpen.value = next
+		if (next) {
+			requestVoiceList()
+		}
+	}
+
+	/** 选择音色：记录到本端偏好（同时随云端偏好整包保存），右侧显示所选音色 */
+	function selectVoice(option : TtsVoiceOption) : void {
+		selectedVoiceId.value = option.id
+		saveTtsVoiceId(option.id)
+		voicePanelOpen.value = false
+	}
+
+	onUnload(() : void => {
+		if (voiceTtsToken >= 0) {
+			unsubscribeTtsEvent(voiceTtsToken)
+			voiceTtsToken = -1
+		}
+	})
+
 	// 微信小程序分享：转发好友与朋友圈（封面统一 /static/share-cover.png，复制自 yao 项目）
 	// #ifdef MP-WEIXIN
 	onShareAppMessage(() => {
@@ -129,9 +259,14 @@
 	})
 	// #endif
 
-	// 页面显示：刷新登录态与通知未读状态
+	// 页面显示：刷新登录态、通知未读状态与当前端朗读音色选择
 	onShow(() => {
 		noticeRef.value?.$callMethod('refresh')
+		selectedVoiceId.value = loadTtsVoiceId()
+		// 已有选择时补拉音色列表以解析显示名称（未选择时展示默认音色，不提前初始化 TTS 引擎）
+		if (selectedVoiceId.value.length > 0) {
+			requestVoiceList()
+		}
 	})
 
 	/** 一级页返回：直接退出应用（首页/书架/我的之间无回退层级；被当作二级页压栈时保持默认返回） */
@@ -580,6 +715,73 @@
 		font-size: 32rpx;
 		line-height: 48rpx;
 		font-weight: 400;
+	}
+
+	/* ===== 朗读音色行与就地展开的音色选择面板 ===== */
+	.settings-page__voice-value {
+		max-width: 400rpx;
+		margin-left: 24rpx;
+		color: $bai-body;
+		font-size: 28rpx;
+		line-height: 40rpx;
+		font-weight: 400;
+		lines: 1;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.settings-page__voice-panel {
+		background-color: $bai-surface-form;
+		padding-top: 8rpx;
+		padding-bottom: 8rpx;
+	}
+
+	.settings-page__voice-option {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding: 24rpx 32rpx;
+		box-sizing: border-box;
+	}
+
+	.settings-page__voice-option-text {
+		flex: 1;
+		margin-right: 16rpx;
+		color: $bai-body;
+		font-size: 30rpx;
+		line-height: 42rpx;
+		font-weight: 400;
+	}
+
+	.settings-page__voice-option-text--on {
+		color: $bai-ink;
+		font-weight: $bai-font-weight-strong;
+	}
+
+	.settings-page__voice-radio {
+		width: 28rpx;
+		height: 28rpx;
+		border-radius: $bai-rounded-pill;
+		border: 2px solid $bai-neutral;
+		box-sizing: border-box;
+		flex-shrink: 0;
+	}
+
+	.settings-page__voice-radio--on {
+		border-color: $bai-ink;
+		background-color: $bai-ink;
+	}
+
+	.settings-page__voice-empty {
+		padding: 24rpx 32rpx;
+		box-sizing: border-box;
+	}
+
+	.settings-page__voice-empty-text {
+		color: $bai-mute;
+		font-size: 28rpx;
+		line-height: 40rpx;
 	}
 
 	/* ===== 帮助入口分组（行项样式随 ListGroup/ListCell 组件） ===== */

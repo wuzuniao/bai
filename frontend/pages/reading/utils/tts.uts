@@ -15,8 +15,8 @@
  * 实现注意：本文件函数严格按「先定义后使用」顺序排列（UTS 顶层/局部函数无提升），互调用只允许向后引用。
  */
 import type { ReaderTtsBridge, ReaderTtsController, TtsPosition } from './ttsDefs.ts'
-import { initTts, enqueue, setMeta, stopTts, releaseTts, getTtsState } from '@/uni_modules/wz-tts'
-import { subscribeTtsEvent, unsubscribeTtsEvent, resetTtsEventBinding, TTS_ENQUEUE_CACHE } from '@/utils/ttsHub.uts'
+import { enqueue, setMeta, stopTts, releaseTts, getTtsState } from '@/uni_modules/wz-tts'
+import { subscribeTtsEvent, unsubscribeTtsEvent, resetTtsEventBinding, startTtsEngine, TTS_ENQUEUE_CACHE } from '@/utils/ttsHub.uts'
 
 /** 单片段最大字符数（系统 TTS 长句分段上限；同时控制一次合成的首包延迟） */
 const MAX_CHUNK_CHARS = 150
@@ -675,7 +675,7 @@ export function createReaderTts(bridge: ReaderTtsBridge): ReaderTtsController {
 			return
 		}
 		setMeta(bridge.bookTitle(), bridge.chapterTitle(cid))
-		initTts(1.0, 1.0)
+		startTtsEngine()
 		enqueueChapter(cid, origin, offset)
 		maybePrefetch()
 	}

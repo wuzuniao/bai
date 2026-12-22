@@ -491,7 +491,7 @@ export function saveBookshelfStyle(style : string) : void {
 	pushPreferencesQuiet()
 }
 
-/** 偏好整包云端跟随（阅读设置四项 + 书架样式 + 书架排序模式；静默同步） */
+/** 偏好整包云端跟随（阅读设置四项 + 书架样式 + 书架排序模式 + 各端朗读音色；静默同步） */
 function pushPreferencesQuiet() : void {
 	const s = loadSettings()
 	const prefs = {} as UTSJSONObject
@@ -502,7 +502,74 @@ function pushPreferencesQuiet() : void {
 	const style  = uni.getStorageSync('bookshelf_style')
 	prefs['bookshelfStyle'] = typeof style == 'string' ? style as string : 'plain'
 	prefs['bookshelfSort'] = loadBookshelfSort()
+	// 朗读音色按端分别记录（各端可选音色不同，互不覆盖；本端只改自己那一项，整包携带其余端记录）
+	const ttsVoices = {} as UTSJSONObject
+	let hasTtsVoice = false
+	const va = uni.getStorageSync('tts_voice_android')
+	if (typeof va == 'string' && (va as string).length > 0) {
+		ttsVoices['android'] = va as string
+		hasTtsVoice = true
+	}
+	const vi = uni.getStorageSync('tts_voice_ios')
+	if (typeof vi == 'string' && (vi as string).length > 0) {
+		ttsVoices['ios'] = vi as string
+		hasTtsVoice = true
+	}
+	const vh = uni.getStorageSync('tts_voice_harmony')
+	if (typeof vh == 'string' && (vh as string).length > 0) {
+		ttsVoices['harmony'] = vh as string
+		hasTtsVoice = true
+	}
+	const vw = uni.getStorageSync('tts_voice_web')
+	if (typeof vw == 'string' && (vw as string).length > 0) {
+		ttsVoices['web'] = vw as string
+		hasTtsVoice = true
+	}
+	if (hasTtsVoice) {
+		prefs['ttsVoice'] = ttsVoices
+	}
 	syncQuiet(savePreferences(prefs))
+}
+
+/** 当前端朗读音色存储键（微信端不支持 TTS 返回空串） */
+function ttsVoiceStorageKey() : string {
+	let key = ''
+	// #ifdef APP-ANDROID
+	key = 'tts_voice_android'
+	// #endif
+	// #ifdef APP-IOS
+	key = 'tts_voice_ios'
+	// #endif
+	// #ifdef APP-HARMONY
+	key = 'tts_voice_harmony'
+	// #endif
+	// #ifdef WEB
+	key = 'tts_voice_web'
+	// #endif
+	return key
+}
+
+/** 读取当前端已选朗读音色 id（未选择/不支持端返回空串=默认音色） */
+export function loadTtsVoiceId() : string {
+	const key = ttsVoiceStorageKey()
+	if (key.length == 0) {
+		return ''
+	}
+	const stored  = uni.getStorageSync(key)
+	if (typeof stored == 'string') {
+		return stored as string
+	}
+	return ''
+}
+
+/** 保存当前端朗读音色 id（本地即写 + 偏好整包云端跟随；空串=恢复默认） */
+export function saveTtsVoiceId(voiceId : string) : void {
+	const key = ttsVoiceStorageKey()
+	if (key.length == 0) {
+		return
+	}
+	uni.setStorageSync(key, voiceId)
+	pushPreferencesQuiet()
 }
 
 /** 读取本地书签列表（当前书籍缓存；空/未锁书/损坏容错返回空表） */
@@ -725,7 +792,8 @@ export function loadBookshelfStyle() : string {
 
 /**
  * 云端偏好应用到本地缓存（App 启动调用）：
- * bookshelfStyle → bookshelf_style；bookshelfSort → bookshelf_sort；阅读设置四项 → reader_settings + reader_font。
+ * bookshelfStyle → bookshelf_style；bookshelfSort → bookshelf_sort；阅读设置四项 → reader_settings + reader_font；
+ * ttsVoice（各端朗读音色映射）→ 各端 tts_voice_* 本地键（只覆盖云端存在的端键，保留本地其余端）。
  * 键名与既有读取方（bookshelf 页 / SettingsPanel / ReaderControl）保持不变，本地读取零改动。
  * 置于本模块（而非阅读分包的 books.uts）：App.uvue 只依赖主包模块，避免把整条书架/书籍工具链拉回主包
  */
@@ -755,6 +823,25 @@ export function applyCloudPreferences(prefs : UTSJSONObject | null) : void {
 		uni.setStorageSync(SETTINGS_STORAGE_KEY, JSON.stringify(next))
 		if (fontKey != null) {
 			uni.setStorageSync('reader_font', fontKey)
+		}
+	}
+	const ttsVoice = prefs['ttsVoice'] as UTSJSONObject | null
+	if (ttsVoice != null) {
+		const va = ttsVoice.getString('android')
+		if (va != null) {
+			uni.setStorageSync('tts_voice_android', va)
+		}
+		const vi = ttsVoice.getString('ios')
+		if (vi != null) {
+			uni.setStorageSync('tts_voice_ios', vi)
+		}
+		const vh = ttsVoice.getString('harmony')
+		if (vh != null) {
+			uni.setStorageSync('tts_voice_harmony', vh)
+		}
+		const vw = ttsVoice.getString('web')
+		if (vw != null) {
+			uni.setStorageSync('tts_voice_web', vw)
 		}
 	}
 }

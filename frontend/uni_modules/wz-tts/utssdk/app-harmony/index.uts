@@ -63,6 +63,11 @@ let bookTitle = ''
 let chapterTitle = ''
 let rateValue = 1.0
 let pitchValue = 1.0
+/** 用户选定的朗读音色（Core Speech Kit 的 person；0=默认聆听小珊女声，音色在 createEngine 时确定） */
+let selectedPerson = 0
+/** 查询音色请求挂起中（引擎创建完成后补发 voices 事件） */
+let pendingVoicesQuery = false
+let voiceQuerySeq = 0
 let backgroundActive = false
 let cacheDirPath = ''
 let wavSampleRate = WAV_DEFAULT_SAMPLE_RATE
@@ -93,10 +98,10 @@ function emit(event: string): void {
 	}
 }
 
-/** 缓存键：文本 + 语速 + 音调（双多项式哈希拼接，避免不同文本撞键；语速/音调用完整精度防撞键）。
- *  版本号 v2：v1 版本缓存的 WAV 头声道数错误（3 声道致 3 倍速），升级后旧缓存不可再复用 */
+/** 缓存键：文本 + 音色 + 语速 + 音调（双多项式哈希拼接，避免不同文本撞键；语速/音调用完整精度防撞键）。
+ *  版本号 v3：v1 缓存 WAV 头声道数错误（3 声道致 3 倍速）；v2 起未含音色，切换音色须区分缓存 */
 function cacheKey(text: string): string {
-	const input = 'v2|' + rateValue.toString() + '|' + pitchValue.toString() + '|' + text
+	const input = 'v3|' + selectedPerson.toString() + '|' + rateValue.toString() + '|' + pitchValue.toString() + '|' + text
 	let h1 = 5381
 	let h2 = 52711
 	for (let i = 0; i < input.length; i++) {
@@ -843,6 +848,79 @@ export function onTtsEvent(callback: (event: string) => void): void {
 	listener = callback
 }
 
+/** 音色列表编码：仅列已安装中文音色（status=INSTALLED；GA 需用户另行下载、EOM 不可用） */
+function collectVoicesPayload(list: Array<textToSpeech.VoiceInfo>): string {
+	const lines: string[] = []
+	for (let i = 0; i < list.length; i++) {
+		const v = list[i]
+		const lang = v.language
+		if (lang.indexOf('zh') != 0) {
+			continue
+		}
+		const st = v.status
+		if (st != 'INSTALLED') {
+			continue
+		}
+		const id = v.person.toString()
+		let label = v.description
+		if (label.length == 0) {
+			label = '音色 ' + id
+		}
+		label = label.replace(/\t/g, ' ').replace(/\n/g, ' ').replace(/\r/g, ' ')
+		lines.push(id + '\t' + label)
+	}
+	return lines.join('\n')
+}
+
+function queryVoices(): void {
+	const eng = engine
+	if (eng == null || !engineReady) {
+		emit('voices|')
+		return
+	}
+	voiceQuerySeq++
+	const query: textToSpeech.VoiceQuery = {
+		requestId: 'wzvoices_' + voiceQuerySeq.toString(),
+		online: 1
+	}
+	eng.listVoices(query).then((voices: Array<textToSpeech.VoiceInfo>) => {
+		emit('voices|' + collectVoicesPayload(voices))
+	}, (_e: any) => {
+		emit('voices|')
+	})
+}
+
+function parseVoicePerson(id: string): number {
+	if (id.length == 0) {
+		return 0
+	}
+	const v = parseInt(id)
+	if (isNaN(v) || v < 0) {
+		return 0
+	}
+	return v
+}
+
+export function setTtsVoice(voiceId: string): void {
+	const next = parseVoicePerson(voiceId)
+	if (next == selectedPerson) {
+		return
+	}
+	selectedPerson = next
+	const eng = engine
+	if (eng != null) {
+		// 音色在 createEngine 时确定：切换音色需释放当前引擎，下次 initTts 按新音色重建
+		stopLocked()
+		engine = null
+		engineReady = false
+		initStarted = false
+		try {
+			eng.shutdown()
+		} catch (e) {
+		}
+	}
+}
+
 export function initTts(rate: number, pitch: number): void {
 	if (rate > 0) {
 		rateValue = rate
@@ -855,6 +933,7 @@ export function initTts(rate: number, pitch: number): void {
 	}
 	initStarted = true
 	ensureCacheDir()
+	const personForEngine = selectedPerson
 	const extra: Record<string, Object> = {
 		'style': 'interaction-broadcast',
 		'locate': 'CN',
@@ -863,11 +942,23 @@ export function initTts(rate: number, pitch: number): void {
 	}
 	const initParams: textToSpeech.CreateEngineParams = {
 		language: 'zh-CN',
-		person: 0,
+		person: personForEngine,
 		online: 1,
 		extraParams: extra
 	}
 	textToSpeech.createEngine(initParams).then((eng: textToSpeech.TextToSpeechEngine) => {
+		if (selectedPerson != personForEngine) {
+			// 创建期间用户已切换音色：丢弃旧音色引擎并按新音色重建
+			try {
+				eng.shutdown()
+			} catch (e) {
+			}
+			engine = null
+			engineReady = false
+			initStarted = false
+			initTts(rateValue, pitchValue)
+			return
+		}
 		engine = eng
 		engineReady = true
 		try {
@@ -976,15 +1067,40 @@ export function initTts(rate: number, pitch: number): void {
 		}
 		status = 'idle'
 		emit('ready')
+		if (pendingVoicesQuery) {
+			pendingVoicesQuery = false
+			queryVoices()
+		}
 		if (current == null && queue.length > 0) {
 			startNext()
 		}
 	}, (_e: any) => {
 		initStarted = false
+		if (selectedPerson != 0) {
+			// 选定音色不可用（如已卸载/未下载）：回落默认音色重试一次
+			selectedPerson = 0
+			initTts(rateValue, pitchValue)
+			return
+		}
 		status = 'error'
 		stopReason = 'init_failed'
 		emit('initfail|init_failed')
+		if (pendingVoicesQuery) {
+			pendingVoicesQuery = false
+			emit('voices|')
+		}
 	})
+}
+
+export function requestTtsVoices(): void {
+	if (engineReady && engine != null) {
+		queryVoices()
+		return
+	}
+	pendingVoicesQuery = true
+	if (engine == null && !initStarted) {
+		initTts(1.0, 1.0)
+	}
 }
 
 export function setMeta(bookTitleValue: string, chapterTitleValue: string): void {
@@ -1024,6 +1140,7 @@ export function releaseTts(): void {
 	engine = null
 	engineReady = false
 	initStarted = false
+	pendingVoicesQuery = false
 	if (eng != null) {
 		try {
 			eng.shutdown()

@@ -23,6 +23,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import io.dcloud.uts.UTSAndroid
 import java.io.File
 import java.security.MessageDigest
@@ -63,8 +64,14 @@ object TtsNative {
     private var cacheDir: File? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var initInFlight = false
     private var rateValue = 1.0f
     private var pitchValue = 1.0f
+    /** 用户选定的朗读音色（Voice.name；空串=系统默认中文音色） */
+    private var preferredVoiceId = ""
+    /** 查询音色请求挂起中（引擎初始化完成后补发 voices 事件） */
+    private var voicesRequested = false
+    private var notificationPermissionRequested = false
 
     private val queue = ArrayDeque<Segment>()
     private var current: Segment? = null
@@ -119,11 +126,11 @@ object TtsNative {
         }
     }
 
-    /** 缓存键：文本 + 语速 + 音调（语速/音调变化需分别缓存），SHA-256 十六进制 */
+    /** 缓存键：文本 + 音色 + 语速 + 音调（任一变化需分别缓存），SHA-256 十六进制 */
     private fun cacheKey(text: String): String {
         try {
             val md = MessageDigest.getInstance("SHA-256")
-            val raw = "v1|" + rateValue + "|" + pitchValue + "|" + text
+            val raw = "v2|" + preferredVoiceId + "|" + rateValue + "|" + pitchValue + "|" + text
             val bytes = md.digest(raw.toByteArray(Charsets.UTF_8))
             val sb = StringBuilder()
             for (b in bytes) {
@@ -203,34 +210,59 @@ object TtsNative {
                 }
                 return@post
             }
-            val ctx = UTSAndroid.getAppContext()
-            if (ctx == null) {
-                status = "error"
-                stopReason = "nocontext"
-                emit("initfail|nocontext")
-                return@post
+            ensureEngine()
+        }
+    }
+
+    /** 创建并初始化系统 TTS 引擎（查询音色与播报共用；通知权限延后到实际起播时申请） */
+    private fun ensureEngine() {
+        val ctx = UTSAndroid.getAppContext()
+        if (ctx == null) {
+            status = "error"
+            stopReason = "nocontext"
+            emit("initfail|nocontext")
+            if (voicesRequested) {
+                voicesRequested = false
+                emit("voices|")
             }
-            appCtx = ctx.applicationContext
-            ensureCacheDir(ctx.applicationContext)
-            requestNotificationPermission(ctx)
-            try {
-                tts = TextToSpeech(ctx.applicationContext, TextToSpeech.OnInitListener { initStatus ->
-                    main.post { handleInit(initStatus) }
-                })
-            } catch (e: Exception) {
-                status = "error"
-                stopReason = "create_failed"
-                emit("initfail|create_failed")
+            return
+        }
+        appCtx = ctx.applicationContext
+        ensureCacheDir(ctx.applicationContext)
+        initInFlight = true
+        try {
+            tts = TextToSpeech(ctx.applicationContext, TextToSpeech.OnInitListener { initStatus ->
+                main.post { handleInit(initStatus) }
+            })
+        } catch (e: Exception) {
+            initInFlight = false
+            status = "error"
+            stopReason = "create_failed"
+            emit("initfail|create_failed")
+            if (voicesRequested) {
+                voicesRequested = false
+                emit("voices|")
             }
         }
     }
 
     private fun handleInit(initStatus: Int) {
+        initInFlight = false
         val t = tts
         if (initStatus != TextToSpeech.SUCCESS || t == null) {
             status = "error"
             stopReason = "init_failed"
             emit("initfail|init_failed")
+            try {
+                t?.shutdown()
+            } catch (e: Exception) {
+            }
+            tts = null
+            ttsReady = false
+            if (voicesRequested) {
+                voicesRequested = false
+                emit("voices|")
+            }
             return
         }
         try {
@@ -370,13 +402,150 @@ object TtsNative {
             status = "error"
             stopReason = "langmissing"
             emit("langmissing|$lang")
+            if (voicesRequested) {
+                voicesRequested = false
+                emit("voices|")
+            }
             return
+        }
+        if (preferredVoiceId.isNotEmpty()) {
+            applyPreferredVoice(t)
         }
         ttsReady = true
         status = if (current != null) "speaking" else "idle"
         emit("ready")
+        if (voicesRequested) {
+            voicesRequested = false
+            emitVoices()
+        }
         if (current == null && queue.isNotEmpty()) {
             startNext()
+        }
+    }
+
+    private fun isChineseVoice(v: Voice): Boolean {
+        val lang = try {
+            v.locale.language
+        } catch (e: Exception) {
+            ""
+        }
+        return lang == "zh" || lang == "cmn"
+    }
+
+    private fun sanitizeVoiceField(value: String): String {
+        return value.replace("\t", " ").replace("\n", " ").replace("\r", " ").trim()
+    }
+
+    private fun voiceLabelOf(v: Voice): String {
+        val name = sanitizeVoiceField(v.name ?: "")
+        val localeName = try {
+            v.locale.displayName
+        } catch (e: Exception) {
+            v.locale.toString()
+        }
+        if (name.isEmpty()) {
+            return sanitizeVoiceField(localeName)
+        }
+        return sanitizeVoiceField(localeName) + " · " + name
+    }
+
+    /** 回传当前端可用中文音色列表（行以 \n 分隔，每行 id\t显示名称；无可用音色回传空串） */
+    private fun emitVoices() {
+        val t = tts
+        if (t == null || !ttsReady) {
+            emit("voices|")
+            return
+        }
+        val sb = StringBuilder()
+        try {
+            val voices = t.voices
+            if (voices != null) {
+                val list = ArrayList<Voice>()
+                for (v in voices) {
+                    if (isChineseVoice(v)) {
+                        list.add(v)
+                    }
+                }
+                list.sortWith(compareBy({ it.locale.toString() }, { it.name ?: "" }))
+                val seen = HashSet<String>()
+                for (v in list) {
+                    val id = sanitizeVoiceField(v.name ?: "")
+                    if (id.isEmpty() || !seen.add(id)) {
+                        continue
+                    }
+                    if (sb.isNotEmpty()) {
+                        sb.append('\n')
+                    }
+                    sb.append(id).append('\t').append(voiceLabelOf(v))
+                }
+            }
+        } catch (e: Exception) {
+        }
+        emit("voices|" + sb.toString())
+    }
+
+    /** 应用选定音色到已就绪引擎；音色不可用时回落系统默认中文音色 */
+    private fun applyPreferredVoice(t: TextToSpeech) {
+        val id = preferredVoiceId
+        if (id.isEmpty()) {
+            try {
+                t.setLanguage(Locale.SIMPLIFIED_CHINESE)
+            } catch (e: Exception) {
+            }
+            return
+        }
+        try {
+            val voices = t.voices
+            if (voices != null) {
+                for (v in voices) {
+                    if ((v.name ?: "") == id && isChineseVoice(v)) {
+                        val result = t.setVoice(v)
+                        if (result == TextToSpeech.SUCCESS) {
+                            return
+                        }
+                        break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        try {
+            t.setLanguage(Locale.SIMPLIFIED_CHINESE)
+        } catch (e: Exception) {
+        }
+    }
+
+    fun setVoice(voiceId: String) {
+        main.post {
+            preferredVoiceId = voiceId
+            val t = tts
+            if (t != null && ttsReady) {
+                applyPreferredVoice(t)
+            }
+        }
+    }
+
+    fun requestTtsVoices() {
+        main.post {
+            voicesRequested = true
+            if (ttsReady && tts != null) {
+                voicesRequested = false
+                emitVoices()
+                return@post
+            }
+            if (initInFlight) {
+                return@post
+            }
+            if (tts != null) {
+                // 初始化失败残留的引擎：先释放再重新创建
+                try {
+                    tts?.shutdown()
+                } catch (e: Exception) {
+                }
+                tts = null
+                ttsReady = false
+            }
+            ensureEngine()
         }
     }
 
@@ -817,6 +986,8 @@ object TtsNative {
             }
             tts = null
             ttsReady = false
+            initInFlight = false
+            voicesRequested = false
             // 不清 listener：页面重新注册 onTtsEvent 会同步替换（UTS 侧 eventListener 模块变量已更新），
             // 避免异步 post 的清空晚于新页注册把新回调抹掉
         }
@@ -869,6 +1040,10 @@ object TtsNative {
 
     private fun startBackground() {
         val ctx = appCtx ?: return
+        if (!notificationPermissionRequested) {
+            notificationPermissionRequested = true
+            requestNotificationPermission(ctx)
+        }
         if (backgroundActive) {
             TtsForegroundService.update(ctx, bookTitle, chapterTitle)
             return

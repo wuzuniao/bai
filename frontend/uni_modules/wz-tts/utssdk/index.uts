@@ -13,6 +13,8 @@
  *   stopTts()                       停止当前并清空队列
  *   releaseTts()                    停止并释放引擎
  *   getTtsState()                   返回状态串：status|currentId|rangeStart|rangeEnd|queueRemaining|stoppedAtMs|stopReason
+ *   requestTtsVoices()              请求当前端可用朗读音色（结果经 voices 事件回传，不发起播报）
+ *   setTtsVoice(voiceId)            设置朗读音色（空串=恢复默认；每次初始化引擎前同步）
  *
  * 事件串协议：
  *   ready
@@ -24,6 +26,7 @@
  *   drained
  *   nativeStop|reason|stoppedAtMs
  *   error|id|message
+ *   voices|payload              （requestTtsVoices 的查询结果：行以 \n 分隔，每行 id\t显示名称；无可用音色为空串）
  */
 let listener: ((event: string) => void) | null = null
 
@@ -57,4 +60,11 @@ export function releaseTts(): void {
 
 export function getTtsState(): string {
 	return 'idle||||0|0|unsupported'
+}
+
+export function requestTtsVoices(): void {
+	emit('voices|')
+}
+
+export function setTtsVoice(_voiceId: string): void {
 }

@@ -180,8 +180,8 @@
 	import { t } from '@/utils/i18n.uts'
 	import { analyzeDictionary, fetchDictionarySources } from '@/api/dictionary.uts'
 	import { parseAnalyzeData, parseSourcesData } from '@/utils/dictionaryParse.uts'
-	import { initTts, enqueue, stopTts } from '@/uni_modules/wz-tts'
-	import { subscribeTtsEvent, unsubscribeTtsEvent, TTS_ENQUEUE_STREAM } from '@/utils/ttsHub.uts'
+	import { enqueue, stopTts } from '@/uni_modules/wz-tts'
+	import { subscribeTtsEvent, unsubscribeTtsEvent, startTtsEngine, TTS_ENQUEUE_STREAM } from '@/utils/ttsHub.uts'
 	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX, rpxToPx, winBottomInset } from '@/utils/layout.uts'
 	import { buildExportImageFileName } from '@/utils/exportFile.uts'
 	import { getAccessToken } from '@/utils/request.uts'
@@ -831,7 +831,7 @@
 		dictSpeechId = id
 		dictPreparing.value = true
 		dictSpeaking.value = false
-		initTts(1.0, 1.0)
+		startTtsEngine()
 		// 短文本流式直读：首字出声快于整段合成落盘，且不占用缓存目录
 		enqueue(id, speech, '', TTS_ENQUEUE_STREAM)
 		// 兜底复位：个别环境语音引擎无任何回调时按字数上限自动收回播放态，避免按钮常亮

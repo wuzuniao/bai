@@ -40,6 +40,7 @@ function nowMs(): number {
 
 let listener: ((event: string) => void) | null = null
 let queue: TtsSegment[] = []
+let voiceId: string = ''
 let currentId: string = ''
 let currentUtterance: any = null
 let speaking: boolean = false
@@ -67,6 +68,78 @@ function emit(event: string): void {
 	}
 }
 
+function isZhVoiceLang(lang: string): boolean {
+	return lang.indexOf('zh') == 0 || lang.indexOf('cmn') == 0
+}
+
+function sanitizeVoiceField(s: string): string {
+	return s.replace(/\t/g, ' ').replace(/\r/g, ' ').replace(/\n/g, ' ')
+}
+
+/** 可用朗读音色编码：行以 \n 分隔，每行 id\t显示名称（voiceURI 作 id，缺失时回退名称） */
+function buildVoicesPayload(synth: any): string {
+	let voices: any[] = []
+	try {
+		const list = synth.getVoices()
+		if (list != null) {
+			voices = list as any[]
+		}
+	} catch (e) {
+		return ''
+	}
+	const ids: string[] = []
+	const labels: string[] = []
+	const langs: string[] = []
+	for (let i = 0; i < voices.length; i++) {
+		const v = voices[i]
+		if (v == null) {
+			continue
+		}
+		const lang = v.lang != null ? sanitizeVoiceField(`${v.lang}`) : ''
+		if (!isZhVoiceLang(lang)) {
+			continue
+		}
+		const name = v.name != null ? sanitizeVoiceField(`${v.name}`) : ''
+		const uri = v.voiceURI != null ? sanitizeVoiceField(`${v.voiceURI}`) : ''
+		const id = uri.length > 0 ? uri : name
+		if (id.length == 0) {
+			continue
+		}
+		let dup = false
+		for (let k = 0; k < ids.length; k++) {
+			if (ids[k] == id) {
+				dup = true
+				break
+			}
+		}
+		if (dup) {
+			continue
+		}
+		ids.push(id)
+		labels.push(name.length > 0 ? name : id)
+		langs.push(lang)
+	}
+	let out = ''
+	for (let i = 0; i < ids.length; i++) {
+		let label = labels[i]
+		let dupLabel = false
+		for (let k = 0; k < labels.length; k++) {
+			if (k != i && labels[k] == label) {
+				dupLabel = true
+				break
+			}
+		}
+		if (dupLabel && langs[i].length > 0) {
+			label = label + ' (' + langs[i] + ')'
+		}
+		if (out.length > 0) {
+			out += '\n'
+		}
+		out += ids[i] + '\t' + label
+	}
+	return out
+}
+
 function pickZhVoice(synth: any): any {
 	let voices: any[] = []
 	try {
@@ -77,18 +150,32 @@ function pickZhVoice(synth: any): any {
 	} catch (e) {
 		return null
 	}
+	const wanted = voiceId
+	let defaultZh: any = null
 	let fallback: any = null
 	for (let i = 0; i < voices.length; i++) {
 		const v = voices[i]
-		const lang = v != null && v.lang != null ? `${v.lang}` : ''
-		if (lang.indexOf('zh-CN') == 0 || lang.indexOf('zh_CN') == 0 || lang == 'zh') {
-			return v
+		if (v == null) {
+			continue
 		}
-		if (fallback == null && (lang.indexOf('zh') == 0 || lang.indexOf('cmn') == 0)) {
+		const lang = v.lang != null ? `${v.lang}` : ''
+		if (!isZhVoiceLang(lang)) {
+			continue
+		}
+		if (wanted.length > 0) {
+			const uri = v.voiceURI != null ? `${v.voiceURI}` : ''
+			if (uri == wanted) {
+				return v
+			}
+		}
+		if (defaultZh == null && (lang.indexOf('zh-CN') == 0 || lang.indexOf('zh_CN') == 0 || lang == 'zh')) {
+			defaultZh = v
+		}
+		if (fallback == null) {
 			fallback = v
 		}
 	}
-	return fallback
+	return defaultZh != null ? defaultZh : fallback
 }
 
 function finishDrained(): void {
@@ -351,4 +438,50 @@ export function releaseTts(): void {
 export function getTtsState(): string {
 	const remaining = queue.length + (currentId.length > 0 ? 1 : 0)
 	return status + '|' + currentId + '|' + rangeStart + '|' + rangeEnd + '|' + remaining + '|' + stoppedAtMs + '|' + stopReason
+}
+
+export function requestTtsVoices(): void {
+	const synth = synthOf()
+	if (synth == null) {
+		emit('voices|')
+		return
+	}
+	try {
+		synth.getVoices()
+	} catch (e) {
+	}
+	const initial = buildVoicesPayload(synth)
+	if (initial.length > 0) {
+		emit('voices|' + initial)
+		return
+	}
+	// 部分浏览器首次 getVoices() 返回空表、voiceschanged 异步补齐：等事件或超时兜底后回传一次
+	let settled = false
+	const finish = (): void => {
+		if (settled) {
+			return
+		}
+		settled = true
+		emit('voices|' + buildVoicesPayload(synth))
+	}
+	try {
+		const s = synth as any
+		if (typeof s.addEventListener == 'function') {
+			s.addEventListener('voiceschanged', (): void => {
+				finish()
+			})
+		} else {
+			synth.onvoiceschanged = (): void => {
+				finish()
+			}
+		}
+	} catch (e) {
+	}
+	setTimeout((): void => {
+		finish()
+	}, 1500)
+}
+
+export function setTtsVoice(voiceIdValue: string): void {
+	voiceId = voiceIdValue
 }

@@ -49,6 +49,14 @@ class TtsNative {
         shared.releaseEngine()
     }
 
+    static func requestVoices() {
+        shared.requestVoices()
+    }
+
+    static func setVoice(_ voiceId: String) {
+        shared.setVoice(voiceId)
+    }
+
     private final class Impl: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
 
         private struct Item {
@@ -81,6 +89,8 @@ class TtsNative {
         private var chapterTitle = ""
         private var rateValue = 1.0
         private var pitchValue = 1.0
+        /** 用户选定的朗读音色标识（空串=系统默认中文音色） */
+        private var preferredVoiceId = ""
         private var remoteConfigured = false
 
         private var audioPlayer: AVAudioPlayer?
@@ -218,9 +228,9 @@ class TtsNative {
             return dir
         }
 
-        /** 缓存键：文本 + 语速 + 音调（FNV-1a 64 位十六进制） */
+        /** 缓存键：文本 + 音色 + 语速 + 音调（FNV-1a 64 位十六进制） */
         private func cacheKey(_ text: String) -> String {
-            let input = "v1|\(rateValue)|\(pitchValue)|\(text)"
+            let input = "v2|\(preferredVoiceId)|\(rateValue)|\(pitchValue)|\(text)"
             var hash: UInt64 = 14695981039346656037
             for byte in input.utf8 {
                 hash ^= UInt64(byte)
@@ -310,7 +320,9 @@ class TtsNative {
 
         private func makeUtterance(_ text: String) -> AVSpeechUtterance {
             let utterance = AVSpeechUtterance(string: text)
-            if let voice = AVSpeechSynthesisVoice(language: "zh-CN") ?? AVSpeechSynthesisVoice(language: "zh-Hans-CN") {
+            if !preferredVoiceId.isEmpty, let picked = AVSpeechSynthesisVoice(identifier: preferredVoiceId) {
+                utterance.voice = picked
+            } else if let voice = AVSpeechSynthesisVoice(language: "zh-CN") ?? AVSpeechSynthesisVoice(language: "zh-Hans-CN") {
                 utterance.voice = voice
             }
             let baseRate = Float(AVSpeechUtteranceDefaultSpeechRate)
@@ -318,6 +330,57 @@ class TtsNative {
             utterance.pitchMultiplier = Float(pitchValue)
             utterance.volume = 1.0
             return utterance
+        }
+
+        private func sanitizeVoiceField(_ value: String) -> String {
+            return value
+                .replacingOccurrences(of: "\t", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+        }
+
+        private func buildVoicesPayload() -> String {
+            let all = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("zh") }
+            var entries: [(id: String, label: String, lang: String)] = []
+            var seen = Set<String>()
+            for v in all {
+                if seen.contains(v.identifier) {
+                    continue
+                }
+                seen.insert(v.identifier)
+                var label = sanitizeVoiceField(v.name)
+                if label.isEmpty {
+                    label = sanitizeVoiceField(v.language)
+                }
+                entries.append((v.identifier, label, sanitizeVoiceField(v.language)))
+            }
+            entries.sort { $0.label < $1.label }
+            var lines: [String] = []
+            for (idx, item) in entries.enumerated() {
+                var label = item.label
+                var dup = false
+                for (i, other) in entries.enumerated() {
+                    if i != idx && other.label == label {
+                        dup = true
+                        break
+                    }
+                }
+                if dup && !item.lang.isEmpty {
+                    label = "\(label) (\(item.lang))"
+                }
+                lines.append("\(item.id)\t\(label)")
+            }
+            return lines.joined(separator: "\n")
+        }
+
+        func requestVoices() {
+            let payload = buildVoicesPayload()
+            emit("voices|\(payload)")
+        }
+
+        func setVoice(_ voiceId: String) {
+            preferredVoiceId = voiceId
         }
 
         func enqueue(_ id: String, _ text: String, _ chapterTitleValue: String, _ mode: Double) {

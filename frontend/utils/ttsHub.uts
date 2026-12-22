@@ -10,12 +10,19 @@
  *   - 各订阅者自行按事件里的片段 id 过滤归属（不同业务 id 前缀不同即可互不干扰）；
  *   - enqueue 第 4 参模式口径在此唯一约定（缓存文件/流式直读），调用方勿散写字面量。
  */
-import { onTtsEvent } from '@/uni_modules/wz-tts'
+import { onTtsEvent, initTts, setTtsVoice } from '@/uni_modules/wz-tts'
+import { loadTtsVoiceId } from './readerTypes.uts'
 
 /** enqueue 模式：0=合成落盘缓存（听书，支持下一句预合成/后台/锁屏） */
 export const TTS_ENQUEUE_CACHE = 0
 /** enqueue 模式：1=流式直接播报（字头/喇叭等短文本，首字出声更快、不落缓存） */
 export const TTS_ENQUEUE_STREAM = 1
+
+/** 以当前端已选朗读音色启动/确保 TTS 引擎（听书/首页喇叭/字典字头共用的唯一初始化入口） */
+export function startTtsEngine() : void {
+	setTtsVoice(loadTtsVoiceId())
+	initTts(1.0, 1.0)
+}
 
 type TtsEventListener = (event: string) => void
 

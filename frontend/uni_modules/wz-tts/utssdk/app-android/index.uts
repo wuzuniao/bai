@@ -44,3 +44,11 @@ export function releaseTts(): void {
 export function getTtsState(): string {
 	return TtsNative.getState()
 }
+
+export function requestTtsVoices(): void {
+	TtsNative.requestTtsVoices()
+}
+
+export function setTtsVoice(voiceId: string): void {
+	TtsNative.setVoice(voiceId)
+}
