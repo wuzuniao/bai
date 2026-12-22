@@ -78,12 +78,13 @@
 
 				<!-- 公告管理已随「公告管理迁移 auth」（2026-10-02）下线：管理员经 auth 前端管理公告 -->
 
-				<!-- 朗读音色分组（仅支持朗读的端显示；独立成组，点击就就地展开可选音色，不进入子页） -->
-				<ListGroup v-if="ttsVoiceSupported" :disabled="false">
-					<ListCell :label="t('settings.ttsVoice')" tone="default" :bordered="false" :arrow="false" @select="toggleVoicePanel">
+				<!-- 笔记与朗读音色同组（笔记在上、朗读音色在下；音色行仅支持朗读的端显示，点击就地展开可选音色，不进入子页） -->
+				<ListGroup :disabled="false">
+					<ListCell :label="t('settings.notes')" tone="default" :bordered="ttsVoiceSupported" :arrow="true" @select="goNotes" />
+					<ListCell v-if="ttsVoiceSupported" :label="t('settings.ttsVoice')" tone="default" :bordered="false" :arrow="false" @select="toggleVoicePanel">
 						<text class="settings-page__voice-value">{{ currentVoiceLabel }}</text>
 					</ListCell>
-					<view v-if="voicePanelOpen" class="settings-page__voice-panel">
+					<view v-if="ttsVoiceSupported && voicePanelOpen" class="settings-page__voice-panel">
 						<view v-for="opt in voiceOptions" :key="opt.id" class="settings-page__voice-option" @click="selectVoice(opt)">
 							<text :class="opt.id == selectedVoiceId ? 'settings-page__voice-option-text settings-page__voice-option-text--on' : 'settings-page__voice-option-text'">{{ opt.label }}</text>
 							<view :class="opt.id == selectedVoiceId ? 'settings-page__voice-radio settings-page__voice-radio--on' : 'settings-page__voice-radio'"></view>
@@ -384,6 +385,16 @@
 
 	function goMemberPay() : void {
 		uni.navigateTo({ url: '/pages/user/member-pay' })
+	}
+
+	/** 笔记入口：进入阅读分包下的笔记子页（书架书籍形式展示有笔记的书籍） */
+	function goNotes() : void {
+		uni.navigateTo({
+			url: '/pages/reading/notes',
+			fail: () => {
+				uni.showToast({ title: t('common.jumpFail'), icon: 'none' })
+			}
+		})
 	}
 
 	function goHelp() : void {

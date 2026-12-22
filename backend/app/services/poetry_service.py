@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.poetry_identity import poem_book_id_for
+from app.core.poetry_identity import is_home_poem_book_id, poem_book_id_for
 from app.models.poetry import POEM_TABLE_CODES, POEM_TABLE_MODELS, PoemColumnsMixin
 from app.models.reading import ReadingNote
 
@@ -24,6 +24,16 @@ class PoetryService:
     _POOL_TTL_SECONDS = 300.0
     _pool_cache: dict[str, list[int]] = {}
     _pool_loaded_at: float = 0.0
+    # 虚拟书 id → 打包定位（表编号 << 40 | 行 id）反查索引：懒构建、进程内常驻
+    # （正文表数据静态，导入新数据后重启后端生效；避免每次按 id 反向解析重扫全部正文表）
+    _INDEX_ROW_BITS = 40
+    _INDEX_ROW_MASK = (1 << _INDEX_ROW_BITS) - 1
+    _TABLE_NAME_BY_CODE: dict[int, str] = {
+        code: name for name, code in POEM_TABLE_CODES.items()
+    }
+
+    def __init__(self) -> None:
+        self._book_id_index: dict[int, int] | None = None
 
     # 首页卡片版式分类（只影响展示，不落库）：诗体按句换行，流式按语义分片连续折行
     _VERSE_TABLES = {"poem_tangshi", "poem_songshi", "poem_shijing", "poem_chuci", "poem_yuefu"}
@@ -341,6 +351,85 @@ class PoetryService:
             punct = item.get("punct", "")
             lines.append({"chars": chars, "punct": str(punct) if punct is not None else ""})
         return lines
+
+    async def _ensure_book_id_index(self, db: AsyncSession) -> dict[int, int]:
+        """懒构建虚拟书 id → 打包定位反查索引（表编号 << 40 | 行 id；仅进程内缓存）"""
+        if self._book_id_index is not None:
+            return self._book_id_index
+        index: dict[int, int] = {}
+        for table_name, model in POEM_TABLE_MODELS.items():
+            code = POEM_TABLE_CODES[table_name]
+            rows = await db.execute(select(model.id, model.poem_key))
+            for row_id, poem_key in rows.fetchall():
+                index[poem_book_id_for(code, poem_key)] = (code << self._INDEX_ROW_BITS) | int(
+                    row_id
+                )
+        self._book_id_index = index
+        return index
+
+    async def poem_briefs_by_book_ids(
+        self, db: AsyncSession, book_ids: list[int]
+    ) -> dict[int, dict[str, str]]:
+        """按虚拟书 id 批量解析诗词展示信息（标题/作者/朝代；默认《无题》固定返回）。
+
+        找不到对应诗词的 id（历史 hash 或脏数据）不出现在结果中，由调用方兜底。
+        """
+        out: dict[int, dict[str, str]] = {}
+        pending: list[int] = []
+        for bid in book_ids:
+            if bid == 0:
+                out[0] = {"title": "无题", "author": "无足鸟", "dynasty": ""}
+            elif is_home_poem_book_id(bid):
+                pending.append(bid)
+        if not pending:
+            return out
+        index = await self._ensure_book_id_index(db)
+        groups: dict[str, list[tuple[int, int]]] = {}
+        for bid in pending:
+            packed = index.get(bid)
+            if packed is None:
+                continue
+            table_name = self._TABLE_NAME_BY_CODE.get(packed >> self._INDEX_ROW_BITS)
+            if table_name is None:
+                continue
+            groups.setdefault(table_name, []).append((bid, packed & self._INDEX_ROW_MASK))
+        for table_name, items in groups.items():
+            model = POEM_TABLE_MODELS[table_name]
+            row_to_bid = {row_id: bid for bid, row_id in items}
+            result = await db.execute(
+                select(model.id, model.title, model.author_name, model.dynasty).where(
+                    model.id.in_(list(row_to_bid.keys()))
+                )
+            )
+            for row_id, title, author_name, dynasty in result.fetchall():
+                bid = row_to_bid.get(int(row_id))
+                if bid is not None:
+                    out[bid] = {
+                        "title": title or "无题",
+                        "author": author_name or "",
+                        "dynasty": dynasty or "",
+                    }
+        return out
+
+    async def poem_by_book_id(self, db: AsyncSession, book_id: int) -> dict[str, Any] | None:
+        """按虚拟书 id 还原首页诗词完整数据（0 为内置《无题》无正文表行，返回 None）"""
+        if book_id == 0:
+            return None
+        index = await self._ensure_book_id_index(db)
+        packed = index.get(book_id)
+        if packed is None:
+            return None
+        table_name = self._TABLE_NAME_BY_CODE.get(packed >> self._INDEX_ROW_BITS)
+        if table_name is None:
+            return None
+        model = POEM_TABLE_MODELS[table_name]
+        result = await db.execute(
+            select(model).where(model.id == (packed & self._INDEX_ROW_MASK))
+        )
+        poem = result.scalar_one_or_none()
+        if poem is None:
+            return None
+        return self._serialize_poem(table_name, poem)
 
     async def migrate_poem_key_notes(
         self,

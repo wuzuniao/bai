@@ -89,6 +89,13 @@
 						"navigationStyle": "custom",
 						"navigationBarTitleText": "阅读时间统计 - 无足鸟古诗词"
 					}
+				},
+				{
+					"path": "notes",
+					"style": {
+						"navigationStyle": "custom",
+						"navigationBarTitleText": "笔记 - 无足鸟古诗词"
+					}
 				}
 			]
 		},

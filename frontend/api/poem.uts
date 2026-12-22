@@ -1,10 +1,16 @@
 /**
  * 首页诗词接口（公共只读，不依赖登录态）
  * GET /api/v1/poems/random：表间均等 + 表内等概率随机返回一首诗词
+ * GET /api/v1/poems/by-book/{book_id}：按虚拟书 id 取回诗词（笔记页点击虚拟书卡片回首页展示）
  */
 import type { ApiResponse } from '@/utils/requestDefs.ts'
 import { request, apiOpts } from '@/utils/request.uts'
 
 export function fetchRandomPoem() : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/poems/random', 'GET', null, 15000, false))
+}
+
+/** 按虚拟书 id 取回首页诗词（返回结构与 random 一致；id=0 内置《无题》由前端展示不请求） */
+export function fetchPoemByBookId(bookId: number) : Promise<ApiResponse> {
+	return request(apiOpts('/api/v1/poems/by-book/' + bookId, 'GET', null, 15000, false))
 }

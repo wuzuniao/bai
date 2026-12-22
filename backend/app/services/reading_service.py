@@ -14,13 +14,17 @@ from datetime import time as dtime
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.auth_client import auth_client
 from ..core.exceptions import BusinessError
-from ..core.poetry_identity import is_home_poem_book_id
+from ..core.poetry_identity import (
+    HOME_POEM_BOOK_BASE,
+    HOME_POEM_BOOK_END,
+    is_home_poem_book_id,
+)
 from ..models import (
     ReadingBookmark,
     ReadingDailyStat,
@@ -41,6 +45,7 @@ from ..schemas.reading import (
 )
 from ..utils.logger import logger
 from ..utils.timezone import TimezoneUtil
+from .poetry_service import poetry_service
 
 
 class ReadingService:
@@ -368,6 +373,53 @@ class ReadingService:
             "underlines": underlines,
             "thoughts": [ReadingService.thought_to_dict(n) for n in thoughts],
         }
+
+    async def notes_summary(self, db: AsyncSession, user_id: int) -> list[dict[str, Any]]:
+        """按书籍汇总划线与想法条数（笔记子页列表用：单次分组查询，无 N+1）。
+
+        覆盖归属当前用户 user_books 的书籍与首页诗词虚拟书（《无题》0 及随机诗保留区间）；
+        虚拟书条目附带 virtual=True 及诗词展示信息（标题/作者/朝代），供笔记页卡片渲染。
+        """
+        owned = select(UserBook.id).where(UserBook.user_id == user_id)
+        virtual_range = and_(
+            ReadingNote.book_id >= HOME_POEM_BOOK_BASE,
+            ReadingNote.book_id < HOME_POEM_BOOK_END,
+        )
+        result = await db.execute(
+            select(ReadingNote.book_id, ReadingNote.note_type, func.count())
+            .where(
+                ReadingNote.user_id == user_id,
+                or_(
+                    ReadingNote.book_id.in_(owned),
+                    ReadingNote.book_id == self.VIRTUAL_BOOK_ID,
+                    virtual_range,
+                ),
+            )
+            .group_by(ReadingNote.book_id, ReadingNote.note_type)
+            .order_by(ReadingNote.book_id.asc())
+        )
+        summary: dict[int, dict[str, Any]] = {}
+        for book_id, note_type, count in result.fetchall():
+            item = summary.setdefault(
+                int(book_id), {"book_id": int(book_id), "underlines": 0, "thoughts": 0}
+            )
+            if int(note_type) == self.NOTE_TYPE_THOUGHT:
+                item["thoughts"] = int(count)
+            else:
+                item["underlines"] = int(count)
+        virtual_ids = [
+            int(bid)
+            for bid in summary
+            if int(bid) == self.VIRTUAL_BOOK_ID or is_home_poem_book_id(int(bid))
+        ]
+        if virtual_ids:
+            briefs = await poetry_service.poem_briefs_by_book_ids(db, virtual_ids)
+            for bid in virtual_ids:
+                summary[bid]["virtual"] = True
+                meta = briefs.get(bid)
+                if meta is not None:
+                    summary[bid].update(meta)
+        return list(summary.values())
 
     async def upsert_underline(
         self, db: AsyncSession, user_id: int, book_id: int, data: UnderlineUpsert

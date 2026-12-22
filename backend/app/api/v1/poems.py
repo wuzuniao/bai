@@ -19,3 +19,12 @@ async def random_poem(db: AsyncSession = Depends(get_db)) -> dict:
     if result is None:
         raise HTTPException(status_code=404, detail="暂无诗词")
     return response_service.ok(result)
+
+
+@router.get("/by-book/{book_id}")
+async def poem_by_book(book_id: int, db: AsyncSession = Depends(get_db)) -> dict:
+    """按虚拟书 id 取回首页诗词（笔记页点击虚拟书卡片回首页展示用；0 为内置《无题》不落表）。"""
+    result = await svc.poem_by_book_id(db, book_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="诗词不存在")
+    return response_service.ok(result)

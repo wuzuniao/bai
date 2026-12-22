@@ -59,6 +59,11 @@ export function deleteBook(bookId: number) : Promise<ApiResponse> {
 
 // ==================== 划线与想法 ====================
 
+/** 当前用户各书架书籍的划线与想法条数汇总（data.list: [{book_id, underlines, thoughts}]；笔记子页用） */
+export function fetchNotesSummary() : Promise<ApiResponse> {
+	return request(apiOpts('/api/v1/books/notes/summary', 'GET', null))
+}
+
 /** 书籍的划线与想法列表（data: {underlines, thoughts}） */
 export function fetchBookNotes(bookId: number) : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/books/' + bookId + '/notes', 'GET', null))

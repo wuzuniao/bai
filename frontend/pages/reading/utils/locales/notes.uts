@@ -1,0 +1,29 @@
+/**
+ * 笔记页词典段（pages/reading/notes.uvue）
+ * 模块载入时注册进 i18n 全局词典；notes.uvue 引入本文件即完成注册。
+ */
+import { registerDict } from '@/utils/i18n'
+
+const zh = new Map<string, string>([
+	['notes.title', '笔记'],
+	['notes.shareTitle', '笔记'],
+	['notes.desc', '查看记了划线或想法的书籍，卡片下方显示对应笔记数量；长按卡片可拖动排序'],
+	['notes.editHint', '按住卡片拖动排序'],
+	['notes.empty', '暂无笔记，阅读时划线或写想法会显示在这里'],
+	['notes.counts', '想法 {0} · 划线 {1}'],
+	['notes.virtualFormat', '诗词'],
+	['notes.virtualFallbackTitle', '古诗词']
+])
+
+const en = new Map<string, string>([
+	['notes.title', 'Notes'],
+	['notes.shareTitle', 'Notes'],
+	['notes.desc', 'Books with underlines or thoughts, with note counts below each card; hold a card to reorder'],
+	['notes.editHint', 'Hold and drag cards to reorder'],
+	['notes.empty', 'No notes yet — underline or add thoughts while reading'],
+	['notes.counts', '{0} thoughts · {1} underlines'],
+	['notes.virtualFormat', 'Poem'],
+	['notes.virtualFallbackTitle', 'Classical Poetry']
+])
+
+registerDict(zh, en)

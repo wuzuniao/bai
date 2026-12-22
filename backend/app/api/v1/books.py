@@ -64,6 +64,15 @@ async def update_order(
     return response_service.ok({"updated": updated})
 
 
+@router.get("/notes/summary")
+async def notes_summary(
+    user_id: int = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """当前用户各书架书籍的划线与想法条数汇总（笔记子页列表用）"""
+    return response_service.ok({"list": await svc.notes_summary(db, user_id)})
+
+
 @router.get("/{book_id}")
 async def get_book(
     book_id: int,

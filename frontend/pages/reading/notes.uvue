@@ -1,0 +1,972 @@
+<template>
+	<view class="page">
+		<view class="design-canvas" :style="canvasStyle">
+			<scroll-view class="scroll" :direction="dragIndex >= 0 ? 'none' : 'vertical'" :show-scrollbar="false">
+				<!-- 子页共用返回键 + 页头（与 PageShell 同版式：返回键随内容滚动，页头标题「笔记」+ 说明） -->
+				<BackButton />
+				<view class="notes-header" :style="'padding-top:' + mainTop + 'px'">
+					<PageHeader :title="t('notes.title')" :desc="t('notes.desc')" />
+				</view>
+				<!-- 主内容：编辑模式工具行（长按卡片唤醒，仅编辑态显示）+ 书架三列网格（仅显示有笔记的书籍） -->
+				<view class="notes-main">
+					<view v-if="editMode" class="notes-toolbar">
+						<view class="notes-toolbar-left">
+							<text class="notes-toolbar-hint">{{ t('notes.editHint') }}</text>
+						</view>
+						<view class="notes-edit-btn" @click="finishEdit">
+							<text class="notes-edit-btn-text">{{ t('bookshelf.finish') }}</text>
+						</view>
+					</view>
+					<!-- 书籍网格（3 列，与书架页同款卡片；编辑模式可按住拖拽调序，无选中删除） -->
+					<view class="shelf-grid">
+						<view v-for="(row, ri) in shelfRows" :key="ri" class="shelf-row" :class="ri > 0 ? 'shelf-row-gap' : ''">
+							<view
+								v-for="(book, bi) in row"
+								:key="book.id"
+								class="book-item"
+								:class="cardClass(ri * 3 + bi)"
+								:id="'note-card-' + (ri * 3 + bi)"
+								:style="cardStyle(ri * 3 + bi)"
+								@click="onCardTap(book)"
+								@longpress="onCardLongPress(book)"
+								@touchstart="onCardTouchStart($event, ri * 3 + bi)"
+								@touchmove="onCardTouchMove($event, ri * 3 + bi)"
+								@touchend="onCardTouchEnd"
+							>
+								<!-- 书籍封面（与书架页完全一致：白卡 / 深灰卡 + 状态角标） -->
+								<view class="cover-wrap">
+									<view v-if="shelfStyle == 'plain'" class="cover-plain">
+										<text class="cover-plain-title">{{ book.title }}</text>
+										<text class="cover-plain-format">{{ book.format }}</text>
+									</view>
+									<view v-else class="cover-photo">
+										<text class="cover-photo-format">{{ book.format }}</text>
+										<view class="cover-info">
+											<text class="cover-title">{{ book.title }}</text>
+											<text class="cover-author">{{ book.author }}</text>
+										</view>
+									</view>
+									<view v-if="badgeOf(book) != ''" class="cloud-badge" :class="shelfStyle == 'plain' ? 'cloud-badge-plain' : 'cloud-badge-photo'">
+										<text class="cloud-badge-text" :class="shelfStyle == 'plain' ? 'cloud-badge-text-plain' : 'cloud-badge-text-photo'">{{ badgeOf(book) == 'local' ? t('bookshelf.local') : t('bookshelf.cloud') }}</text>
+									</view>
+								</view>
+								<!-- 书名与笔记条数（想法 / 划线） -->
+								<view class="book-text">
+									<text class="book-title">{{ book.title }}</text>
+									<text class="book-meta">{{ metaOf(book) }}</text>
+								</view>
+							</view>
+						</view>
+					</view>
+					<!-- 空态：没有任何带笔记的书籍 -->
+					<view v-if="loaded && noteBooks.length == 0" class="notes-empty">
+						<text class="notes-empty-text">{{ t('notes.empty') }}</text>
+					</view>
+				</view>
+			</scroll-view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	/**
+	 * 笔记子页（pages/reading/notes.uvue）
+	 * --------------------------------------------------------------------------
+	 * 入口：设置页与朗读音色同组的「笔记」行。内容使用书架页书籍卡片形式（同款三列网格、
+	 * 白卡/深灰卡样式与状态角标），展示有划线或想法笔记的书籍（含首页诗词虚拟书：默认
+	 * 《无题》与随机诗），卡片下方显示想法/划线条数。
+	 * 虚拟书：卡片排在实体书籍之后，点击后写入首页展示请求并回首页展示对应诗词
+	 * （0=内置《无题》，其余=后端 poem_book_id）；点击不进入阅读页。
+	 * 笔记条数：登录后以云端汇总接口（GET /api/v1/books/notes/summary）为准，未登录或请求
+	 * 失败回退本地缓存分项计数（云端为真源、本地仅缓存，与阅读数据层口径一致）。
+	 * 编辑模式：长按实体书籍卡片唤醒（页面不固定显示编辑入口，编辑态右上角显示「完成」），
+	 * 同书架页拖拽调序交互（拖拽落定写回完整书架手动顺序并静默同步云端；保留非笔记
+	 * 书籍相对次序）；虚拟书不可拖拽，始终固定在实体书籍之后；按产品要求不实现选中删除。
+	 * 不直接套 PageShell：拖拽期间需把滚动容器 direction 置 none（与书架页同口径），
+	 * 页头区按 PageShell 同版式直接复用 BackButton + PageHeader。
+	 */
+	import BackButton from '@/components/common/BackButton.uvue'
+	import PageHeader from '@/components/common/PageHeader.uvue'
+	import { t, tf } from '@/utils/i18n.uts'
+	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
+	import { loadBooks, saveBooks, syncBookOrder, fetchBooksFromCloud, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
+	import { ensureBookLocal } from '@/pages/reading/utils/cloudsync.uts'
+	import { loadBookshelfStyle, countCachedNoteCounts, listCachedHomePoemBookIds } from '@/utils/readerTypes.uts'
+	import { loadVirtualPoemMeta, markHomePoemBook } from '@/utils/homePoemTrigger.uts'
+	import { goRootTab, TAB_ROUTE_HOME } from '@/utils/rootnav.uts'
+	import { fetchNotesSummary } from '@/api/reading.uts'
+	import { hasAccessToken } from '@/utils/request.uts'
+	import { hasMembershipRole, useUserStore } from '@/stores/user.uts'
+	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics, rpxToPx } from '@/utils/layout.uts'
+	// 词典注册（笔记页文案 + 复用的书架页文案段）
+	import '@/pages/reading/utils/locales/notes.uts'
+	import '@/pages/reading/utils/locales/bookshelf.uts'
+
+	const userStore = useUserStore()
+
+	/** 多屏设计画布：窗口宽超设计宽时整页等比缩放 */
+	const canvasStyle = computed(() : string => canvasStyleOf())
+	initWindowMetrics()
+
+	/** 页头距返回键下方留白（px）：非 Web 与 PageShell 同口径 12px，Web 无返回键 32px */
+	const mainTop = ref(12)
+	// #ifdef WEB
+	mainTop.value = 32
+	// #endif
+
+	/** 单本书的笔记条数（想法/划线分项；virtual=true 为首页诗词虚拟书，title/author 为诗词展示信息） */
+	type BookNoteStat = {
+		bookId: number
+		thoughts: number
+		underlines: number
+		virtual: boolean
+		title: string
+		author: string
+	}
+
+	/** 笔记页卡片显示项（实体书来自书架列表，虚拟书来自首页诗词；id 为云端书籍 id 或虚拟书 id） */
+	type NoteBookItem = {
+		id: number
+		title: string
+		author: string
+		format: string
+		path: string
+		virtual: boolean
+	}
+
+	/** 完整书架列表（顺序即云端手动排序结果；笔记页按存在笔记的书籍过滤展示） */
+	const books = ref<LocalBook[]>([])
+
+	/** 本地缓存分项统计（未登录/云端失败兜底） */
+	const localStats = ref<BookNoteStat[]>([])
+
+	/** 云端汇总分项统计（登录后拉取成功时以云端为准） */
+	const cloudStats = ref<BookNoteStat[]>([])
+
+	/** 云端汇总是否已成功拉取（false 时 statOf 回退本地缓存） */
+	const cloudReady = ref(false)
+
+	/** 首次数据加载完成标记（避免加载前闪现空态） */
+	const loaded = ref(false)
+
+	/** 书架卡片样式（白卡 / 深灰卡），与书架页共用偏好 */
+	const shelfStyle = ref('plain')
+
+	/** 编辑模式：可拖拽排序（无选中删除） */
+	const editMode = ref(false)
+
+	/** 云端同步入口可见性（与书架页口径一致：黑铁及以上会员含管理员，仅用于缺正文时的云端下载判断） */
+	const isSyncMember = computed((): boolean => {
+		return hasMembershipRole(userStore.userInfo)
+	})
+
+	/** 取某本书的笔记统计：云端汇总就绪且为云端/虚拟书（id>=0）时以云端为准，否则回退本地缓存（含离线负数 id 书） */
+	function statOf(bookId : number) : BookNoteStat | null {
+		if (cloudReady.value && bookId >= 0) {
+			const list = cloudStats.value
+			for (let i = 0; i < list.length; i++) {
+				if (list[i].bookId == bookId) {
+					return list[i]
+				}
+			}
+			return null
+		}
+		const list = localStats.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].bookId == bookId) {
+				return list[i]
+			}
+		}
+		return null
+	}
+
+	/** 指定书籍是否记过笔记（想法或划线至少一条） */
+	function hasNotes(bookId : number) : boolean {
+		const s = statOf(bookId)
+		return s != null && (s.thoughts > 0 || s.underlines > 0)
+	}
+
+	/** 有笔记的实体书籍卡片（保持书架手动顺序） */
+	const realBooks = computed<NoteBookItem[]>(() : NoteBookItem[] => {
+		const out : NoteBookItem[] = []
+		const all = books.value
+		for (let i = 0; i < all.length; i++) {
+			const b = all[i]
+			if (!hasNotes(b.id)) {
+				continue
+			}
+			out.push({
+				id: b.id,
+				title: b.title,
+				author: b.author,
+				format: b.format,
+				path: b.path,
+				virtual: false
+			} as NoteBookItem)
+		}
+		return out
+	})
+
+	/** 有笔记的首页诗词虚拟书卡片（默认《无题》在前，其后按 id 升序；元信息优先云端，缺失回退本地缓存） */
+	const virtualBooks = computed<NoteBookItem[]>(() : NoteBookItem[] => {
+		const out : NoteBookItem[] = []
+		const source = cloudReady.value ? cloudStats.value : localStats.value
+		const poemFormat = t('notes.virtualFormat')
+		const fallbackTitle = t('notes.virtualFallbackTitle')
+		for (let i = 0; i < source.length; i++) {
+			const s = source[i]
+			if (!s.virtual || (s.thoughts <= 0 && s.underlines <= 0)) {
+				continue
+			}
+			let title = s.title
+			let author = s.author
+			if (title.length == 0) {
+				const meta = loadVirtualPoemMeta(s.bookId)
+				if (meta != null) {
+					title = meta.title
+					author = meta.author
+				}
+			}
+			if (title.length == 0) {
+				title = fallbackTitle
+			}
+			out.push({
+				id: s.bookId,
+				title: title,
+				author: author,
+				format: poemFormat,
+				path: '',
+				virtual: true
+			} as NoteBookItem)
+		}
+		return out
+	})
+
+	/** 笔记页展示列表：实体书籍在前（可拖拽排序），虚拟书固定在后 */
+	const noteBooks = computed<NoteBookItem[]>(() : NoteBookItem[] => {
+		const list : NoteBookItem[] = []
+		const reals = realBooks.value
+		for (let i = 0; i < reals.length; i++) {
+			list.push(reals[i])
+		}
+		const virtuals = virtualBooks.value
+		for (let i = 0; i < virtuals.length; i++) {
+			list.push(virtuals[i])
+		}
+		return list
+	})
+
+	/** 网格分行（每行 3 本，与书架页同口径） */
+	const shelfRows = computed<NoteBookItem[][]>(() : NoteBookItem[][] => {
+		const rows : NoteBookItem[][] = []
+		const list = noteBooks.value
+		const n = list.length
+		for (let r = 0; r < Math.ceil(n / 3); r++) {
+			rows.push(list.slice(r * 3, Math.min(n, r * 3 + 3)))
+		}
+		return rows
+	})
+
+	/** 卡片下方元信息：想法与划线条数（替代书架页阅读进度） */
+	function metaOf(book : NoteBookItem) : string {
+		const s = statOf(book.id)
+		const thoughts = s == null ? 0 : s.thoughts
+		const underlines = s == null ? 0 : s.underlines
+		return tf('notes.counts', [thoughts.toString(), underlines.toString()])
+	}
+
+	/** 卡片状态角标（''=无 / 'local'=仅本地 / 'cloud'=仅云端，与书架页一致；虚拟书不显示角标） */
+	function badgeOf(book : NoteBookItem) : string {
+		if (book.virtual) {
+			return ''
+		}
+		if (book.id > 0) {
+			return book.path.length == 0 ? 'cloud' : ''
+		}
+		return book.path.length > 0 ? 'local' : ''
+	}
+
+	/** 重新计算本地缓存分项统计（实体书 + 本地缓存中记过笔记的首页诗词虚拟书） */
+	function refreshLocalStats() : void {
+		const list : BookNoteStat[] = []
+		const all = books.value
+		for (let i = 0; i < all.length; i++) {
+			const c = countCachedNoteCounts(all[i].id)
+			if (c.thoughts > 0 || c.underlines > 0) {
+				list.push({
+					bookId: all[i].id,
+					thoughts: c.thoughts,
+					underlines: c.underlines,
+					virtual: false,
+					title: '',
+					author: ''
+				} as BookNoteStat)
+			}
+		}
+		const virtualIds = listCachedHomePoemBookIds()
+		for (let i = 0; i < virtualIds.length; i++) {
+			const vid = virtualIds[i]
+			const c = countCachedNoteCounts(vid)
+			if (c.thoughts > 0 || c.underlines > 0) {
+				list.push({
+					bookId: vid,
+					thoughts: c.thoughts,
+					underlines: c.underlines,
+					virtual: true,
+					title: '',
+					author: ''
+				} as BookNoteStat)
+			}
+		}
+		localStats.value = list
+	}
+
+	/** 同步渲染本地缓存（先展示后刷新，避免网络等待白屏） */
+	function loadLocal() : void {
+		books.value = loadBooks()
+		shelfStyle.value = loadBookshelfStyle()
+		refreshLocalStats()
+	}
+
+	/** 云端汇总拉取（登录态）：成功以云端为准覆盖统计；未登录/失败回退本地缓存 */
+	async function refreshCloudStats() : Promise<void> {
+		cloudReady.value = false
+		cloudStats.value = []
+		if (!hasAccessToken()) {
+			return
+		}
+		try {
+			const res = await fetchNotesSummary()
+			if (res.code == 0 && res.data != null) {
+				const arr = res.data!.getArray('list')
+				const list : BookNoteStat[] = []
+				if (arr != null) {
+					for (let i = 0; i < arr.length; i++) {
+						const o = arr[i] as UTSJSONObject
+						const id = o.getNumber('book_id')
+						if (id != null) {
+							list.push({
+								bookId: id,
+								thoughts: o.getNumber('thoughts') ?? 0,
+								underlines: o.getNumber('underlines') ?? 0,
+								virtual: o.getBoolean('virtual') == true,
+								title: o.getString('title') ?? '',
+								author: o.getString('author') ?? ''
+							} as BookNoteStat)
+						}
+					}
+				}
+				cloudStats.value = list
+				cloudReady.value = true
+			}
+		} catch (e) {
+			// 云端汇总失败：保留本地缓存统计兜底，下次进入再试
+		}
+	}
+
+	/** 云端刷新（onShow 每次执行）：本地缓存先展示 → 云端书籍与笔记汇总覆盖 → 重渲染 */
+	async function refreshNotes() : Promise<void> {
+		loadLocal()
+		try {
+			books.value = await fetchBooksFromCloud()
+			shelfStyle.value = loadBookshelfStyle()
+			refreshLocalStats()
+			await refreshCloudStats()
+		} catch (e) {
+			// 云端刷新异常：保留本地缓存展示
+		}
+		loaded.value = true
+	}
+
+	/** ===== 编辑模式（仅拖拽排序，交互与书架页拖拽落定一致） ===== */
+
+	/** 拖拽中的卡片在网格中的索引；-1 为未拖拽 */
+	const dragIndex = ref(-1)
+
+	/** 拖拽位移（px，相对卡片当前布局位） */
+	const dragX = ref(0)
+
+	const dragY = ref(0)
+
+	/** 触摸是否已判定为拖动（区分点击打开书籍；拖后拦截误触 click） */
+	let dragMoved = false
+
+	let dragStartClientX = 0
+
+	let dragStartClientY = 0
+
+	/** 拖拽起始格位（起始列/行）：浮动卡片位移按相对新格位的偏移换算，跨列跨行拖动均精确跟手 */
+	let dragStartCol = 0
+
+	let dragStartRow = 0
+
+	/** 拖拽卡片的初始布局位（视口坐标，touchstart 时经 SelectorQuery 异步取得） */
+	let dragOriginX = 0
+
+	let dragOriginY = 0
+
+	/** 布局基准是否已就位（rect 异步回调返回前不响应拖动） */
+	let dragOriginReady = false
+
+	function enterEdit() : void {
+		if (editMode.value) {
+			return
+		}
+		editMode.value = true
+		dragMoved = false
+	}
+
+	function finishEdit() : void {
+		editMode.value = false
+		dragMoved = false
+		dragIndex.value = -1
+		dragX.value = 0
+		dragY.value = 0
+		saveBooks(books.value)
+	}
+
+	/** 卡片动态 class：仅拖拽中的卡片置顶加影 */
+	function cardClass(gi : number) : string {
+		if (dragIndex.value == gi) {
+			return 'book-item-dragging'
+		}
+		return ''
+	}
+
+	/** 拖拽卡片的位移内联样式（px） */
+	function cardStyle(gi : number) : string {
+		if (dragIndex.value != gi) {
+			return ''
+		}
+		return 'transform:translate(' + dragX.value + 'px,' + dragY.value + 'px)'
+	}
+
+	function onCardTouchStart(e : any, gi : number) : void {
+		// vdom 模板 $event 为 Any（项目规范 3.4），内部断言为触摸事件
+		const te = e as UniTouchEvent
+		if (!editMode.value || dragIndex.value != -1 || te.touches.length == 0) {
+			return
+		}
+		const display = noteBooks.value
+		if (gi >= display.length || display[gi].virtual) {
+			return
+		}
+		dragMoved = false
+		dragOriginReady = false
+		dragStartClientX = te.touches[0].clientX
+		dragStartClientY = te.touches[0].clientY
+		dragStartCol = gi % 3
+		dragStartRow = Math.floor(gi / 3)
+		dragIndex.value = gi
+		dragX.value = 0
+		dragY.value = 0
+		// 异步取卡片当前布局位置作为拖拽基准
+		uni.createSelectorQuery().select('#note-card-' + gi).boundingClientRect((res : any) : void => {
+			const rect = res == null ? null : (res as NodeInfo | null)
+			if (rect != null && dragIndex.value == gi) {
+				dragOriginX = rect.left ?? 0
+				dragOriginY = rect.top ?? 0
+				dragOriginReady = true
+			}
+		}).exec()
+	}
+
+	function onCardTouchMove(e : any, gi : number) : void {
+		const te = e as UniTouchEvent
+		if (dragIndex.value != gi || te.touches.length == 0 || !dragOriginReady) {
+			return
+		}
+		const rawDx = te.touches[0].clientX - dragStartClientX
+		const rawDy = te.touches[0].clientY - dragStartClientY
+		if (!dragMoved && Math.abs(rawDx) + Math.abs(rawDy) <= 6) {
+			return
+		}
+		dragMoved = true
+		// 网格几何与书架页同源（px）：卡宽 206 / 卡高 360（封面 285 + 文字 75）/ 列距 28 / 行距 38 / 内容左缘 38（rpx）
+		const cellW = rpxToPx(206)
+		const cellH = rpxToPx(360)
+		const gapX = rpxToPx(28)
+		const gapY = rpxToPx(38)
+		const pitchX = cellW + gapX
+		const pitchY = cellH + gapY
+		const display = noteBooks.value
+		// 仅实体书籍参与拖拽排序（虚拟书固定在实体书之后，占位不参与目标计算）
+		let realCount = 0
+		for (let i = 0; i < display.length; i++) {
+			if (!display[i].virtual) {
+				realCount++
+			}
+		}
+		if (realCount == 0) {
+			return
+		}
+		const realRowCount = Math.ceil(realCount / 3)
+		// 浮动卡片左上角 = 起始布局位 + 手指位移（与重排无关），据此计算目标格位，实时重排让位
+		const gridTop = dragOriginY - dragStartRow * pitchY
+		const col = Math.max(0, Math.min(2, Math.round((dragOriginX + rawDx - rpxToPx(38)) / pitchX)))
+		const row = Math.max(0, Math.min(realRowCount - 1, Math.round((dragOriginY + rawDy - gridTop) / pitchY)))
+		const target = Math.max(0, Math.min(realCount - 1, row * 3 + col))
+		const cur = dragIndex.value
+		if (target != cur) {
+			// 完整书架顺序为真源：把被拖书移到目标书前/后（其余非笔记书保持原相对顺序），
+			// 笔记页视图与书架页手动顺序随之同步变化，落定后统一持久化与云端跟随
+			const dragged = display[cur]
+			const targetBook = display[target]
+			const full = books.value
+			let fromFull = 0
+			for (let i = 0; i < full.length; i++) {
+				if (full[i].id == dragged.id) {
+					fromFull = i
+					break
+				}
+			}
+			full.splice(fromFull, 1)
+			let targetFull = 0
+			for (let i = 0; i < full.length; i++) {
+				if (full[i].id == targetBook.id) {
+					targetFull = i
+					break
+				}
+			}
+			full.splice(target > cur ? targetFull + 1 : targetFull, 0, dragged)
+			dragIndex.value = target
+		}
+		// 卡片位移按「当前所在格位」扣掉重排带来的格位偏移，保持浮动卡片始终跟手
+		const curCol = dragIndex.value % 3
+		const curRow = Math.floor(dragIndex.value / 3)
+		dragX.value = rawDx - (curCol - dragStartCol) * pitchX
+		dragY.value = rawDy - (curRow - dragStartRow) * pitchY
+	}
+
+	function onCardTouchEnd() : void {
+		if (dragIndex.value == -1) {
+			return
+		}
+		dragIndex.value = -1
+		dragX.value = 0
+		dragY.value = 0
+		if (dragMoved) {
+			// 与书架页拖拽落定同口径：本地保存 + 云端手动顺序静默同步
+			saveBooks(books.value)
+			syncBookOrder(books.value)
+		}
+	}
+
+	/** 长按实体书籍卡片：唤醒编辑模式（虚拟书固定排在末尾、不可拖拽，不触发编辑） */
+	function onCardLongPress(book : NoteBookItem) : void {
+		if (editMode.value || book.virtual) {
+			return
+		}
+		enterEdit()
+	}
+
+	/** ===== 点击书籍进入阅读（与书架页 openBook 同口径） ===== */
+
+	// #ifdef MP-WEIXIN
+	/** 微信端 PDF 粗略时长统计（文档查看器返回触发笔记页 onShow 时结算） */
+	const pdfExternalClock = createReadingClock('pdf')
+	/** 正在微信文档查看器中阅读的书籍 id（0=无） */
+	let pdfExternalBookId = 0
+
+	/** 微信端 PDF：调起微信原生文档查看器；无法获取页码进度，只记最近阅读与粗略时长 */
+	function openPdfExternal(book : LocalBook) : void {
+		if (book.path.length == 0) {
+			uni.showToast({ title: t('bookshelf.fileMissing'), icon: 'none', duration: 2500 })
+			return
+		}
+		wx.openDocument({
+			filePath: book.path,
+			fileType: 'pdf',
+			showMenu: false,
+			success: () => {
+				updateBookReading(book.id, -1)
+				pdfExternalBookId = book.id
+				pdfExternalClock.onShown()
+				pdfExternalClock.onActive(book.id)
+			},
+			fail: () => {
+				uni.showToast({ title: t('bookshelf.pdfOpenFail'), icon: 'none', duration: 2500 })
+			}
+		})
+	}
+	// #endif
+
+	/** 点击书籍进入阅读：本设备无正文时先尝试从云端下载（会员），失败提示；其余按格式分端进入对应阅读页 */
+	async function openBook(book : LocalBook) : Promise<void> {
+		if (book.path.length == 0) {
+			if (userStore.userInfo == null || !isSyncMember.value) {
+				uni.showToast({ title: t('bookshelf.fileMissing'), icon: 'none', duration: 2500 })
+				return
+			}
+			uni.showLoading({ title: t('bookshelf.cloudDownloading') })
+			const state = await ensureBookLocal(book)
+			uni.hideLoading()
+			if (state != 'ok') {
+				const toast = state == 'missing' ? t('bookshelf.cloudBookMissing') : t('bookshelf.cloudDownloadFail')
+				uni.showToast({ title: toast, icon: 'none', duration: 2500 })
+				return
+			}
+			books.value = loadBooks()
+		}
+		if (book.format == 'PDF') {
+			// #ifdef MP-WEIXIN
+			openPdfExternal(book)
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/pdfreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		if (book.format == 'EPUB') {
+			// #ifdef MP-WEIXIN
+			// 小程序 web-view 只能加载业务域名网络页：EPUB 走派生文本模式
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/epubreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		if (book.format == 'MOBI' || book.format == 'AZW3') {
+			// #ifdef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/kindlereader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		if (book.format == 'DOCX') {
+			// #ifdef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/docxreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		if (book.format == 'MD') {
+			// #ifdef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/reader?bookId=' + book.id
+			})
+			return
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.navigateTo({
+				url: '/pages/reading/mdreader?bookId=' + book.id
+			})
+			return
+			// #endif
+		}
+		uni.navigateTo({
+			url: '/pages/reading/reader?bookId=' + book.id
+		})
+	}
+
+	/** 按 id 在完整书架列表取实体书对象（卡片显示项 → 打开阅读所需的 LocalBook） */
+	function openRealBookById(bookId : number) : void {
+		const all = books.value
+		for (let i = 0; i < all.length; i++) {
+			if (all[i].id == bookId) {
+				openBook(all[i])
+				return
+			}
+		}
+	}
+
+	/** 卡片点击：拖拽后拦截误触；编辑模式无动作；虚拟书回首页展示对应诗词；实体书进入阅读 */
+	function onCardTap(book : NoteBookItem) : void {
+		if (dragMoved) {
+			dragMoved = false
+			return
+		}
+		if (editMode.value) {
+			return
+		}
+		if (book.virtual) {
+			markHomePoemBook(book.id)
+			goRootTab(TAB_ROUTE_HOME)
+			return
+		}
+		openRealBookById(book.id)
+	}
+
+	// 微信小程序分享：转发好友与朋友圈（封面统一 /static/share-cover.png）
+	// #ifdef MP-WEIXIN
+	onShareAppMessage(() => {
+		return { title: t('notes.shareTitle'), imageUrl: '/static/share-cover.png' }
+	})
+	onShareTimeline(() => {
+		return { title: t('notes.shareTitle'), imageUrl: '/static/share-cover.png' }
+	})
+	// #endif
+
+	onShow(() => {
+		syncWindowMetrics()
+		// #ifdef MP-WEIXIN
+		// 从微信文档查看器返回：结算本次粗略阅读时长（<1 分钟内部丢弃）
+		if (pdfExternalBookId > 0) {
+			pdfExternalClock.settle(pdfExternalBookId, false)
+			pdfExternalBookId = 0
+		}
+		// #endif
+		refreshNotes()
+	})
+
+	/** 横竖屏/折叠切换后重新标定画布 */
+	onResize(() : void => {
+		syncWindowMetrics()
+	})
+</script>
+
+<style lang="scss">
+	.page {
+		flex: 1;
+		position: relative;
+		background-color: $bai-canvas-soft;
+	}
+
+	.scroll {
+		flex: 1;
+	}
+
+	/* 页头与 PageShell 同版式：左右 48rpx + PageHeader 内 16rpx（标题左缘 64rpx，与其它子页一致） */
+	.notes-header {
+		padding-left: 48rpx;
+		padding-right: 48rpx;
+		box-sizing: border-box;
+	}
+
+	/* 主内容：左右 38rpx 与书架页网格同宽（三列卡片 206rpx + 间距 28rpx 恰好铺满） */
+	.notes-main {
+		width: 100%;
+		box-sizing: border-box;
+		padding-left: 38rpx;
+		padding-right: 38rpx;
+		padding-bottom: 64rpx;
+		flex-direction: column;
+	}
+
+	/* 工具行：左侧编辑提示（编辑模式显示），右侧编辑/完成胶囊按钮 */
+	.notes-toolbar {
+		margin-top: 32rpx;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.notes-toolbar-left {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.notes-toolbar-hint {
+		font-size: 23rpx;
+		line-height: 29rpx;
+		font-weight: $bai-font-weight-strong;
+		color: $bai-mute;
+	}
+
+	/* 编辑/完成按钮（与书架页「完成」胶囊同款：墨黑底白字 pill） */
+	.notes-edit-btn {
+		padding: 12rpx 31rpx;
+		border-radius: $bai-rounded-pill;
+		background-color: $bai-ink;
+	}
+
+	.notes-edit-btn-text {
+		font-size: 23rpx;
+		line-height: 29rpx;
+		font-weight: $bai-font-weight-strong;
+		color: $bai-on-primary;
+	}
+
+	/* 书籍网格（与书架页完全一致：3 列、列距 28rpx、行距 38rpx） */
+	.shelf-grid {
+		margin-top: 32rpx;
+		flex-direction: column;
+	}
+
+	.shelf-row {
+		flex-direction: row;
+		align-items: flex-start;
+		margin-right: -28rpx;
+	}
+
+	.shelf-row-gap {
+		margin-top: 38rpx;
+	}
+
+	.book-item {
+		width: 206rpx;
+		margin-right: 28rpx;
+		flex-direction: column;
+		position: relative;
+	}
+
+	/* 白封面（同书架页：白底 圆角 xl 浅灰边框，左上书名、左下格式水印） */
+	.cover-plain {
+		height: 285rpx;
+		box-sizing: border-box;
+		padding: 27rpx;
+		background-color: $bai-canvas;
+		border-radius: $bai-rounded-xl;
+		border: 1px solid $bai-pale;
+		justify-content: space-between;
+	}
+
+	.cover-plain-title {
+		font-size: 27rpx;
+		line-height: 37rpx;
+		font-weight: $bai-font-weight-strong;
+		letter-spacing: 1rpx;
+		color: $bai-ink;
+	}
+
+	.cover-plain-format {
+		font-size: 42rpx;
+		line-height: 56rpx;
+		font-weight: 700;
+		letter-spacing: 1rpx;
+		color: $bai-pale;
+		lines: 1;
+		white-space: nowrap;
+	}
+
+	/* 深灰封面（同书架页：中性灰底白字，右上格式水印、底部书名作者） */
+	.cover-photo {
+		height: 285rpx;
+		box-sizing: border-box;
+		position: relative;
+		overflow: hidden;
+		border-radius: $bai-rounded-xl;
+		background-color: $bai-mute;
+		flex-direction: column;
+		justify-content: flex-end;
+		padding: 15rpx;
+	}
+
+	.cover-photo-format {
+		position: absolute;
+		right: 15rpx;
+		top: 15rpx;
+		font-size: 42rpx;
+		line-height: 56rpx;
+		font-weight: 700;
+		letter-spacing: 1rpx;
+		lines: 1;
+		white-space: nowrap;
+		color: rgba($bai-on-primary, 0.3);
+	}
+
+	.cover-info {
+		flex-direction: column;
+	}
+
+	.cover-title {
+		font-size: 27rpx;
+		line-height: 38rpx;
+		font-weight: 900;
+		color: $bai-on-primary;
+	}
+
+	.cover-author {
+		font-size: 15rpx;
+		line-height: 23rpx;
+		color: rgba($bai-on-primary, 0.7);
+	}
+
+	/* 状态角标（同书架页：仅本地/仅云端） */
+	.cloud-badge {
+		position: absolute;
+		z-index: 3;
+	}
+
+	.cloud-badge-plain {
+		right: 27rpx;
+		bottom: 24rpx;
+	}
+
+	.cloud-badge-photo {
+		left: 27rpx;
+		top: 21rpx;
+	}
+
+	.cloud-badge-text {
+		font-size: 21rpx;
+		line-height: 27rpx;
+		font-weight: $bai-font-weight-strong;
+		letter-spacing: 1rpx;
+	}
+
+	.cloud-badge-text-plain {
+		color: $bai-neutral;
+	}
+
+	.cloud-badge-text-photo {
+		color: rgba($bai-on-primary, 0.4);
+	}
+
+	/* 书名与笔记条数（同书架页书籍文字区：书名 23rpx/700，元信息 19rpx 弱色） */
+	.book-text {
+		margin-top: 15rpx;
+		flex-direction: column;
+	}
+
+	.book-title {
+		font-size: 23rpx;
+		line-height: 31rpx;
+		font-weight: 700;
+		color: $bai-ink;
+	}
+
+	.book-meta {
+		font-size: 19rpx;
+		line-height: 29rpx;
+		font-weight: $bai-font-weight-strong;
+		color: $bai-mute;
+	}
+
+	/* 拖拽卡片置顶加影（与书架页一致） */
+	.book-item-dragging {
+		position: relative;
+		z-index: 30;
+		opacity: 1;
+		box-shadow: $bai-shadow-dropdown;
+		border-radius: $bai-rounded-xl;
+	}
+
+	/* 空态 */
+	.notes-empty {
+		margin-top: 160rpx;
+		flex-direction: row;
+		justify-content: center;
+		padding-left: 16rpx;
+		padding-right: 16rpx;
+	}
+
+	.notes-empty-text {
+		font-size: 25rpx;
+		line-height: 38rpx;
+		color: $bai-mute;
+		text-align: center;
+	}
+</style>

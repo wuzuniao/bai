@@ -54,6 +54,12 @@ export type UnderlineEntry = {
 	toEnd : number
 }
 
+/** 单本书的笔记条数（想法/划线分项；笔记子页卡片元信息用） */
+export type NoteCounts = {
+	thoughts: number
+	underlines: number
+}
+
 /** 想法记录：关联到选区区间（跨段跨章） */
 export type Thought = {
 	fromCid : number

@@ -10,7 +10,7 @@ import { hasAccessToken } from './request.uts'
 import type { ApiResponse } from './requestDefs.ts'
 // 共享类型抽离到 readerTypes.ts：UTS 编译器对 type-only 导入会改写为 *.ts 路径（HBuilderX 5.33），
 // 类型留在 .uts 会报“未导出”。本文件导入供内部使用并再导出给调用方。
-import type { Chapter, Bookmark, Paragraph, NoteRecord, FontOption, UnderlineEntry, Thought, SpanSeg, SelSpan, ShareQuoteCtx, ReaderSettings, TextMetrics, ParaRect } from './readerTypesDefs.ts'
+import type { Chapter, Bookmark, Paragraph, NoteRecord, FontOption, UnderlineEntry, Thought, SpanSeg, SelSpan, ShareQuoteCtx, ReaderSettings, TextMetrics, ParaRect, NoteCounts } from './readerTypesDefs.ts'
 
 /** 章节标题卷级单位字（章/回/卷/节/篇/话/集/部）与标题名之间补一个空格（不限开头格式；已有空格或无单位字原样返回） */
 export function spacedChapterTitle(title : string) : string {
@@ -323,6 +323,15 @@ const SETTINGS_STORAGE_KEY = 'reader_settings'
 
 /** 首页诗虚拟书 id：云端 reading_notes 以 book_id=0 存储《无题》笔记（无 user_books 行，不进书架、无进度；阅读页进度/时长/书签按此跳过） */
 export const VIRTUAL_BOOK_ID : number = 0
+
+/** 首页诗词随机诗虚拟书 id 保留区间（与后端 core/poetry_identity.py 双份同步）：[BASE, END) */
+export const HOME_POEM_BOOK_BASE : number = 1000000000
+export const HOME_POEM_BOOK_END : number = 9000000000000000
+
+/** 是否首页诗词虚拟书 id（默认《无题》0 或随机诗保留区间） */
+export function isHomePoemBookId(bookId : number) : boolean {
+	return bookId == VIRTUAL_BOOK_ID || (bookId >= HOME_POEM_BOOK_BASE && bookId < HOME_POEM_BOOK_END)
+}
 
 /** 锁定当前阅读书籍（打开书籍/首页诗时由页面调用；划线/想法/书签读写与云端同步按此 id 定位） */
 export function setActiveBookId(bookId : number) : void {
@@ -907,6 +916,50 @@ export function countCachedNotes(bookId : number) : number {
 		}
 	}
 	return n
+}
+
+/** 统计指定书籍的本地缓存想法与划线条数（分项；笔记子页卡片元信息用，key 与容错口径与本文件读写单点一致） */
+export function countCachedNoteCounts(bookId : number) : NoteCounts {
+	let thoughts = 0
+	let underlines = 0
+	const tStored = uni.getStorageSync(THOUGHT_STORAGE_KEY + bookId)
+	if (typeof tStored == 'string' && (tStored as string).length > 0) {
+		thoughts = thoughtsFromStored(tStored as string).length
+	}
+	const uStored = uni.getStorageSync(UNDERLINE_STORAGE_KEY + bookId)
+	if (typeof uStored == 'string' && (uStored as string).length > 0) {
+		underlines = underlinesFromStored(uStored as string).length
+	}
+	return { thoughts: thoughts, underlines: underlines } as NoteCounts
+}
+
+/** 扫描本地缓存中有笔记的首页诗词虚拟书 id（仅虚拟书区间；两端缓存键任一存在即收录，升序返回） */
+export function listCachedHomePoemBookIds() : number[] {
+	let keys : string[] = []
+	try {
+		const info = uni.getStorageInfoSync()
+		keys = info.keys
+	} catch (e) {
+		return [] as number[]
+	}
+	const ids : number[] = []
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i]
+		let rest = ''
+		if (k.length > UNDERLINE_STORAGE_KEY.length && k.substring(0, UNDERLINE_STORAGE_KEY.length) == UNDERLINE_STORAGE_KEY) {
+			rest = k.substring(UNDERLINE_STORAGE_KEY.length)
+		} else if (k.length > THOUGHT_STORAGE_KEY.length && k.substring(0, THOUGHT_STORAGE_KEY.length) == THOUGHT_STORAGE_KEY) {
+			rest = k.substring(THOUGHT_STORAGE_KEY.length)
+		} else {
+			continue
+		}
+		const bid = parseInt(rest)
+		if (!isNaN(bid) && isHomePoemBookId(bid) && ids.indexOf(bid) < 0) {
+			ids.push(bid)
+		}
+	}
+	ids.sort((a : number, b : number) : number => a - b)
+	return ids
 }
 
 /** 查找与选区端点完全一致的划线记录（跨段单条，端点全等即同一条） */

@@ -13,6 +13,12 @@ export type PoemLine = {
 	punct: string
 }
 
+/** 虚拟书诗词展示元信息（首页展示随机诗词时本地缓存，笔记页离线/未登录兜底显示用） */
+export type VirtualPoemMeta = {
+	title: string
+	author: string
+}
+
 /** 首页随机诗词（后端 /api/v1/poems/random 返回并解析后的结构） */
 export type RandomPoem = {
 	poemKey: string

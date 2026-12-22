@@ -1,8 +1,18 @@
 /**
- * 首页随机诗词触发标记：从书架/我的点击底部导航“首页”时，在跳转前写入；
- * 新首页实例 onShow 消费后触发随机取诗。
+ * 首页诗词跨页触发与虚拟书元信息缓存：
+ * - 从书架/我的点击底部导航“首页”时写入随机刷新标记，首页 onShow 消费后触发随机取诗；
+ * - 笔记页点击虚拟书卡片时写入指定虚拟书 id（0=内置《无题》，其余=后端 poem_book_id），
+ *   跳回首页后由首页 onShow 消费并展示对应诗词；
+ * - 首页展示随机诗词时缓存其标题/作者（本地键 poem_virtual_meta_<id>），供笔记页离线/
+ *   未登录场景下显示虚拟书卡片标题（云端登录时以笔记汇总接口返回的元数据为准）。
  */
+import type { VirtualPoemMeta } from './poemDefs.ts'
+
+const VIRTUAL_POEM_META_PREFIX = 'poem_virtual_meta_'
+
 let pendingHomePoemRefresh = false
+/** 待首页展示的虚拟书 id；-1 表示无待处理请求 */
+let pendingHomePoemBookId = -1
 
 export function markHomePoemRefresh() : void {
 	pendingHomePoemRefresh = true
@@ -12,4 +22,50 @@ export function consumeHomePoemRefresh() : boolean {
 	const value = pendingHomePoemRefresh
 	pendingHomePoemRefresh = false
 	return value
+}
+
+/** 请求首页展示指定虚拟书诗词（笔记页点击虚拟书卡片跳回首页前调用；同时清掉随机刷新标记防覆盖） */
+export function markHomePoemBook(bookId : number) : void {
+	pendingHomePoemRefresh = false
+	pendingHomePoemBookId = bookId
+}
+
+/** 消费待展示虚拟书 id（返回 -1 表示无待处理请求） */
+export function consumeHomePoemBook() : number {
+	const value = pendingHomePoemBookId
+	pendingHomePoemBookId = -1
+	return value
+}
+
+/** 缓存虚拟书诗词展示元信息（仅随机诗 id > 0；0 为内置《无题》固定文案） */
+export function saveVirtualPoemMeta(bookId : number, title : string, author : string) : void {
+	if (bookId <= 0) {
+		return
+	}
+	const meta = {} as UTSJSONObject
+	meta['title'] = title
+	meta['author'] = author
+	uni.setStorageSync(VIRTUAL_POEM_META_PREFIX + bookId, JSON.stringify(meta))
+}
+
+/** 读取虚拟书诗词展示元信息（0 返回内置《无题》；未缓存/损坏返回 null） */
+export function loadVirtualPoemMeta(bookId : number) : VirtualPoemMeta | null {
+	if (bookId == 0) {
+		return { title: '无题', author: '无足鸟' } as VirtualPoemMeta
+	}
+	const stored = uni.getStorageSync(VIRTUAL_POEM_META_PREFIX + bookId)
+	if (typeof stored == 'string' && (stored as string).length > 0) {
+		try {
+			const obj = JSON.parse<UTSJSONObject>(stored as string)
+			if (obj != null) {
+				return {
+					title: obj.getString('title') ?? '',
+					author: obj.getString('author') ?? ''
+				} as VirtualPoemMeta
+			}
+		} catch (e) {
+			// 缓存损坏按未命中处理
+		}
+	}
+	return null
 }

@@ -160,10 +160,10 @@
 	import { normalizeSpan, setActiveBookId, loadUnderlines, loadThoughts, fetchNotesToCache, VIRTUAL_BOOK_ID, thoughtAt, thoughtCovers, underlineAt, underlineRangesIn, spanOfThought, thoughtTextOfSpan, buildSpanSegs } from '@/utils/readerTypes.uts'
 	import type { PoemChar, PoemLine, RandomPoem } from '@/utils/poemDefs.ts'
 	import { POEM_LINES } from '@/utils/poem.uts'
-	import { fetchRandomPoem } from '@/api/poem.uts'
+	import { fetchRandomPoem, fetchPoemByBookId } from '@/api/poem.uts'
 	import { convertDictionaryScript } from '@/api/dictionary.uts'
 	import { parseRandomPoem } from '@/utils/poemParse.uts'
-	import { consumeHomePoemRefresh } from '@/utils/homePoemTrigger.uts'
+	import { consumeHomePoemRefresh, consumeHomePoemBook, saveVirtualPoemMeta } from '@/utils/homePoemTrigger.uts'
 	import { scheduleResizeReload, syncWindowMetrics, canvasScale, canvasLayoutW, initWindowMetrics, CONTENT_CAP_PX, winBottomInset, bottomInsetLayoutPx, viewportHeightPx, navSinkEnabled } from '@/utils/layout.uts'
 	import { handleRootPageBackPress } from '@/utils/rootnav.uts'
 	import { t } from '@/utils/i18n.uts'
@@ -2150,7 +2150,62 @@
 		poemBookId.value = poem.poemBookId
 		displayScript.value = script
 		renderLimit.value = RENDER_BATCH_SIZE
+		saveVirtualPoemMeta(poem.poemBookId, poem.title, poem.author)
 		loadHomeNotes()
+	}
+
+	/** 恢复内置默认诗词《无题》（笔记页点击虚拟书 0 卡片跳回首页时调用） */
+	function applyDefaultPoem() : void {
+		stopPoemSpeech()
+		clearSelection()
+		selSpan.value = null
+		cardOrigin = { script: CARD_SCRIPT_HANS, title: '无题', meta: '【2017年2月】无足鸟', lines: POEM_LINES } as CardScriptContent
+		cardConverted = [] as CardScriptContent[]
+		scriptReqSeq++
+		scriptConverting.value = false
+		headTexts.value = ['无题', '【2017年2月】无足鸟']
+		poemMode.value = 'verse'
+		poemStarts.value = [] as number[]
+		poemBreaks.value = [] as number[]
+		poemIndentStarts.value = [] as number[]
+		poemLines.value = POEM_LINES
+		poemBookId.value = VIRTUAL_BOOK_ID
+		displayScript.value = CARD_SCRIPT_HANS
+		renderLimit.value = RENDER_BATCH_SIZE
+	}
+
+	/** 按虚拟书 id 取回首页诗词并展示（笔记页点击随机诗虚拟书卡片跳回首页时调用）；失败保留当前内容并刷新当前笔记 */
+	async function loadPoemByBookId(bookId : number) : Promise<void> {
+		try {
+			const res = await fetchPoemByBookId(bookId)
+			if (res.code == 0 && res.data != null) {
+				const poem = parseRandomPoem(res.data)
+				if (poem != null) {
+					applyRandomPoem(poem)
+					return
+				}
+			}
+		} catch (_e) {
+			// 获取失败：保留当前诗词卡片
+		}
+		loadHomeNotes()
+	}
+
+	/**
+	 * 消费笔记页点击虚拟书卡片留下的展示请求：
+	 * 返回 0=无请求；1=已切回内置《无题》；2=已发起远端诗词加载（加载完成后自行刷新笔记）
+	 */
+	function handleHomePoemRequest() : number {
+		const bookId = consumeHomePoemBook()
+		if (bookId < 0) {
+			return 0
+		}
+		if (bookId == VIRTUAL_BOOK_ID) {
+			applyDefaultPoem()
+			return 1
+		}
+		loadPoemByBookId(bookId)
+		return 2
 	}
 
 	/** 向后端随机取一首诗并替换首页卡片；失败保留当前内容 */
@@ -2508,8 +2563,19 @@
 		setTimeout(() : void => { syncViewport() }, 300)
 		setTimeout(() : void => { syncViewport() }, 900)
 		setTimeout(() : void => { syncViewport() }, 1800)
-		handleHomeBootTrigger()
-		loadHomeNotes()
+		// 笔记页点击虚拟书回首页展示：优先于随机刷新，避免被随机取诗覆盖
+		const poemRequest = handleHomePoemRequest()
+		if (poemRequest != 0) {
+			homeBootHandled = true
+			// #ifdef WEB
+			window.sessionStorage.setItem('bai_home_poem_booted', '1')
+			// #endif
+		} else {
+			handleHomeBootTrigger()
+		}
+		if (poemRequest != 2) {
+			loadHomeNotes()
+		}
 	})
 
 	/** 一级页返回：直接退出应用（首页/书架/我的之间无回退层级；被当作二级页压栈时保持默认返回） */
