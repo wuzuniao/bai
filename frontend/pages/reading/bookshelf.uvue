@@ -86,10 +86,10 @@
 							:id="'book-card-' + (ri * 3 + bi)"
 							:style="cardStyle(ri * 3 + bi)"
 							@click="onCardTap(book)"
-							@longpress="onCardTouchLongPress(book)"
 							@touchstart="onCardTouchStart($event, ri * 3 + bi)"
 							@touchmove="onCardTouchMove($event)"
 							@touchend="onCardTouchEnd"
+							@touchcancel="onCardTouchCancel"
 						>
 							<!-- 书籍封面（包装层承载右下角勾选点） -->
 							<view class="cover-wrap">
@@ -608,6 +608,10 @@
 
 	const selectedKeys = ref<number[]>([])
 
+	/** 触摸是否已判定为拖动（区分点击选中；拖后拦截误触 click） */
+
+	let dragMoved = false
+
 	function isSelected(book : LocalBook) : boolean {
 		return selectedKeys.value.indexOf(book.id) >= 0
 	}
@@ -730,10 +734,6 @@
 
 	const dragY = ref(0)
 
-	/** 触摸是否已判定为拖动（区分点击选中；拖后拦截误触 click） */
-
-	let dragMoved = false
-
 	let dragStartX = 0
 
 	let dragStartY = 0
@@ -752,11 +752,15 @@
 
 	let dragOriginReady = false
 
-	// #ifdef WEB
-	/** 触摸长按后抑制随后的合成 click（H5 触摸长按松手会补发 click，防止刚进入编辑并选中又被切回未选中） */
-	let touchLongPressSuppressed = false
+	/** 触摸长按计时器/起点（手动检测：原生 @longpress 在编辑态拖拽约 350ms 时会触发并取消触摸序列，导致慢速拖拽中断；改由触摸事件自行计时） */
+	let touchPressTimer = -1
+	let touchPressStartX = 0
+	let touchPressStartY = 0
+	/** 本次触摸手势已触发长按：吞掉随后合成的 click（跨端：避免刚进入编辑并选中又被切回 / 误开书籍） */
+	let touchLongPressFired = false
 
-	/** 鼠标长按后抑制随后的合成 click（与触摸标记分置：触摸兼容事件会额外触发 mousedown/mouseup，共用标记会被误清） */
+	// #ifdef WEB
+	/** 鼠标长按后抑制随后的合成 click */
 	let mouseLongPressSuppressed = false
 	// #endif
 
@@ -772,16 +776,14 @@
 		toggleSelect(book)
 	}
 
-	/** 卡片动态 class：编辑模式的暗显/选中/拖拽态 */
+	/** 卡片动态 class：编辑模式的暗显/选中/拖拽态（拖拽仅追加置顶层级，保留原本的暗显/选中外观） */
 
 	function cardClass(gi : number, book : LocalBook) : string {
 		if (!editMode.value) {
 			return ''
 		}
-		if (dragIndex.value == gi) {
-			return 'book-item-dragging'
-		}
-		return isSelected(book) ? 'book-item-selected' : 'book-item-dim'
+		const state = isSelected(book) ? 'book-item-selected' : 'book-item-dim'
+		return dragIndex.value == gi ? state + ' book-item-dragging' : state
 	}
 
 	/** 非拖拽卡片的让位位移（px）：按拖拽起始格位与目标格位模拟插入后的格位变化，只改 transform 不改数组/DOM 顺序，
@@ -903,35 +905,26 @@
 		}
 	}
 
-	function onCardTouchStart(e : any, gi : number) : void {
-		// vdom 模板 $event 为 Any（项目规范 3.4），内部断言为触摸事件
-		const te = e as UniTouchEvent
-		// #ifdef WEB
-		// 新的触摸手势开始：清掉上一次长按残留的合成 click 抑制标记
-		touchLongPressSuppressed = false
-		// #endif
-		if (te.touches.length == 0) {
-			return
+	/** 按卡片网格下标取当前展示的书籍（越界返回 null；添加格解析为 NaN 已在调用处拦截） */
+	function bookAtCardIndex(gi : number) : LocalBook | null {
+		const rows = shelfRows.value
+		const row = Math.floor(gi / 3)
+		const col = gi % 3
+		if (gi < 0 || row >= rows.length || col >= rows[row].length) {
+			return null
 		}
-		beginDrag(gi, te.touches[0].clientX, te.touches[0].clientY)
+		return rows[row][col]
 	}
 
-	function onCardTouchMove(e : any) : void {
-		const te = e as UniTouchEvent
-		if (dragIndex.value < 0 || te.touches.length == 0) {
-			return
+	/** 清除触摸长按计时器 */
+	function clearTouchPressTimer() : void {
+		if (touchPressTimer >= 0) {
+			clearTimeout(touchPressTimer)
+			touchPressTimer = -1
 		}
-		updateDrag(te.touches[0].clientX, te.touches[0].clientY)
 	}
-
-	function onCardTouchEnd() : void {
-		endDrag()
-	}
-
-	/** 卡片点击：编辑模式切换选中（拦截拖拽后误触），非编辑模式进入阅读 */
 
 	/** 长按书籍卡片：非编辑模式下快捷进入编辑书架并选中该本（编辑模式长按已被拖拽手势占用，直接忽略） */
-
 	function onCardLongPress(book : LocalBook) : void {
 		if (editMode.value) {
 			return
@@ -940,13 +933,61 @@
 		toggleSelect(book)
 	}
 
-	/** 触摸长按入口（模板 @longpress）：H5 触摸松手会补发 click，先打抑制标记再走统一长按处理 */
-	function onCardTouchLongPress(book : LocalBook) : void {
-		// #ifdef WEB
-		touchLongPressSuppressed = true
-		// #endif
-		onCardLongPress(book)
+	function onCardTouchStart(e : any, gi : number) : void {
+		// vdom 模板 $event 为 Any（项目规范 3.4），内部断言为触摸事件
+		const te = e as UniTouchEvent
+		// 新的触摸手势开始：清掉上一次长按残留的合成 click 抑制标记与计时器
+		touchLongPressFired = false
+		clearTouchPressTimer()
+		if (te.touches.length == 0) {
+			return
+		}
+		// 非编辑态：手动计时 350ms 长按进入编辑（编辑态直接拖拽，不启动长按计时）
+		const pressedBook = bookAtCardIndex(gi)
+		if (!editMode.value && pressedBook != null) {
+			touchPressStartX = te.touches[0].clientX
+			touchPressStartY = te.touches[0].clientY
+			touchPressTimer = setTimeout(() : void => {
+				touchPressTimer = -1
+				touchLongPressFired = true
+				onCardLongPress(pressedBook)
+			}, 350)
+		}
+		beginDrag(gi, te.touches[0].clientX, te.touches[0].clientY)
 	}
+
+	function onCardTouchMove(e : any) : void {
+		const te = e as UniTouchEvent
+		if (te.touches.length == 0) {
+			return
+		}
+		// 长按判定中移动超过阈值（10px）：取消长按，交还滚动容器处理
+		if (touchPressTimer >= 0 && (Math.abs(te.touches[0].clientX - touchPressStartX) > 10 || Math.abs(te.touches[0].clientY - touchPressStartY) > 10)) {
+			clearTouchPressTimer()
+		}
+		if (dragIndex.value < 0) {
+			return
+		}
+		// 阻止外层 scroll-view 接管/取消滚动手势：Android App 原生端不调用 preventDefault 时，
+		// 竖向拖动会被上层滚动容器拦截（卡片停在起始位移、松手无响应）；微信小程序无 preventDefault，靠 direction=none 禁滚
+		// #ifndef MP-WEIXIN
+		te.preventDefault()
+		// #endif
+		updateDrag(te.touches[0].clientX, te.touches[0].clientY)
+	}
+
+	function onCardTouchEnd() : void {
+		clearTouchPressTimer()
+		endDrag()
+	}
+
+	/** 触摸被系统/父容器取消：按当前目标格位结束拖拽并复位拖拽态（防卡片停留在浮起位移） */
+	function onCardTouchCancel() : void {
+		clearTouchPressTimer()
+		endDrag()
+	}
+
+	/** 卡片点击：编辑模式切换选中（拦截拖拽后误触），非编辑模式进入阅读 */
 
 	// #ifdef WEB
 	/** 桌面端无 touch 事件：鼠标桥接卡片长按（按下 350ms 未移动即触发，对齐 uni-app longpress 时长） */
@@ -960,17 +1001,6 @@
 			clearTimeout(webCardPressTimer)
 			webCardPressTimer = -1
 		}
-	}
-
-	/** 按卡片网格下标取当前展示的书籍（越界返回 null；添加格解析为 NaN 已在调用处拦截） */
-	function bookAtCardIndex(gi : number) : LocalBook | null {
-		const rows = shelfRows.value
-		const row = Math.floor(gi / 3)
-		const col = gi % 3
-		if (gi < 0 || row >= rows.length || col >= rows[row].length) {
-			return null
-		}
-		return rows[row][col]
 	}
 
 	/** 鼠标按下：命中书籍卡片时，编辑模式开始拖拽排序，非编辑模式启动 350ms 长按计时 */
@@ -1170,12 +1200,12 @@
 	}
 
 	function onCardTap(book : LocalBook) : void {
-		// #ifdef WEB
 		// 长按触发的合成 click：吞掉，避免刚进入编辑并选中的书被切回未选中 / 误触打开书籍
-		if (touchLongPressSuppressed) {
-			touchLongPressSuppressed = false
+		if (touchLongPressFired) {
+			touchLongPressFired = false
 			return
 		}
+		// #ifdef WEB
 		if (mouseLongPressSuppressed) {
 			mouseLongPressSuppressed = false
 			return
@@ -2237,15 +2267,9 @@
 		opacity: 1;
 	}
 
-	/* 拖拽卡片置顶（H5 端不加阴影/圆角：画布缩放下整卡阴影会罩住书名区形成多余光晕） */
+	/* 拖拽卡片仅抬高置顶层级，不增加阴影/圆角/透明度等外观样式，保持与静态卡片一致；H5 加 user-select 防拖拽时选中文字 */
 	.book-item-dragging {
-		position: relative;
 		z-index: 30;
-		opacity: 1;
-		/* #ifndef WEB */
-		box-shadow: $bai-shadow-dropdown;
-		border-radius: $bai-rounded-xl;
-		/* #endif */
 		/* #ifdef WEB */
 		user-select: none;
 		/* #endif */
