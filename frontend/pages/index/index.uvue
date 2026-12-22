@@ -2438,6 +2438,30 @@
 		return out
 	}
 
+	/**
+	 * 按 Unicode 码点拆字（代理对合为单字）
+	 * OpenCC 转换可能输出扩展区汉字（如《神女赋》「醲」→「𬪩」），其 UTF-16 length 计为 2，
+	 * 直接按 length/charAt 拆字会误判字数不一致并拆裂代理对
+	 */
+	function splitCodePoints(text : string) : string[] {
+		const out : string[] = [] as string[]
+		let i = 0
+		while (i < text.length) {
+			const code = text.charCodeAt(i) ?? 0
+			if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+				const low = text.charCodeAt(i + 1) ?? 0
+				if (low >= 0xDC00 && low <= 0xDFFF) {
+					out.push(text.substring(i, i + 2))
+					i += 2
+					continue
+				}
+			}
+			out.push(text.substring(i, i + 1))
+			i += 1
+		}
+		return out
+	}
+
 	/** 解析转换响应并按原行结构回填字符（拼音/标点保持原文；行数或字数不一致视为失败返回 null） */
 	function parseConvertedCardContent(converted : string, origin : CardScriptContent, target : string) : CardScriptContent | null {
 		const parts = converted.split('\n')
@@ -2447,13 +2471,13 @@
 		const lines : PoemLine[] = [] as PoemLine[]
 		for (let li = 0; li < origin.lines.length; li++) {
 			const src = origin.lines[li]
-			const text = parts[li + 2]
-			if (text.length != src.chars.length) {
+			const lineChars = splitCodePoints(parts[li + 2])
+			if (lineChars.length != src.chars.length) {
 				return null
 			}
 			const chars : PoemChar[] = [] as PoemChar[]
 			for (let ci = 0; ci < src.chars.length; ci++) {
-				chars.push({ char: text.charAt(ci), pinyin: src.chars[ci].pinyin } as PoemChar)
+				chars.push({ char: lineChars[ci], pinyin: src.chars[ci].pinyin } as PoemChar)
 			}
 			lines.push({ chars: chars, punct: src.punct } as PoemLine)
 		}
