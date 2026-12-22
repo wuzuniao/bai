@@ -320,6 +320,8 @@ const UNDERLINE_STORAGE_KEY = 'reader_underlines'
 const THOUGHT_STORAGE_KEY = 'reader_thoughts'
 const BOOKMARK_STORAGE_KEY = 'reader_bookmarks'
 const SETTINGS_STORAGE_KEY = 'reader_settings'
+/** 笔记页卡片自定义排序（实体书与虚拟书 id 逗号串，仅本地持久化） */
+const NOTES_ORDER_STORAGE_KEY = 'notes_order'
 
 /** 首页诗虚拟书 id：云端 reading_notes 以 book_id=0 存储《无题》笔记（无 user_books 行，不进书架、无进度；阅读页进度/时长/书签按此跳过） */
 export const VIRTUAL_BOOK_ID : number = 0
@@ -960,6 +962,33 @@ export function listCachedHomePoemBookIds() : number[] {
 	}
 	ids.sort((a : number, b : number) : number => a - b)
 	return ids
+}
+
+/** 读取笔记页卡片自定义排序（实体书与虚拟书 id 序列；无记录/损坏项跳过返回空表） */
+export function loadNotesOrder() : number[] {
+	const ids : number[] = []
+	const stored = uni.getStorageSync(NOTES_ORDER_STORAGE_KEY)
+	if (typeof stored != 'string' || (stored as string).length == 0) {
+		return ids
+	}
+	const parts = (stored as string).split(',')
+	for (let i = 0; i < parts.length; i++) {
+		const s = parts[i]
+		const n = parseFloat(s)
+		if (!isNaN(n) && n.toString() == s) {
+			ids.push(n)
+		}
+	}
+	return ids
+}
+
+/** 持久化笔记页卡片自定义排序（实体书与虚拟书 id 逗号串；含虚拟书大整数 id，避免 JSON 数组类型解析差异） */
+export function saveNotesOrder(ids : number[]) : void {
+	const parts : string[] = []
+	for (let i = 0; i < ids.length; i++) {
+		parts.push(ids[i].toString())
+	}
+	uni.setStorageSync(NOTES_ORDER_STORAGE_KEY, parts.join(','))
 }
 
 /** 查找与选区端点完全一致的划线记录（跨段单条，端点全等即同一条） */

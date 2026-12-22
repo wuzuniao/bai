@@ -28,9 +28,9 @@
 								:id="'note-card-' + (ri * 3 + bi)"
 								:style="cardStyle(ri * 3 + bi)"
 								@click="onCardTap(book)"
-								@longpress="onCardLongPress(book)"
+								@longpress="onCardTouchLongPress(book)"
 								@touchstart="onCardTouchStart($event, ri * 3 + bi)"
-								@touchmove="onCardTouchMove($event, ri * 3 + bi)"
+								@touchmove="onCardTouchMove($event)"
 								@touchend="onCardTouchEnd"
 							>
 								<!-- 书籍封面（与书架页完全一致：白卡 / 深灰卡 + 状态角标） -->
@@ -75,13 +75,14 @@
 	 * 入口：设置页与朗读音色同组的「笔记」行。内容使用书架页书籍卡片形式（同款三列网格、
 	 * 白卡/深灰卡样式与状态角标），展示有划线或想法笔记的书籍（含首页诗词虚拟书：默认
 	 * 《无题》与随机诗），卡片下方显示想法/划线条数。
-	 * 虚拟书：卡片排在实体书籍之后，点击后写入首页展示请求并回首页展示对应诗词
+	 * 虚拟书：卡片默认排在实体书籍之后，点击后写入首页展示请求并回首页展示对应诗词
 	 * （0=内置《无题》，其余=后端 poem_book_id）；点击不进入阅读页。
 	 * 笔记条数：登录后以云端汇总接口（GET /api/v1/books/notes/summary）为准，未登录或请求
 	 * 失败回退本地缓存分项计数（云端为真源、本地仅缓存，与阅读数据层口径一致）。
-	 * 编辑模式：长按实体书籍卡片唤醒（页面不固定显示编辑入口，编辑态右上角显示「完成」），
-	 * 同书架页拖拽调序交互（拖拽落定写回完整书架手动顺序并静默同步云端；保留非笔记
-	 * 书籍相对次序）；虚拟书不可拖拽，始终固定在实体书籍之后；按产品要求不实现选中删除。
+	 * 编辑模式：长按书籍卡片唤醒（页面不固定显示编辑入口，编辑态右上角显示「完成」），
+	 * 实体书与虚拟书统一参与拖拽调序（自定义顺序本地持久化；实体书相对顺序变化时写回
+	 * 完整书架手动顺序并静默同步云端，保留非笔记书籍相对次序；虚拟书按自定义位置插入
+	 * 实体书序列）；按产品要求不实现选中删除。
 	 * 不直接套 PageShell：拖拽期间需把滚动容器 direction 置 none（与书架页同口径），
 	 * 页头区按 PageShell 同版式直接复用 BackButton + PageHeader。
 	 */
@@ -91,13 +92,13 @@
 	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
 	import { loadBooks, saveBooks, syncBookOrder, fetchBooksFromCloud, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
 	import { ensureBookLocal } from '@/pages/reading/utils/cloudsync.uts'
-	import { loadBookshelfStyle, countCachedNoteCounts, listCachedHomePoemBookIds } from '@/utils/readerTypes.uts'
+	import { loadBookshelfStyle, countCachedNoteCounts, listCachedHomePoemBookIds, loadNotesOrder, saveNotesOrder, isHomePoemBookId } from '@/utils/readerTypes.uts'
 	import { loadVirtualPoemMeta, markHomePoemBook } from '@/utils/homePoemTrigger.uts'
 	import { goRootTab, TAB_ROUTE_HOME } from '@/utils/rootnav.uts'
 	import { fetchNotesSummary } from '@/api/reading.uts'
 	import { hasAccessToken } from '@/utils/request.uts'
 	import { hasMembershipRole, useUserStore } from '@/stores/user.uts'
-	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics, rpxToPx } from '@/utils/layout.uts'
+	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics, rpxToPx, toCanvasX, toCanvasY } from '@/utils/layout.uts'
 	// 词典注册（笔记页文案 + 复用的书架页文案段）
 	import '@/pages/reading/utils/locales/notes.uts'
 	import '@/pages/reading/utils/locales/bookshelf.uts'
@@ -136,6 +137,9 @@
 
 	/** 完整书架列表（顺序即云端手动排序结果；笔记页按存在笔记的书籍过滤展示） */
 	const books = ref<LocalBook[]>([])
+
+	/** 笔记页卡片自定义排序（实体书与虚拟书 id 序列，本地持久化；实体书相对顺序仍以书架手动顺序为准，虚拟书按此定位插入） */
+	const notesOrder = ref<number[]>(loadNotesOrder())
 
 	/** 本地缓存分项统计（未登录/云端失败兜底） */
 	const localStats = ref<BookNoteStat[]>([])
@@ -242,18 +246,52 @@
 		return out
 	})
 
-	/** 笔记页展示列表：实体书籍在前（可拖拽排序），虚拟书固定在后 */
+	/** 笔记页展示列表：实体书按书架手动顺序（真源），虚拟书按自定义排序位置插入；无自定义顺序时实体书在前、虚拟书在后 */
 	const noteBooks = computed<NoteBookItem[]>(() : NoteBookItem[] => {
-		const list : NoteBookItem[] = []
 		const reals = realBooks.value
-		for (let i = 0; i < reals.length; i++) {
-			list.push(reals[i])
-		}
 		const virtuals = virtualBooks.value
-		for (let i = 0; i < virtuals.length; i++) {
-			list.push(virtuals[i])
+		const order = notesOrder.value
+		const out : NoteBookItem[] = []
+		if (order.length == 0) {
+			for (let i = 0; i < reals.length; i++) {
+				out.push(reals[i])
+			}
+			for (let i = 0; i < virtuals.length; i++) {
+				out.push(virtuals[i])
+			}
+			return out
 		}
-		return list
+		const usedVirtual : boolean[] = []
+		for (let i = 0; i < virtuals.length; i++) {
+			usedVirtual.push(false)
+		}
+		// 顺序串中的实体书占位按当前书架手动顺序依次取书（书架重排外部变更同样生效），虚拟书按 id 落位
+		let realSeq = 0
+		for (let i = 0; i < order.length; i++) {
+			const id = order[i]
+			if (isHomePoemBookId(id)) {
+				for (let j = 0; j < virtuals.length; j++) {
+					if (!usedVirtual[j] && virtuals[j].id == id) {
+						usedVirtual[j] = true
+						out.push(virtuals[j])
+						break
+					}
+				}
+			} else if (realSeq < reals.length) {
+				out.push(reals[realSeq])
+				realSeq++
+			}
+		}
+		// 新增（未记录在自定义顺序里的）卡片按默认顺序追加：实体书在前，虚拟书在后
+		for (let i = realSeq; i < reals.length; i++) {
+			out.push(reals[i])
+		}
+		for (let j = 0; j < virtuals.length; j++) {
+			if (!usedVirtual[j]) {
+				out.push(virtuals[j])
+			}
+		}
+		return out
 	})
 
 	/** 网格分行（每行 3 本，与书架页同口径） */
@@ -380,8 +418,11 @@
 
 	/** ===== 编辑模式（仅拖拽排序，交互与书架页拖拽落定一致） ===== */
 
-	/** 拖拽中的卡片在网格中的索引；-1 为未拖拽 */
+	/** 被拖卡片的起始格位索引；-1 为未拖拽（拖动期间该索引不变，数组松手时才重排） */
 	const dragIndex = ref(-1)
+
+	/** 拖拽目标格位（-1=未拖拽；拖动期间仅用位移让位，松手时才按此一次性重排数组） */
+	const dragTarget = ref(-1)
 
 	/** 拖拽位移（px，相对卡片当前布局位） */
 	const dragX = ref(0)
@@ -395,9 +436,7 @@
 
 	let dragStartClientY = 0
 
-	/** 拖拽起始格位（起始列/行）：浮动卡片位移按相对新格位的偏移换算，跨列跨行拖动均精确跟手 */
-	let dragStartCol = 0
-
+	/** 拖拽起始行：目标行换算按起始行与指针总位移计算 */
 	let dragStartRow = 0
 
 	/** 拖拽卡片的初始布局位（视口坐标，touchstart 时经 SelectorQuery 异步取得） */
@@ -407,6 +446,14 @@
 
 	/** 布局基准是否已就位（rect 异步回调返回前不响应拖动） */
 	let dragOriginReady = false
+
+	// #ifdef WEB
+	/** 触摸长按后抑制随后的合成 click（H5 触摸长按松手会补发 click，防止误触打开书籍/回首页） */
+	let touchLongPressSuppressed = false
+
+	/** 鼠标长按后抑制随后的合成 click（与触摸标记分置：触摸兼容事件会额外触发 mousedown/mouseup，共用标记会被误清） */
+	let mouseLongPressSuppressed = false
+	// #endif
 
 	function enterEdit() : void {
 		if (editMode.value) {
@@ -420,6 +467,7 @@
 		editMode.value = false
 		dragMoved = false
 		dragIndex.value = -1
+		dragTarget.value = -1
 		dragX.value = 0
 		dragY.value = 0
 		saveBooks(books.value)
@@ -433,51 +481,117 @@
 		return ''
 	}
 
-	/** 拖拽卡片的位移内联样式（px） */
-	function cardStyle(gi : number) : string {
-		if (dragIndex.value != gi) {
+	/** 非拖拽卡片的让位位移（px）：按起始格位与目标格位模拟插入后的格位变化，只改 transform 不改数组/DOM 顺序，
+	 *  避免微信小程序端拖拽期间卡片节点在行间重建导致触摸目标丢失（拖动异常/卡死） */
+	function shiftStyleOf(gi : number, from : number, to : number) : string {
+		if (from < 0 || to < 0 || from == to) {
 			return ''
 		}
-		return 'transform:translate(' + dragX.value + 'px,' + dragY.value + 'px)'
+		let next = gi
+		if (from < to && gi > from && gi <= to) {
+			next = gi - 1
+		} else if (from > to && gi >= to && gi < from) {
+			next = gi + 1
+		}
+		if (next == gi) {
+			return ''
+		}
+		const pitchX = rpxToPx(206) + rpxToPx(28)
+		const pitchY = rpxToPx(360) + rpxToPx(38)
+		const dx = (next % 3 - gi % 3) * pitchX
+		const dy = (Math.floor(next / 3) - Math.floor(gi / 3)) * pitchY
+		return 'transform:translate(' + dx + 'px,' + dy + 'px)'
 	}
 
-	function onCardTouchStart(e : any, gi : number) : void {
-		// vdom 模板 $event 为 Any（项目规范 3.4），内部断言为触摸事件
-		const te = e as UniTouchEvent
-		if (!editMode.value || dragIndex.value != -1 || te.touches.length == 0) {
+	/** 拖拽卡片的位移内联样式（px） */
+	function cardStyle(gi : number) : string {
+		if (dragIndex.value == gi) {
+			return 'transform:translate(' + dragX.value + 'px,' + dragY.value + 'px)'
+		}
+		if (dragIndex.value >= 0) {
+			return shiftStyleOf(gi, dragIndex.value, dragTarget.value)
+		}
+		return ''
+	}
+
+	/** 将实体书新的相对顺序写回完整书架列表（非笔记书籍保持原位置与相对次序）；返回顺序是否发生变化 */
+	function applyRealOrder(newRealIds : number[]) : boolean {
+		const full = books.value
+		const slots : number[] = []
+		const oldIds : number[] = []
+		for (let i = 0; i < full.length; i++) {
+			if (newRealIds.indexOf(full[i].id) >= 0) {
+				slots.push(i)
+				oldIds.push(full[i].id)
+			}
+		}
+		if (slots.length != newRealIds.length) {
+			return false
+		}
+		let changed = false
+		for (let i = 0; i < oldIds.length; i++) {
+			if (oldIds[i] != newRealIds[i]) {
+				changed = true
+				break
+			}
+		}
+		if (!changed) {
+			return false
+		}
+		const snapshot : LocalBook[] = []
+		for (let i = 0; i < full.length; i++) {
+			snapshot.push(full[i])
+		}
+		for (let i = 0; i < slots.length; i++) {
+			const id = newRealIds[i]
+			for (let j = 0; j < snapshot.length; j++) {
+				if (snapshot[j].id == id) {
+					full[slots[i]] = snapshot[j]
+					break
+				}
+			}
+		}
+		return true
+	}
+
+	/** 开始拖拽指定格位的卡片（触摸/Web 鼠标共用；实体书与虚拟书统一参与） */
+	function beginDrag(gi : number, clientX : number, clientY : number) : void {
+		if (!editMode.value || dragIndex.value != -1) {
 			return
 		}
 		const display = noteBooks.value
-		if (gi >= display.length || display[gi].virtual) {
+		if (gi < 0 || gi >= display.length) {
 			return
 		}
 		dragMoved = false
 		dragOriginReady = false
-		dragStartClientX = te.touches[0].clientX
-		dragStartClientY = te.touches[0].clientY
-		dragStartCol = gi % 3
+		// 触点与 rect 均为视口口径（画布内已含 transform 缩放），统一换算为布局口径后再与 rpx/px 网格比较
+		dragStartClientX = toCanvasX(clientX)
+		dragStartClientY = toCanvasY(clientY)
 		dragStartRow = Math.floor(gi / 3)
 		dragIndex.value = gi
+		dragTarget.value = gi
 		dragX.value = 0
 		dragY.value = 0
 		// 异步取卡片当前布局位置作为拖拽基准
 		uni.createSelectorQuery().select('#note-card-' + gi).boundingClientRect((res : any) : void => {
 			const rect = res == null ? null : (res as NodeInfo | null)
 			if (rect != null && dragIndex.value == gi) {
-				dragOriginX = rect.left ?? 0
-				dragOriginY = rect.top ?? 0
+				dragOriginX = toCanvasX(rect.left ?? 0)
+				dragOriginY = toCanvasY(rect.top ?? 0)
 				dragOriginReady = true
 			}
 		}).exec()
 	}
 
-	function onCardTouchMove(e : any, gi : number) : void {
-		const te = e as UniTouchEvent
-		if (dragIndex.value != gi || te.touches.length == 0 || !dragOriginReady) {
+	/** 拖拽跟手更新（触摸/Web 鼠标共用）：只更新目标格位与浮动位移，不修改数组顺序（松手时一次性落位） */
+	function updateDrag(clientX : number, clientY : number) : void {
+		if (dragIndex.value < 0 || !dragOriginReady) {
 			return
 		}
-		const rawDx = te.touches[0].clientX - dragStartClientX
-		const rawDy = te.touches[0].clientY - dragStartClientY
+		// 触点换算为布局口径（与卡片 inline translate 同口径，宽屏画布缩放下仍严格跟手）
+		const rawDx = toCanvasX(clientX) - dragStartClientX
+		const rawDy = toCanvasY(clientY) - dragStartClientY
 		if (!dragMoved && Math.abs(rawDx) + Math.abs(rawDy) <= 6) {
 			return
 		}
@@ -490,75 +604,196 @@
 		const pitchX = cellW + gapX
 		const pitchY = cellH + gapY
 		const display = noteBooks.value
-		// 仅实体书籍参与拖拽排序（虚拟书固定在实体书之后，占位不参与目标计算）
-		let realCount = 0
-		for (let i = 0; i < display.length; i++) {
-			if (!display[i].virtual) {
-				realCount++
-			}
-		}
-		if (realCount == 0) {
+		const total = display.length
+		if (total == 0) {
 			return
 		}
-		const realRowCount = Math.ceil(realCount / 3)
-		// 浮动卡片左上角 = 起始布局位 + 手指位移（与重排无关），据此计算目标格位，实时重排让位
+		const rowCount = Math.ceil(total / 3)
+		// 浮动卡片左上角 = 起始布局位 + 手指位移（与重排无关），据此计算目标格位
 		const gridTop = dragOriginY - dragStartRow * pitchY
 		const col = Math.max(0, Math.min(2, Math.round((dragOriginX + rawDx - rpxToPx(38)) / pitchX)))
-		const row = Math.max(0, Math.min(realRowCount - 1, Math.round((dragOriginY + rawDy - gridTop) / pitchY)))
-		const target = Math.max(0, Math.min(realCount - 1, row * 3 + col))
-		const cur = dragIndex.value
-		if (target != cur) {
-			// 完整书架顺序为真源：把被拖书移到目标书前/后（其余非笔记书保持原相对顺序），
-			// 笔记页视图与书架页手动顺序随之同步变化，落定后统一持久化与云端跟随
-			const dragged = display[cur]
-			const targetBook = display[target]
-			const full = books.value
-			let fromFull = 0
-			for (let i = 0; i < full.length; i++) {
-				if (full[i].id == dragged.id) {
-					fromFull = i
-					break
-				}
-			}
-			full.splice(fromFull, 1)
-			let targetFull = 0
-			for (let i = 0; i < full.length; i++) {
-				if (full[i].id == targetBook.id) {
-					targetFull = i
-					break
-				}
-			}
-			full.splice(target > cur ? targetFull + 1 : targetFull, 0, dragged)
-			dragIndex.value = target
-		}
-		// 卡片位移按「当前所在格位」扣掉重排带来的格位偏移，保持浮动卡片始终跟手
-		const curCol = dragIndex.value % 3
-		const curRow = Math.floor(dragIndex.value / 3)
-		dragX.value = rawDx - (curCol - dragStartCol) * pitchX
-		dragY.value = rawDy - (curRow - dragStartRow) * pitchY
+		const row = Math.max(0, Math.min(rowCount - 1, Math.round((dragOriginY + rawDy - gridTop) / pitchY)))
+		const target = Math.max(0, Math.min(total - 1, row * 3 + col))
+		dragTarget.value = target
+		dragX.value = rawDx
+		dragY.value = rawDy
 	}
 
-	function onCardTouchEnd() : void {
+	/** 结束拖拽（触摸/Web 鼠标共用）：按目标格位一次性落位自定义顺序；实体书相对顺序变化时写回书架并同步云端 */
+	function endDrag() : void {
 		if (dragIndex.value == -1) {
 			return
 		}
+		const from = dragIndex.value
+		const target = dragTarget.value
+		const moved = dragMoved
 		dragIndex.value = -1
+		dragTarget.value = -1
 		dragX.value = 0
 		dragY.value = 0
-		if (dragMoved) {
-			// 与书架页拖拽落定同口径：本地保存 + 云端手动顺序静默同步
-			saveBooks(books.value)
-			syncBookOrder(books.value)
+		dragOriginReady = false
+		if (moved && target >= 0 && target != from) {
+			const display = noteBooks.value
+			const total = display.length
+			if (from >= total || target >= total) {
+				return
+			}
+			// 生成新展示顺序：被拖卡片插入目标格位（实体书与虚拟书统一参与）
+			const next : NoteBookItem[] = []
+			for (let i = 0; i < total; i++) {
+				next.push(display[i])
+			}
+			const dragged = next[from]
+			next.splice(from, 1)
+			next.splice(target, 0, dragged)
+			const ids : number[] = []
+			const realIds : number[] = []
+			for (let i = 0; i < next.length; i++) {
+				ids.push(next[i].id)
+				if (!next[i].virtual) {
+					realIds.push(next[i].id)
+				}
+			}
+			notesOrder.value = ids
+			saveNotesOrder(ids)
+			if (applyRealOrder(realIds)) {
+				saveBooks(books.value)
+				syncBookOrder(books.value)
+			}
 		}
 	}
 
-	/** 长按实体书籍卡片：唤醒编辑模式（虚拟书固定排在末尾、不可拖拽，不触发编辑） */
-	function onCardLongPress(book : NoteBookItem) : void {
-		if (editMode.value || book.virtual) {
+	function onCardTouchStart(e : any, gi : number) : void {
+		// vdom 模板 $event 为 Any（项目规范 3.4），内部断言为触摸事件
+		const te = e as UniTouchEvent
+		// #ifdef WEB
+		// 新的触摸手势开始：清掉上一次长按残留的合成 click 抑制标记
+		touchLongPressSuppressed = false
+		// #endif
+		if (te.touches.length == 0) {
+			return
+		}
+		beginDrag(gi, te.touches[0].clientX, te.touches[0].clientY)
+	}
+
+	function onCardTouchMove(e : any) : void {
+		const te = e as UniTouchEvent
+		if (dragIndex.value < 0 || te.touches.length == 0) {
+			return
+		}
+		updateDrag(te.touches[0].clientX, te.touches[0].clientY)
+	}
+
+	function onCardTouchEnd() : void {
+		endDrag()
+	}
+
+	/** 长按书籍卡片：唤醒编辑模式（实体书与虚拟书均可进入编辑并参与拖拽排序） */
+	function onCardLongPress(_book : NoteBookItem) : void {
+		if (editMode.value) {
 			return
 		}
 		enterEdit()
 	}
+
+	/** 触摸长按入口（模板 @longpress）：H5 触摸松手会补发 click，先打抑制标记再走统一长按处理 */
+	function onCardTouchLongPress(book : NoteBookItem) : void {
+		// #ifdef WEB
+		touchLongPressSuppressed = true
+		// #endif
+		onCardLongPress(book)
+	}
+
+	// #ifdef WEB
+	/** 桌面端无 touch 事件：鼠标桥接卡片长按（按下 350ms 未移动即触发，对齐 uni-app longpress 时长） */
+	let webCardPressTimer = -1
+	let webCardPressX = 0
+	let webCardPressY = 0
+
+	/** 清除鼠标长按计时器 */
+	function clearCardPressTimer() : void {
+		if (webCardPressTimer >= 0) {
+			clearTimeout(webCardPressTimer)
+			webCardPressTimer = -1
+		}
+	}
+
+	/** 按卡片网格下标取当前展示项（越界返回 null） */
+	function bookAtCardIndex(gi : number) : NoteBookItem | null {
+		const list = noteBooks.value
+		if (gi < 0 || gi >= list.length) {
+			return null
+		}
+		return list[gi]
+	}
+
+	/** 鼠标按下：命中书籍卡片时，编辑模式开始拖拽排序，非编辑模式启动 350ms 长按计时 */
+	function onWebCardMouseDown(e : MouseEvent) : void {
+		if (e.button != 0) {
+			return
+		}
+		// 新的按下 = 上一次长按手势已结束：清掉残留的合成 click 抑制标记
+		mouseLongPressSuppressed = false
+		clearCardPressTimer()
+		const target = e.target as Element
+		if (target.closest == null) {
+			return
+		}
+		const card = target.closest('.book-item')
+		if (card == null) {
+			return
+		}
+		const cardId = card.id
+		if (!cardId.startsWith('note-card-')) {
+			return
+		}
+		const gi = parseInt(cardId.substring('note-card-'.length))
+		if (isNaN(gi)) {
+			return
+		}
+		const book = bookAtCardIndex(gi)
+		if (book == null) {
+			return
+		}
+		e.preventDefault()
+		if (editMode.value) {
+			// 编辑模式：鼠标按下即开始拖拽（与触摸拖拽共用同一手势核心，虚拟书同样可拖）
+			beginDrag(gi, e.clientX, e.clientY)
+			return
+		}
+		webCardPressX = e.clientX
+		webCardPressY = e.clientY
+		webCardPressTimer = setTimeout(() : void => {
+			webCardPressTimer = -1
+			mouseLongPressSuppressed = true
+			onCardLongPress(book)
+		}, 350)
+	}
+
+	/** 鼠标移动：拖拽跟手更新 + 位移超过容差取消长按检测（对齐 uni-app longpress 的移动取消语义） */
+	function onWebCardMouseMove(e : MouseEvent) : void {
+		if (dragIndex.value >= 0) {
+			updateDrag(e.clientX, e.clientY)
+		}
+		if (webCardPressTimer >= 0 && (Math.abs(e.clientX - webCardPressX) > 10 || Math.abs(e.clientY - webCardPressY) > 10)) {
+			clearCardPressTimer()
+		}
+	}
+
+	/** 鼠标释放：结束拖拽/长按检测（随后若派发 click 由拖拽或抑制标记拦截） */
+	function onWebCardMouseUp(_e : MouseEvent) : void {
+		clearCardPressTimer()
+		if (dragIndex.value >= 0) {
+			endDrag()
+		}
+	}
+
+	onReady(() => {
+		document.addEventListener('mousedown', onWebCardMouseDown)
+		window.addEventListener('mousemove', onWebCardMouseMove)
+		window.addEventListener('mouseup', onWebCardMouseUp)
+	})
+	// #endif
 
 	/** ===== 点击书籍进入阅读（与书架页 openBook 同口径） ===== */
 
@@ -695,6 +930,17 @@
 
 	/** 卡片点击：拖拽后拦截误触；编辑模式无动作；虚拟书回首页展示对应诗词；实体书进入阅读 */
 	function onCardTap(book : NoteBookItem) : void {
+		// #ifdef WEB
+		// 长按触发的合成 click：吞掉，避免误触打开书籍/回首页
+		if (touchLongPressSuppressed) {
+			touchLongPressSuppressed = false
+			return
+		}
+		if (mouseLongPressSuppressed) {
+			mouseLongPressSuppressed = false
+			return
+		}
+		// #endif
 		if (dragMoved) {
 			dragMoved = false
 			return
@@ -736,6 +982,16 @@
 	onResize(() : void => {
 		syncWindowMetrics()
 	})
+
+	// #ifdef WEB
+	/** 卸载移除 Web 端鼠标长按桥接监听（页面重建不残留旧句柄） */
+	onUnload(() : void => {
+		clearCardPressTimer()
+		document.removeEventListener('mousedown', onWebCardMouseDown)
+		window.removeEventListener('mousemove', onWebCardMouseMove)
+		window.removeEventListener('mouseup', onWebCardMouseUp)
+	})
+	// #endif
 </script>
 
 <style lang="scss">
@@ -756,7 +1012,8 @@
 		box-sizing: border-box;
 	}
 
-	/* 主内容：左右 38rpx 与书架页网格同宽（三列卡片 206rpx + 间距 28rpx 恰好铺满） */
+	/* 主内容：左右 38rpx 与书架页网格同宽（三列卡片 206rpx + 间距 28rpx 恰好铺满）。
+	   overflow 显式 visible：view 默认 hidden 会把拖拽中的卡片裁在容器边界，跨行/移出网格时需始终保持完整可见 */
 	.notes-main {
 		width: 100%;
 		box-sizing: border-box;
@@ -764,6 +1021,7 @@
 		padding-right: 38rpx;
 		padding-bottom: 64rpx;
 		flex-direction: column;
+		overflow: visible;
 	}
 
 	/* 工具行：左侧编辑提示（编辑模式显示），右侧编辑/完成胶囊按钮 */
@@ -799,16 +1057,18 @@
 		color: $bai-on-primary;
 	}
 
-	/* 书籍网格（与书架页完全一致：3 列、列距 28rpx、行距 38rpx） */
+	/* 书籍网格（与书架页完全一致：3 列、列距 28rpx、行距 38rpx）；overflow visible 防拖拽卡片被行/网格裁剪 */
 	.shelf-grid {
 		margin-top: 32rpx;
 		flex-direction: column;
+		overflow: visible;
 	}
 
 	.shelf-row {
 		flex-direction: row;
 		align-items: flex-start;
 		margin-right: -28rpx;
+		overflow: visible;
 	}
 
 	.shelf-row-gap {
@@ -945,13 +1205,18 @@
 		color: $bai-mute;
 	}
 
-	/* 拖拽卡片置顶加影（与书架页一致） */
+	/* 拖拽卡片置顶（H5 端不加阴影/圆角：画布缩放下整卡阴影会罩住书名区形成多余光晕） */
 	.book-item-dragging {
 		position: relative;
 		z-index: 30;
 		opacity: 1;
+		/* #ifndef WEB */
 		box-shadow: $bai-shadow-dropdown;
 		border-radius: $bai-rounded-xl;
+		/* #endif */
+		/* #ifdef WEB */
+		user-select: none;
+		/* #endif */
 	}
 
 	/* 空态 */

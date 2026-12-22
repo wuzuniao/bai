@@ -163,6 +163,8 @@
 		right: 0;
 		flex-direction: row;
 		justify-content: center;
+		/* 叠在页面内容与书架拖拽卡片（z-index 30）之上，卡片可从导航栏下方经过 */
+		z-index: 35;
 	}
 
 	/* 白色胶囊容器：宽度包裹内容（不固定宽，随文案长度自适应，中英文均贴合三个按钮） */
