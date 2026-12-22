@@ -5,7 +5,7 @@
 	     整页滚动、可滚到导航胶囊之下。展示区铺到页面顶部（内部用 padding 让出状态栏与居中留白），
 	     划词浮层的定位原点与 rect 同口径 -->
 	<view class="poem-stage" :style="stageStyle">
-		<scroll-view class="poem-scroll" direction="vertical" :show-scrollbar="false" :lower-threshold="200" @scroll="onScrollClear" @scrolltolower="loadMoreRows">
+		<scroll-view class="poem-scroll" direction="vertical" :show-scrollbar="false" :scroll-top="poemScrollTop" :lower-threshold="200" @scroll="onScrollClear" @scrolltolower="loadMoreRows">
 			<view class="poem-inner" :style="innerStyle">
 				<!-- 诗文卡片（令牌 poem-card: 白底 圆角 xl 24px 内边距 24x16） -->
 				<view class="poem-card" :style="cardStyle">
@@ -213,6 +213,8 @@
 	/** 长文按句分批渲染：当前已渲染行数上限（初始 40 行，滚动到底追加） */
 	const RENDER_BATCH_SIZE = 40
 	const renderLimit = ref<number>(RENDER_BATCH_SIZE)
+	/** 卡片滚动复位锚点（px，绑 scroll-view 的 scroll-top）：只写复位值，不随手势回写（避免反馈循环） */
+	const poemScrollTop = ref<number>(0)
 	/** 随机诗词请求进行中标记（防重复点击/刷新并发） */
 	let randomPoemFetching = false
 	/** 首页 onShow 首次引导标记（避免重复触发 H5 刷新判断/待刷新消费） */
@@ -1151,6 +1153,15 @@
 		if (renderLimit.value < total) {
 			renderLimit.value = Math.min(total, renderLimit.value + RENDER_BATCH_SIZE)
 		}
+	}
+
+	/** 诗词内容刷新后把卡片滚回头部：scroll-top 同值不触发滚动，先写非零再归零
+	 *  （与 DictionaryPanel resetScroll 同模式） */
+	function resetPoemScroll() : void {
+		poemScrollTop.value = 1
+		setTimeout(() : void => {
+			poemScrollTop.value = 0
+		}, 30)
 	}
 
 	/** ===== 标题区划词（标题/时间作者：字符单元渲染，选区协议与诗句一致） ===== */
@@ -2150,6 +2161,7 @@
 		poemBookId.value = poem.poemBookId
 		displayScript.value = script
 		renderLimit.value = RENDER_BATCH_SIZE
+		resetPoemScroll()
 		saveVirtualPoemMeta(poem.poemBookId, poem.title, poem.author)
 		loadHomeNotes()
 	}
@@ -2172,6 +2184,7 @@
 		poemBookId.value = VIRTUAL_BOOK_ID
 		displayScript.value = CARD_SCRIPT_HANS
 		renderLimit.value = RENDER_BATCH_SIZE
+		resetPoemScroll()
 	}
 
 	/** 按虚拟书 id 取回首页诗词并展示（笔记页点击随机诗虚拟书卡片跳回首页时调用）；失败保留当前内容并刷新当前笔记 */
