@@ -34,6 +34,7 @@ from ..models import (
     UserPreference,
 )
 from ..schemas.reading import (
+    BookCardStyleBatch,
     BookCreate,
     BookmarksReplace,
     BookOrderBatch,
@@ -95,6 +96,7 @@ class ReadingService:
             "chapter_count": book.chapter_count,
             "has_preface": bool(book.has_preface),
             "sort_order": book.sort_order,
+            "card_style": book.card_style,
             "last_read_at": ReadingService.fmt_dt(book.last_read_at),
             "last_chapter": book.last_chapter,
             "last_page_index": book.last_page_index,
@@ -222,6 +224,22 @@ class ReadingService:
         updated = 0
         for book in result.scalars().all():
             book.sort_order = order_map[book.id]
+            updated += 1
+        if updated > 0:
+            await db.commit()
+        return updated
+
+    async def update_card_styles(
+        self, db: AsyncSession, user_id: int, data: BookCardStyleBatch
+    ) -> int:
+        """批量更新书架卡片样式（不存在的 id 跳过），返回实际更新行数"""
+        style_map = {item.id: item.card_style for item in data.items}
+        result = await db.execute(
+            select(UserBook).where(UserBook.user_id == user_id, UserBook.id.in_(style_map.keys()))
+        )
+        updated = 0
+        for book in result.scalars().all():
+            book.card_style = style_map[book.id]
             updated += 1
         if updated > 0:
             await db.commit()

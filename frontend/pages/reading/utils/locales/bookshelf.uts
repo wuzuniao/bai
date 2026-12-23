@@ -14,7 +14,7 @@ const zh = new Map<string, string>([
 	['bookshelf.claim', '领'],
 	['bookshelf.achieved', '已达成'],
 	['bookshelf.readMore', '再读 {0}'],
-	['bookshelf.stylePlain', '白卡'],
+	['bookshelf.stylePlain', '纯白'],
 	['bookshelf.stylePhoto', '深灰'],
 	['bookshelf.deleteN', '删除 {0} 本'],
 	['bookshelf.notFound', '未找到相关书籍'],

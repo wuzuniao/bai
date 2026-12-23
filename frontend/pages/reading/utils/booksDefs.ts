@@ -33,6 +33,8 @@ export type LocalBook = {
 	chapterCount: number
 	/** 第一章前有前置内容并生成序章（导入时固化） */
 	hasPreface: boolean
+	/** 书架卡片样式（plain=纯白 / photo=深灰，默认纯白；云端字段，随书架列表同步） */
+	cardStyle: string
 	/** 离线改动待回补（未登录复用云端行导入/阅读后置位；登录回补成功清除） */
 	dirty: boolean
 }

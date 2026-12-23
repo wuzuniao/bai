@@ -1210,7 +1210,7 @@
 		background-color: $bai-canvas-soft;
 	}
 
-	/* 当前目标档（item-card: 白卡置于白卡之上，靠 1px 浅灰描边区分层级，不加阴影） */
+	/* 当前目标档（item-card: 纯白卡片置于纯白卡片之上，靠 1px 浅灰描边区分层级，不加阴影） */
 	.tier-current {
 		background-color: $bai-canvas;
 		border: 1px solid $bai-pale;

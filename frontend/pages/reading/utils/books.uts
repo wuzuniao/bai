@@ -11,6 +11,7 @@ import {
 	registerBook,
 	updateBookProgress,
 	updateBookOrder,
+	updateBookCardStyles,
 	deleteBook,
 	reportMinutes,
 	reportReadingSessions,
@@ -73,6 +74,7 @@ function bookFromObject(obj : UTSJSONObject) : LocalBook | null {
 		pdfRatio: obj.getNumber('pdfRatio') ?? 0,
 		chapterCount: obj.getNumber('chapterCount') ?? 0,
 		hasPreface: obj.getBoolean('hasPreface') == true,
+		cardStyle: obj.getString('cardStyle') == 'photo' ? 'photo' : 'plain',
 		dirty: obj.getBoolean('dirty') == true
 	} as LocalBook
 }
@@ -111,6 +113,29 @@ export function syncBookOrder(list : LocalBook[]) : void {
 		items.push(item)
 	}
 	syncQuiet(updateBookOrder(items))
+}
+
+/** 书架卡片样式保存（本地缓存即写；有变化的云端书籍批量静默同步，离线负数 id 书随登录登记迁移时回写） */
+export function saveBookCardStyles(bookIds : number[], style : string) : void {
+	const list = loadBooks()
+	const items : UTSJSONObject[] = []
+	for (let i = 0; i < list.length; i++) {
+		const b = list[i]
+		if (bookIds.indexOf(b.id) < 0 || b.cardStyle == style) {
+			continue
+		}
+		b.cardStyle = style
+		if (b.id > 0) {
+			const item = {} as UTSJSONObject
+			item['id'] = b.id
+			item['card_style'] = style
+			items.push(item)
+		}
+	}
+	saveBooks(list)
+	if (items.length > 0) {
+		syncQuiet(updateBookCardStyles(items))
+	}
 }
 
 /** 缓存内按 id 定位书籍 */
@@ -194,6 +219,7 @@ function bookFromCloud(obj : UTSJSONObject) : LocalBook | null {
 		pdfRatio: obj.getNumber('pdf_ratio') ?? 0,
 		chapterCount: obj.getNumber('chapter_count') ?? 0,
 		hasPreface: obj.getBoolean('has_preface') == true,
+		cardStyle: obj.getString('card_style') == 'photo' ? 'photo' : 'plain',
 		dirty: false
 	} as LocalBook
 }
@@ -599,6 +625,7 @@ export function applyPendingImport(title : string, format : string, size : numbe
 		pdfRatio: 0,
 		chapterCount: chapterCount,
 		hasPreface: hasPreface,
+		cardStyle: 'plain',
 		dirty: false
 	} as LocalBook)
 	saveBooks(list)
@@ -760,6 +787,20 @@ async function migratePendingBook(book : LocalBook, data : UTSJSONObject) : Prom
 		throw new Error(t('books.cloudParseFail'))
 	}
 	cloudBook.path = newPath
+	// 离线期间的卡片样式选择（云端登记行默认纯白）：本地选了深灰则回写云端
+	if (book.cardStyle == 'photo' && cloudBook.cardStyle != 'photo') {
+		cloudBook.cardStyle = 'photo'
+		const styleItem = {} as UTSJSONObject
+		styleItem['id'] = newId
+		styleItem['card_style'] = 'photo'
+		const styleItems : UTSJSONObject[] = []
+		styleItems.push(styleItem)
+		try {
+			await updateBookCardStyles(styleItems)
+		} catch (e) {
+			console.warn('离线书籍卡片样式同步失败，保留本地样式：' + book.title, e)
+		}
+	}
 	if (book.lastReadAt > cloudReadMs) {
 		cloudBook.lastChapter = book.lastChapter
 		cloudBook.lastPageIndex = book.lastPageIndex

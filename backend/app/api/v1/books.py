@@ -15,6 +15,7 @@ from ...core.db import get_db
 from ...core.deps import get_current_user_id
 from ...core.response import response_service
 from ...schemas.reading import (
+    BookCardStyleBatch,
     BookCreate,
     BookmarksReplace,
     BookOrderBatch,
@@ -61,6 +62,17 @@ async def update_order(
 ) -> dict:
     """书架手动排序批量更新（拖拽落定一次提交）"""
     updated = await svc.update_order(db, user_id, data)
+    return response_service.ok({"updated": updated})
+
+
+@router.put("/card-style")
+async def update_card_style(
+    data: BookCardStyleBatch,
+    user_id: int = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """书架卡片样式批量更新（编辑模式所选或全部书籍）"""
+    updated = await svc.update_card_styles(db, user_id, data)
     return response_service.ok({"updated": updated})
 
 

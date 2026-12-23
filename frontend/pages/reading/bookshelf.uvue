@@ -62,13 +62,13 @@
 				<!-- 编辑工具行：卡片样式选择 + 批量删除 -->
 				<view v-if="editMode" class="edit-tools">
 					<view class="edit-styles">
-						<view class="style-btn" :class="shelfStyle == 'plain' ? 'style-btn-on' : ''" @click="setStyle('plain')">
+						<view class="style-btn" :class="styleActive('plain') ? 'style-btn-on' : ''" @click="setStyle('plain')">
 							<view class="style-dot style-dot-light"></view>
-							<text class="style-btn-text" :class="shelfStyle == 'plain' ? 'style-btn-text-on' : ''">{{ t('bookshelf.stylePlain') }}</text>
+							<text class="style-btn-text" :class="styleActive('plain') ? 'style-btn-text-on' : ''">{{ t('bookshelf.stylePlain') }}</text>
 						</view>
-						<view class="style-btn" :class="shelfStyle == 'photo' ? 'style-btn-on' : ''" @click="setStyle('photo')">
+						<view class="style-btn" :class="styleActive('photo') ? 'style-btn-on' : ''" @click="setStyle('photo')">
 							<view class="style-dot style-dot-dark"></view>
-							<text class="style-btn-text" :class="shelfStyle == 'photo' ? 'style-btn-text-on' : ''">{{ t('bookshelf.stylePhoto') }}</text>
+							<text class="style-btn-text" :class="styleActive('photo') ? 'style-btn-text-on' : ''">{{ t('bookshelf.stylePhoto') }}</text>
 						</view>
 					</view>
 					<view v-if="selectedKeys.length > 0" class="edit-delete" @click="deleteSelected">
@@ -93,8 +93,8 @@
 						>
 							<!-- 书籍封面（包装层承载右下角勾选点） -->
 							<view class="cover-wrap">
-								<!-- 白卡样式 -->
-								<view v-if="shelfStyle == 'plain'" class="cover-plain">
+								<!-- 纯白样式 -->
+								<view v-if="book.cardStyle == 'plain'" class="cover-plain">
 									<text class="cover-plain-title">{{ book.title }}</text>
 									<text class="cover-plain-format">{{ book.format }}</text>
 								</view>
@@ -107,8 +107,8 @@
 									</view>
 								</view>
 								<!-- 状态角标（仅本地=「本地」/ 仅云端=「云端」/ 本地云端都有=无角标：水印式低对比小字；plain 右下与格式水印对位（编辑模式避让勾选点隐藏）、photo 左上避让右上水印） -->
-								<view v-if="badgeOf(book) != '' && (shelfStyle != 'plain' || !editMode)" class="cloud-badge" :class="shelfStyle == 'plain' ? 'cloud-badge-plain' : 'cloud-badge-photo'">
-									<text class="cloud-badge-text" :class="shelfStyle == 'plain' ? 'cloud-badge-text-plain' : 'cloud-badge-text-photo'">{{ badgeOf(book) == 'local' ? t('bookshelf.local') : t('bookshelf.cloud') }}</text>
+								<view v-if="badgeOf(book) != '' && (book.cardStyle != 'plain' || !editMode)" class="cloud-badge" :class="book.cardStyle == 'plain' ? 'cloud-badge-plain' : 'cloud-badge-photo'">
+									<text class="cloud-badge-text" :class="book.cardStyle == 'plain' ? 'cloud-badge-text-plain' : 'cloud-badge-text-photo'">{{ badgeOf(book) == 'local' ? t('bookshelf.local') : t('bookshelf.cloud') }}</text>
 								</view>
 								<!-- 编辑勾选点（封面右下角） -->
 								<view
@@ -186,7 +186,7 @@
 			</view>
 		</view>
 
-		<!-- 删除确认弹窗（ex-modal-card：白卡 圆角 xl 提升阴影；勾选「同时删除云端数据」才一并删云端，仅所选含云端书籍且已登录时显示勾选行） -->
+		<!-- 删除确认弹窗（ex-modal-card：纯白 圆角 xl 提升阴影；勾选「同时删除云端数据」才一并删云端，仅所选含云端书籍且已登录时显示勾选行） -->
 		<view v-if="deleteConfirmOpen" class="delete-mask" @click="closeDeleteConfirm">
 			<view class="delete-card" @click.stop>
 				<text class="delete-title">{{ tf('bookshelf.deleteConfirmN', [selectedKeys.length.toString()]) }}</text>
@@ -231,8 +231,8 @@
 	import BottomNavBar from '@/components/common/BottomNavBar.uvue'
 	import { PLACEHOLDER_STYLE } from '@/utils/theme.uts'
 	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
-	import { loadBooks, saveBooks, syncBookOrder, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
-	import { saveBookshelfStyle, loadBookshelfStyle, saveBookshelfSort, loadBookshelfSort } from '@/utils/readerTypes.uts'
+	import { loadBooks, saveBooks, syncBookOrder, saveBookCardStyles, removeBookData, getTodayMinutes, fetchBooksFromCloud, cleanupLegacyBooks, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
+	import { saveBookshelfSort, loadBookshelfSort } from '@/utils/readerTypes.uts'
 	import { importBook, runBookSync, restoreEmptyShelfFromCloud } from '@/pages/reading/utils/bookparse.uts'
 	import { convertDocToDocx, cleanupDocConvertTemp, setDocConvertHost, setDocConvertHostReady, handleDocConvertMessage, handleDocConvertError } from '@/pages/reading/utils/docconvert.uts'
 	// #ifdef APP-HARMONY
@@ -342,9 +342,7 @@
 		return tf('bookshelf.readMore', [fmtRemainMinutes(REWARD_TIERS[i].minutes - todayMinutes.value)])
 	})
 
-	/** 书架卡片统一样式：plain 白卡 / photo 深灰卡 */
-
-	const shelfStyle = ref('plain')
+	/** 书架卡片样式按书存储（book.cardStyle：plain 纯白 / photo 深灰卡，默认纯白）；编辑模式选中书籍后点样式按钮只改所选，未选中时改全部 */
 
 	/** 内联搜索栏状态（置于过滤 computed 之前：排序视图依赖此声明；Stitch: 打开时隐藏搜索图标，输入显示清空钮） */
 
@@ -403,12 +401,6 @@
 	const addCellNewRow = computed(() : boolean => {
 		return !isSearching.value && sortedBooks.value.length % 3 == 0
 	})
-
-	/** 从缓存读取书架卡片样式（云端偏好由 App 启动/本页刷新时落缓存） */
-
-	function readStyleFromCache() : void {
-		shelfStyle.value = loadBookshelfStyle()
-	}
 
 	const menuOpen = ref(false)
 
@@ -469,7 +461,6 @@
 	function loadShelf() : void {
 		books.value = loadBooks()
 		todayMinutes.value = getTodayMinutes()
-		readStyleFromCache()
 		applyLocalTierStates()
 	}
 
@@ -503,7 +494,6 @@
 		loadShelf()
 		books.value = await fetchBooksFromCloud()
 		todayMinutes.value = getTodayMinutes()
-		readStyleFromCache()
 		currentSort.value = loadBookshelfSort()
 		await refreshTierStates()
 		await autoRestoreFromCloud()
@@ -562,16 +552,6 @@
 		return book.path.length > 0 ? 'local' : ''
 	}
 
-	/** 切换书架卡片统一样式（缓存 + 云端偏好跟随） */
-
-	function setStyle(style : string) : void {
-		if (shelfStyle.value == style) {
-			return
-		}
-		shelfStyle.value = style
-		saveBookshelfStyle(style)
-	}
-
 	/** 顶部导航行顶部（px）：小程序端与右上角胶囊同行，Web/App 端为状态栏下 14px */
 
 	const navTop = ref(14)
@@ -623,6 +603,48 @@
 		} else {
 			selectedKeys.value.push(book.id)
 		}
+	}
+
+	/** 样式按钮高亮：有选中书时按所选是否全为该样式判定，无选中时按全部书籍（空书架默认纯白高亮） */
+	function styleActive(style : string) : boolean {
+		const list = books.value
+		const hasSelection = selectedKeys.value.length > 0
+		if (!hasSelection && list.length == 0) {
+			return style == 'plain'
+		}
+		let total = 0
+		for (let i = 0; i < list.length; i++) {
+			if (hasSelection && selectedKeys.value.indexOf(list[i].id) < 0) {
+				continue
+			}
+			total++
+			if (list[i].cardStyle != style) {
+				return false
+			}
+		}
+		return total > 0
+	}
+
+	/** 应用卡片样式：编辑模式有选中书时只作用于所选（未选中保持原样），未选中任何书时作用于全部书籍；本地即写 + 云端静默跟随 */
+	function setStyle(style : string) : void {
+		const list = books.value
+		const targets : number[] = []
+		if (selectedKeys.value.length > 0) {
+			for (let i = 0; i < list.length; i++) {
+				if (selectedKeys.value.indexOf(list[i].id) >= 0) {
+					targets.push(list[i].id)
+				}
+			}
+		} else {
+			for (let i = 0; i < list.length; i++) {
+				targets.push(list[i].id)
+			}
+		}
+		if (targets.length == 0) {
+			return
+		}
+		saveBookCardStyles(targets, style)
+		books.value = loadBooks()
 	}
 
 	/** 进入编辑模式（+ 菜单「编辑书架」；编辑为全量管理操作，同时收起搜索避免过滤视图与拖拽索引错位） */

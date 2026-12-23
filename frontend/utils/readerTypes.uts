@@ -310,7 +310,7 @@ export function buildSpanSegs(s0 : SelSpan, parasOf : (cid : number) => Paragrap
 }
 
 // 划线/想法/书签/设置的本地存储 key（缓存真源收口本文件，外部一律经下方读写工具访问；
-// 划线/想法/书签按书籍隔离（key 带云端书籍 id），设置与书架样式为全局键）
+// 划线/想法/书签按书籍隔离（key 带云端书籍 id），阅读设置与书架排序为全局键）
 let activeBookId : number = 0
 /** 书籍锁定标志：setActiveBookId 后为 true。0 为首页诗《无题》虚拟书（云端 reading_notes 以
  *  book_id=0 存储，无 user_books 行，cid=0 唯一章、origin=诗行序号），key 同样有效；
@@ -496,13 +496,7 @@ export function saveBookshelfSort(mode : string) : void {
 	pushPreferencesQuiet()
 }
 
-/** 书架卡片样式持久化（书架页调用；随偏好整包云端跟随） */
-export function saveBookshelfStyle(style : string) : void {
-	uni.setStorageSync('bookshelf_style', style)
-	pushPreferencesQuiet()
-}
-
-/** 偏好整包云端跟随（阅读设置四项 + 书架样式 + 书架排序模式 + 各端朗读音色；静默同步） */
+/** 偏好整包云端跟随（阅读设置四项 + 书架排序模式 + 各端朗读音色；静默同步） */
 function pushPreferencesQuiet() : void {
 	const s = loadSettings()
 	const prefs = {} as UTSJSONObject
@@ -510,8 +504,6 @@ function pushPreferencesQuiet() : void {
 	prefs['pageTurn'] = s.pageTurn
 	prefs['theme'] = s.theme
 	prefs['fontKey'] = loadStoredFontKey()
-	const style  = uni.getStorageSync('bookshelf_style')
-	prefs['bookshelfStyle'] = typeof style == 'string' ? style as string : 'plain'
 	prefs['bookshelfSort'] = loadBookshelfSort()
 	// 朗读音色按端分别记录（各端可选音色不同，互不覆盖；本端只改自己那一项，整包携带其余端记录）
 	const ttsVoices = {} as UTSJSONObject
@@ -792,18 +784,9 @@ export async function fetchBookmarksToCache(bookId : number) : Promise<void> {
 	}
 }
 
-/** 读取本地书架卡片样式（缺省/非法回退 plain；云端偏好由 App 启动/书架刷新落缓存） */
-export function loadBookshelfStyle() : string {
-	const stored  = uni.getStorageSync('bookshelf_style')
-	if (typeof stored == 'string' && ((stored as string) == 'plain' || (stored as string) == 'photo')) {
-		return stored as string
-	}
-	return 'plain'
-}
-
 /**
  * 云端偏好应用到本地缓存（App 启动调用）：
- * bookshelfStyle → bookshelf_style；bookshelfSort → bookshelf_sort；阅读设置四项 → reader_settings + reader_font；
+ * bookshelfSort → bookshelf_sort；阅读设置四项 → reader_settings + reader_font；
  * ttsVoice（各端朗读音色映射）→ 各端 tts_voice_* 本地键（只覆盖云端存在的端键，保留本地其余端）。
  * 键名与既有读取方（bookshelf 页 / SettingsPanel / ReaderControl）保持不变，本地读取零改动。
  * 置于本模块（而非阅读分包的 books.uts）：App.uvue 只依赖主包模块，避免把整条书架/书籍工具链拉回主包
@@ -811,10 +794,6 @@ export function loadBookshelfStyle() : string {
 export function applyCloudPreferences(prefs : UTSJSONObject | null) : void {
 	if (prefs == null) {
 		return
-	}
-	const style = prefs.getString('bookshelfStyle')
-	if (style == 'plain' || style == 'photo') {
-		uni.setStorageSync('bookshelf_style', style)
 	}
 	const sort = prefs.getString('bookshelfSort')
 	if (sort == 'manual' || sort == 'recent' || sort == 'added') {

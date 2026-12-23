@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS `user_books` (
   `chapter_count` INT NOT NULL DEFAULT 0 COMMENT '章节数（txt=解析章数含序章；PDF=页数；EPUB=spine 章数；MD/DOCX=标题切章数；MOBI/AZW3=解析分节章数；重导入时回填）',
   `has_preface` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '序章存在性（txt/MD 兜底规则与 EPUB 前置 spine 产生；导入时固化，重导入时回填）',
   `sort_order` INT NOT NULL DEFAULT 0 COMMENT '书架手动排序（越小越前）',
+  `card_style` VARCHAR(10) NOT NULL DEFAULT 'plain' COMMENT '书架卡片样式（plain=纯白 / photo=深灰）',
   `last_read_at` DATETIME NULL COMMENT '最近阅读时刻（NULL=未读）',
   `last_chapter` INT NOT NULL DEFAULT -1 COMMENT '最近章 id（-1=未读；PDF 恒 -1）',
   `last_page_index` INT NOT NULL DEFAULT 0 COMMENT '章内页码 0-based（txt 恢复定位）',
@@ -88,11 +89,11 @@ CREATE TABLE IF NOT EXISTS `reading_daily_stats` (
   KEY `idx_rds_date_user` (`stat_date`, `user_id`, `minutes`)
 ) COMMENT='每日阅读时长统计';
 
--- 5. 用户阅读偏好（单行 JSON：阅读设置 字号/翻页/主题/字体 + 书架卡片样式）
+-- 5. 用户阅读偏好（单行 JSON：阅读设置 字号/翻页/主题/字体 + 书架排序模式）
 CREATE TABLE IF NOT EXISTS `user_preferences` (
   `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
   `user_id` BIGINT NOT NULL COMMENT '业务用户 id（JWT sub）',
-  `prefs` JSON NOT NULL COMMENT '偏好配置（reader_settings：字号/翻页/主题/字体；bookshelf_style：白卡/深灰）',
+  `prefs` JSON NOT NULL COMMENT '偏好配置（reader_settings：字号/翻页/主题/字体；bookshelf_sort：书架排序）',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY `uk_up_user` (`user_id`)

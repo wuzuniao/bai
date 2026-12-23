@@ -33,9 +33,9 @@
 								@touchend="onCardTouchEnd"
 								@touchcancel="onCardTouchCancel"
 							>
-								<!-- 书籍封面（与书架页完全一致：白卡 / 深灰卡 + 状态角标） -->
+								<!-- 书籍封面（与书架页完全一致：纯白 / 深灰卡 + 状态角标） -->
 								<view class="cover-wrap">
-									<view v-if="shelfStyle == 'plain'" class="cover-plain">
+									<view v-if="book.cardStyle == 'plain'" class="cover-plain">
 										<text class="cover-plain-title">{{ book.title }}</text>
 										<text class="cover-plain-format">{{ book.format }}</text>
 									</view>
@@ -46,8 +46,8 @@
 											<text class="cover-author">{{ book.author }}</text>
 										</view>
 									</view>
-									<view v-if="badgeOf(book) != ''" class="cloud-badge" :class="shelfStyle == 'plain' ? 'cloud-badge-plain' : 'cloud-badge-photo'">
-										<text class="cloud-badge-text" :class="shelfStyle == 'plain' ? 'cloud-badge-text-plain' : 'cloud-badge-text-photo'">{{ badgeOf(book) == 'local' ? t('bookshelf.local') : t('bookshelf.cloud') }}</text>
+									<view v-if="badgeOf(book) != ''" class="cloud-badge" :class="book.cardStyle == 'plain' ? 'cloud-badge-plain' : 'cloud-badge-photo'">
+										<text class="cloud-badge-text" :class="book.cardStyle == 'plain' ? 'cloud-badge-text-plain' : 'cloud-badge-text-photo'">{{ badgeOf(book) == 'local' ? t('bookshelf.local') : t('bookshelf.cloud') }}</text>
 									</view>
 								</view>
 								<!-- 书名与笔记条数（想法 / 划线） -->
@@ -73,7 +73,7 @@
 	 * 笔记子页（pages/reading/notes.uvue）
 	 * --------------------------------------------------------------------------
 	 * 入口：设置页与朗读音色同组的「笔记」行。内容使用书架页书籍卡片形式（同款三列网格、
-	 * 白卡/深灰卡样式与状态角标），展示有划线或想法笔记的书籍（含首页诗词虚拟书：默认
+	 * 纯白/深灰卡样式与状态角标），展示有划线或想法笔记的书籍（含首页诗词虚拟书：默认
 	 * 《无题》与随机诗），卡片下方显示想法/划线条数。
 	 * 虚拟书：卡片默认排在实体书籍之后，点击后写入首页展示请求并回首页展示对应诗词
 	 * （0=内置《无题》，其余=后端 poem_book_id）；点击不进入阅读页。
@@ -92,7 +92,7 @@
 	import type { LocalBook } from '@/pages/reading/utils/booksDefs.ts'
 	import { loadBooks, saveBooks, syncBookOrder, fetchBooksFromCloud, updateBookReading, createReadingClock } from '@/pages/reading/utils/books.uts'
 	import { ensureBookLocal } from '@/pages/reading/utils/cloudsync.uts'
-	import { loadBookshelfStyle, countCachedNoteCounts, listCachedHomePoemBookIds, loadNotesOrder, saveNotesOrder, isHomePoemBookId } from '@/utils/readerTypes.uts'
+	import { countCachedNoteCounts, listCachedHomePoemBookIds, loadNotesOrder, saveNotesOrder, isHomePoemBookId } from '@/utils/readerTypes.uts'
 	import { loadVirtualPoemMeta, markHomePoemBook } from '@/utils/homePoemTrigger.uts'
 	import { goRootTab, TAB_ROUTE_HOME } from '@/utils/rootnav.uts'
 	import { fetchNotesSummary } from '@/api/reading.uts'
@@ -132,6 +132,8 @@
 		author: string
 		format: string
 		path: string
+		/** 书架卡片样式（plain=纯白 / photo=深灰；实体书取书架记录，虚拟书恒为纯白） */
+		cardStyle: string
 		virtual: boolean
 	}
 
@@ -152,9 +154,6 @@
 
 	/** 首次数据加载完成标记（避免加载前闪现空态） */
 	const loaded = ref(false)
-
-	/** 书架卡片样式（白卡 / 深灰卡），与书架页共用偏好 */
-	const shelfStyle = ref('plain')
 
 	/** 编辑模式：可拖拽排序（无选中删除） */
 	const editMode = ref(false)
@@ -205,6 +204,7 @@
 				author: b.author,
 				format: b.format,
 				path: b.path,
+				cardStyle: b.cardStyle,
 				virtual: false
 			} as NoteBookItem)
 		}
@@ -240,6 +240,7 @@
 				author: author,
 				format: poemFormat,
 				path: '',
+				cardStyle: 'plain',
 				virtual: true
 			} as NoteBookItem)
 		}
@@ -362,7 +363,6 @@
 	/** 同步渲染本地缓存（先展示后刷新，避免网络等待白屏） */
 	function loadLocal() : void {
 		books.value = loadBooks()
-		shelfStyle.value = loadBookshelfStyle()
 		refreshLocalStats()
 	}
 
@@ -407,7 +407,6 @@
 		loadLocal()
 		try {
 			books.value = await fetchBooksFromCloud()
-			shelfStyle.value = loadBookshelfStyle()
 			refreshLocalStats()
 			await refreshCloudStats()
 		} catch (e) {

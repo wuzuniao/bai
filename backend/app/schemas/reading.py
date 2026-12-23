@@ -24,6 +24,14 @@ class BookFormats:
     SOURCES: tuple[str, ...] = ("txt", "pdf", "epub", "md", "docx", "mobi", "azw3", "listen")
 
 
+class BookCardStyles:
+    """书架卡片样式白名单（plain=纯白 / photo=深灰）"""
+
+    PLAIN = "plain"
+    PHOTO = "photo"
+    STYLES: tuple[str, ...] = (PLAIN, PHOTO)
+
+
 class BookCreate(BaseModel):
     """导入登记（POST /books；同用户「书名 + 格式」复用已有行，仅回填元数据）"""
 
@@ -77,6 +85,27 @@ class BookOrderBatch(BaseModel):
     """书架手动排序批量（拖拽落定一次提交全部受影响行）"""
 
     items: list[BookOrderItem] = Field(min_length=1, max_length=1000)
+
+
+class BookCardStyleItem(BaseModel):
+    """书架卡片样式单项"""
+
+    id: int = Field(gt=0)
+    card_style: str = Field(description="plain / photo")
+
+    @field_validator("card_style", mode="before")
+    @classmethod
+    def validate_card_style(cls, v: str) -> str:
+        v = SecuritySanitizer.clean_text(v, max_length=10).lower()
+        if v not in BookCardStyles.STYLES:
+            raise ValueError("card_style 仅支持 " + " / ".join(BookCardStyles.STYLES))
+        return v
+
+
+class BookCardStyleBatch(BaseModel):
+    """书架卡片样式批量（编辑模式一次提交所选或全部书籍）"""
+
+    items: list[BookCardStyleItem] = Field(min_length=1, max_length=1000)
 
 
 class UnderlineUpsert(BaseModel):

@@ -19,7 +19,7 @@
 		initLocale()
 		// WEB 端 SSO 恢复已收敛至 store 初始化（stores/user.uts loadUserFromStorage：
 		// 本地无令牌时经父域 Cookie 平台令牌异步交换恢复，N34）
-		// 云端偏好预取：落本地缓存（reader_settings/reader_font/bookshelf_style/bookshelf_sort），
+		// 云端偏好预取：落本地缓存（reader_settings/reader_font/bookshelf_sort），
 		// 各组件首帧读取本地键即可拿到云端值；未登录不发请求（走本地默认）
 		pullCloudPreferencesQuiet()
 	})

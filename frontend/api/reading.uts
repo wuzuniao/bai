@@ -52,6 +52,13 @@ export function updateBookOrder(items: UTSJSONObject[]) : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/books/order', 'PUT', data))
 }
 
+/** 书架卡片样式批量更新（items: [{id, card_style}]，plain=纯白 / photo=深灰） */
+export function updateBookCardStyles(items: UTSJSONObject[]) : Promise<ApiResponse> {
+	const data = {} as UTSJSONObject
+	data['items'] = items
+	return request(apiOpts('/api/v1/books/card-style', 'PUT', data))
+}
+
 /** 删除书籍（后端级联清理划线/想法/书签） */
 export function deleteBook(bookId: number) : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/books/' + bookId, 'DELETE', emptyBody()))
@@ -164,7 +171,7 @@ export function fetchPreferences() : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/preferences', 'GET', null))
 }
 
-/** 偏好整包写入（阅读设置 + 书架样式） */
+/** 偏好整包写入（阅读设置 + 书架排序模式） */
 export function savePreferences(prefs: UTSJSONObject) : Promise<ApiResponse> {
 	const data = {} as UTSJSONObject
 	data['prefs'] = prefs

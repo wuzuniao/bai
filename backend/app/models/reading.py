@@ -51,6 +51,13 @@ class UserBook(Base):
     sort_order: Mapped[int] = mapped_column(
         nullable=False, default=0, server_default="0", comment="书架手动排序（越小越前）"
     )
+    card_style: Mapped[str] = mapped_column(
+        VARCHAR(10),
+        nullable=False,
+        default="plain",
+        server_default="plain",
+        comment="书架卡片样式（plain=纯白 / photo=深灰）",
+    )
     last_read_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True, default=None, comment="最近阅读时刻（NULL=未读）"
     )

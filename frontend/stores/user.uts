@@ -154,7 +154,7 @@ export const useUserStore = defineStore('user', () => {
 			}
 		}
 		saveUserLocal()
-		// 登录成功后拉取云端偏好（阅读设置/书架样式/排序模式）落本地缓存
+		// 登录成功后拉取云端偏好（阅读设置/书架排序模式）落本地缓存
 		pullCloudPreferencesQuiet()
 		// 同步登录态到父域 SSO Cookie（WEB 端）：其他子域据此实现「一处登录，处处通行」
 		syncAuthCookie({
@@ -352,7 +352,7 @@ export class UserStore extends PiniaStoreBase {
 			}
 		}
 		this.saveUserLocal()
-		// 登录成功后拉取云端偏好（阅读设置/书架样式/排序模式）落本地缓存
+		// 登录成功后拉取云端偏好（阅读设置/书架排序模式）落本地缓存
 		pullCloudPreferencesQuiet()
 		// 同步登录态到父域 SSO Cookie（WEB 端）：其他子域据此实现「一处登录，处处通行」
 		syncAuthCookie({

@@ -1,6 +1,8 @@
 """Pydantic 校验模型聚合"""
 
 from .reading import (
+    BookCardStyleBatch,
+    BookCardStyleItem,
     BookCreate,
     BookmarkItem,
     BookmarksReplace,
@@ -14,6 +16,8 @@ from .reading import (
 )
 
 __all__ = [
+    "BookCardStyleBatch",
+    "BookCardStyleItem",
     "BookCreate",
     "BookmarkItem",
     "BookmarksReplace",
