@@ -16,11 +16,12 @@ export function fetchCloudObjects() : Promise<ApiResponse> {
 	return request(apiOpts('/api/v1/cos/objects', 'GET', null, 15000))
 }
 
-/** 上传预签名 URL（data: {key, url, expires_in}；书名/格式服务端白名单校验） */
-export function fetchUploadUrl(title: string, format: string) : Promise<ApiResponse> {
+/** 上传预签名 URL（data: {key, url, expires_in}；书名/格式服务端白名单校验；size 为字节数，供云接口配额预检） */
+export function fetchUploadUrl(title: string, format: string, size: number) : Promise<ApiResponse> {
 	const data = {} as UTSJSONObject
 	data['title'] = title
 	data['format'] = format
+	data['size'] = size
 	return request(apiOpts('/api/v1/cos/upload-url', 'POST', data, 15000))
 }
 

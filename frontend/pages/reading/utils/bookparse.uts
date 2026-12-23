@@ -758,7 +758,7 @@ type CloudItem = {
 
 /** 单本上传（取预签名 → 读本地字节 → PUT 直传；失败抛错） */
 async function uploadBook(book : LocalBook) : Promise<void> {
-	const urlRes = await fetchUploadUrl(sanitizeTitle(book.title), book.format.toLowerCase())
+	const urlRes = await fetchUploadUrl(sanitizeTitle(book.title), book.format.toLowerCase(), book.size)
 	if (urlRes.code != 0 || urlRes.data == null) {
 		throw new Error(urlRes.msg)
 	}

@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from ..core.sanitizer import SecuritySanitizer
 from .reading import BookFormats
 
 
 class CloudBookRequest(BaseModel):
-    """云端同步书籍参数（书名 + 格式；对象 key 由服务端按用户目录拼装，前端不可传路径）"""
+    """云端同步书籍参数（书名 + 格式；对象 key 由服务端按用户目录拼装，前端不可传路径）
+
+    size 仅上传签发预签名 URL 时使用（前端读取的本地字节数，供云接口配额预检；
+    旧客户端缺省 0 兼容）。
+    """
 
     title: str
     format: str
+    size: int | None = Field(default=None, ge=0, le=5 * 1024**3, description="上传书籍大小（字节）")
 
     @field_validator("title", mode="before")
     @classmethod

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from ...core.auth_client import auth_client
 from ...core.deps import get_current_payload
 from ...core.response import response_service
 from ...schemas.cos import CloudBookRequest
@@ -25,6 +26,16 @@ def _member_guard(payload: dict) -> int:
     if not svc.is_member(payload):
         raise HTTPException(status_code=403, detail="云端同步为黑铁及以上会员专享功能")
     return int(payload["sub"])
+
+
+async def _reserve_cloud_quota(user_id: int, metric_code: str, amount: int) -> None:
+    """云接口配额预检（auth 不可达/超时 fail-open 放行，由 auth_client 记日志）"""
+    data = await auth_client.reserve_cloud_quota(user_id, metric_code, max(int(amount), 0))
+    if data is None:
+        return
+    if not data.get("allowed", True):
+        message = str(data.get("message") or "本月云接口额度已用完，请稍后重试")
+        raise HTTPException(status_code=429, detail=message)
 
 
 @router.get("/objects")
@@ -44,6 +55,7 @@ async def create_upload_url(
     """签发单本上传预签名 URL（PUT 对象，10 分钟有效）"""
     user_id = _member_guard(payload)
     user_dir = await svc.get_user_dir(user_id)
+    await _reserve_cloud_quota(user_id, "cos_storage", int(data.size or 0))
     key, url = await svc.create_presigned_put(user_dir, data.title, data.format)
     return response_service.ok({"key": key, "url": url, "expires_in": svc.PRESIGN_TTL})
 
@@ -59,7 +71,8 @@ async def create_download_url(
     # 查询参数白名单校验（复用 schema 清洗规则，保证与上传同构）
     data = CloudBookRequest(title=title, format=book_format)
     user_dir = await svc.get_user_dir(user_id)
-    key, url = await svc.create_presigned_get(user_dir, data.title, data.format)
+    key, url, size = await svc.create_presigned_get_with_size(user_dir, data.title, data.format)
+    await _reserve_cloud_quota(user_id, "cos_download", size)
     return response_service.ok({"key": key, "url": url, "expires_in": svc.PRESIGN_TTL})
 
 

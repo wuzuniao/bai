@@ -88,12 +88,15 @@ class AuthClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def _post_json(self, path: str, json_body: dict | None = None) -> dict:
+    async def _post_json(
+        self, path: str, json_body: dict | None = None, timeout: float | None = None
+    ) -> dict:
         """调用 auth 服务 POST 接口并返回 JSON（非 2xx 抛异常由调用方处理）"""
         resp = await self._http.post(
             self._auth_url(path),
             json=json_body or {},
             headers=self._service_headers(),
+            timeout=timeout if timeout is not None else self.HTTP_TIMEOUT,
         )
         resp.raise_for_status()
         return resp.json()
@@ -287,6 +290,39 @@ class AuthClient:
         if data.get("code") != 0:
             raise RuntimeError(f"auth 授权失败：{data.get('msg', '未知错误')}")
         return data.get("data") or {}
+
+    # ==================== 云接口配额预检（服务间调用，fail-open） ====================
+
+    async def reserve_cloud_quota(self, user_id: int, metric_code: str, amount: int) -> dict | None:
+        """
+        请求 auth 预检并登记在途预占（POST /internal/cloud-quota/reserve）
+        - 用于 COS 上传（cos_storage）/下载（cos_download）前置拦截
+        - 任何异常/超时/非 0 响应返回 None，由调用方 fail-open 放行并记日志
+        :return: auth data（{allowed, message, ...}）；失败返回 None
+        """
+        try:
+            data = await self._post_json(
+                "/internal/cloud-quota/reserve",
+                {
+                    "client_id": settings.AUTH_CLIENT_ID,
+                    "user_id": user_id,
+                    "metric_code": metric_code,
+                    "amount": max(int(amount), 0),
+                },
+                timeout=settings.AUTH_QUOTA_TIMEOUT_SECONDS,
+            )
+        except Exception as e:
+            logger.warning(
+                f"云接口配额预检失败（fail-open 放行）metric={metric_code} user_id={user_id}：{e}"
+            )
+            return None
+        if data.get("code") != 0:
+            logger.warning(
+                f"云接口配额预检返回异常（fail-open 放行）metric={metric_code} "
+                f"user_id={user_id}：{data.get('msg', '未知错误')}"
+            )
+            return None
+        return data.get("data") or {"allowed": True}
 
 
 # 模块级单例（全项目经 auth_client 使用）

@@ -292,11 +292,12 @@ class CosService:
         url = self._cos_presign_url("PUT", f"/{key}", creds)
         return key, url
 
-    async def resolve_object_key(self, user_dir: str, title: str, ext: str) -> str | None:
+    async def resolve_object_with_size(
+        self, user_dir: str, title: str, ext: str
+    ) -> tuple[str, int] | None:
         """
-        按书名定位用户目录内真实对象 key（扩展名大小写不敏感）
-        桶内对象扩展名大小写不保证与业务一致（如手动上传的 .TXT），下载/删除前须定位真实 key
-        :return: 真实完整 key；未找到返回 None
+        按书名定位用户目录内真实对象 key 并返回对象大小（字节，用于云接口配额预检）
+        :return: (key, size)；未找到返回 None
         :raises BusinessError: 列举失败（转 400 业务错误）
         """
         clean_title = self.sanitize_segment(title)
@@ -311,9 +312,13 @@ class CosService:
             raise BusinessError("云端清单查询失败，请稍后重试")
         want = ext.lower()
         root = ElementTree.fromstring(content)
-        fallback: str | None = None
+        fallback: tuple[str, int] | None = None
         for node in root.findall("Contents"):
             key = node.findtext("Key") or ""
+            try:
+                size = int(node.findtext("Size") or "0")
+            except ValueError:
+                size = 0
             name = key.rsplit("/", 1)[-1]
             dot = name.rfind(".")
             if dot <= 0:
@@ -322,21 +327,43 @@ class CosService:
                 continue
             # 扩展名精确小写优先（上传恒小写，保证下载到最新上传内容）；其余大小写变体兜底
             if name[dot + 1 :] == ext.lower():
-                return key
+                return key, size
             if fallback is None:
-                fallback = key
+                fallback = (key, size)
         return fallback
+
+    async def resolve_object_key(self, user_dir: str, title: str, ext: str) -> str | None:
+        """
+        按书名定位用户目录内真实对象 key（扩展名大小写不敏感）
+        桶内对象扩展名大小写不保证与业务一致（如手动上传的 .TXT），下载/删除前须定位真实 key
+        :return: 真实完整 key；未找到返回 None
+        :raises BusinessError: 列举失败（转 400 业务错误）
+        """
+        found = await self.resolve_object_with_size(user_dir, title, ext)
+        return found[0] if found else None
+
+    async def create_presigned_get_with_size(
+        self, user_dir: str, title: str, ext: str
+    ) -> tuple[str, str, int]:
+        """
+        签发单本下载预签名 URL 并返回对象大小（字节，供云接口配额预检）
+        :return: (object_key, url, size)；未找到对象时按规范小写 key 签发且 size=0
+        """
+        found = await self.resolve_object_with_size(user_dir, title, ext)
+        if found is not None:
+            key, size = found
+        else:
+            key, size = self.object_key(user_dir, title, ext), 0
+        creds = await self.issue_temp_credentials(user_dir)
+        url = self._cos_presign_url("GET", f"/{key}", creds)
+        return key, url, size
 
     async def create_presigned_get(self, user_dir: str, title: str, ext: str) -> tuple[str, str]:
         """
         签发单本下载预签名 URL（GET 对象；仅限该用户目录内；扩展名大小写不敏感定位真实 key）
         :return: (object_key, url)（未找到对象时按规范小写 key 签发，GET 404 由前端缺失哨兵处理）
         """
-        key = await self.resolve_object_key(user_dir, title, ext)
-        if key is None:
-            key = self.object_key(user_dir, title, ext)
-        creds = await self.issue_temp_credentials(user_dir)
-        url = self._cos_presign_url("GET", f"/{key}", creds)
+        key, url, _size = await self.create_presigned_get_with_size(user_dir, title, ext)
         return key, url
 
     # ==================== 服务端 COS 直调（永久密钥：桶列举 / 对象删除） ====================

@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # 令牌撤销增量同步间隔（秒）：后台循环每该间隔拉取一次 auth 的撤销日志，
     # 决定「改密码/退出/删号后旧令牌在本服务的最大残留窗口」
     REVOCATION_SYNC_INTERVAL_SECONDS: int = 300
+    # 云接口配额预检超时（秒）：auth 不可达/超时按 fail-open 放行并记日志
+    AUTH_QUOTA_TIMEOUT_SECONDS: float = 2.0
 
     # CORS 允许的源（逗号分隔；小程序/App 请求不携带 Origin，不受 CORS 限制）
     CORS_ALLOW_ORIGINS: str = "https://bai.wuzuniao.com"
