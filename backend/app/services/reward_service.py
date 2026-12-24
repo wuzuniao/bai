@@ -1,46 +1,40 @@
 """
-活动奖励服务层（货币账户 / 签到 / 阅读时长档位奖励，面向对象：RewardService 类）
+活动奖励服务层（签到 / 阅读时长档位奖励，面向对象：RewardService 类）
 --------------------------------------------------------------------------
+- 货币钱包已迁移至 auth（person 全局共享、进位规则收口 auth）：
+  本服务只保留业务规则与本地领取记录，余额读取/入账全部经 auth_client 调用 auth
 - 业务规则：
   - 签到：自然周口径，周一~周五 +5 铜币、周六 +10、周日大礼 +20；
     「已连续签到」= 本周从周一起的连续签到天数（断签从缺口次日重计，
     新的一周自然重计，与「断签或领奖后重新计算」文案一致）
   - 阅读档位：按日独立领取，5'/30'/120'/360'/720' 五档，档内奖励=基础+额外赠送；
-    时长上报确认后自动发放已达成的未领取档位（auto_claim_reached），无需手动领取，
-    发生自动发放时顺带自动签到（当日已签到则静默跳过）；
-    领取记录按 (user, date, tier) 唯一——余额被兑换/消费扣除后不影响
+    时长上报确认后自动发放已达成的未领取档位（auto_claim_reached），无需手动领取；
+    今日达到最低档且未签到时顺带自动签到（已签到则静默跳过）
+  - 领取记录按 (user, date, tier) 唯一——余额被兑换/消费扣除后不影响
     当日领取状态，不会随阅读时长重复发放
-  - 自动兑换：铜满 100 进 1 银、银满 100 进 1 金，入账时服务端自动进位，
-    产生成对增减流水
-- 发放入账（_credit）不 commit，由签到/领取入口统一提交，保证记录、
-  余额、流水同事务原子生效
+- 跨服务一致性：先调 auth 入账（自然幂等键：checkin:{date} / reading:{date}:{tier}）
+  → 成功后再写本地领取记录并提交；本地提交失败重试时 auth 返回 duplicated 不重复入账
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime
-from datetime import time as dtime
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.auth_client import auth_client
 from ..core.exceptions import BusinessError
-from ..models import (
-    CheckinRecord,
-    CoinAccount,
-    CoinTransaction,
-    ReadingDailyStat,
-    ReadingRewardClaim,
-)
+from ..models import CheckinRecord, ReadingDailyStat, ReadingRewardClaim
+from ..utils.logger import logger
 from ..utils.timezone import TimezoneUtil
 from .reading_service import reading_service
 
 
 class RewardService:
-    """活动奖励服务（余额 / 签到 / 补签 / 阅读档位奖励 / 金币支出与退款）"""
+    """活动奖励服务（签到 / 补签 / 阅读档位奖励，钱包读写委托 auth）"""
 
     # 每日签到基准奖励（索引 0=周一 ... 6=周日满勤大礼；周末两天的实际发放额按本周漏签天数顺延递减）
     CHECKIN_REWARDS: list[int] = [5, 5, 5, 5, 5, 10, 20]
@@ -58,7 +52,7 @@ class RewardService:
         (720, 144, 60),
     ]
 
-    # 币种编码
+    # 币种编码（与 auth 一致：0=铜 1=银 2=金；本服务只入账铜币）
     COIN_COPPER = 0
     COIN_SILVER = 1
     COIN_GOLD = 2
@@ -66,182 +60,53 @@ class RewardService:
     # 流水来源
     SOURCE_CHECKIN = "checkin"
     SOURCE_READING = "reading"
-    SOURCE_EXCHANGE = "exchange"
-    SOURCE_CONSUME = "consume"
-
-    # 自动兑换比率
-    COPPER_PER_SILVER = 100
-    SILVER_PER_GOLD = 100
 
     # 档位状态（接口取值）
     STATE_LOCKED = "locked"
     STATE_CLAIMABLE = "claimable"
     STATE_CLAIMED = "claimed"
 
+    # ==================== auth 入账辅助 ====================
+
     @staticmethod
-    def balance_to_dict(account: CoinAccount | None) -> dict[str, int]:
-        """账户行 → 余额字典（无账户行时全 0）"""
-        if account is None:
-            return {"gold": 0, "silver": 0, "copper": 0}
-        return {"gold": account.gold, "silver": account.silver, "copper": account.copper}
-
-    async def _today_gained_copper(self, db: AsyncSession, user_id: int, today: date) -> int:
-        """今日已获铜币 = 当日签到+阅读的铜币入账汇总（兑换增减不计入）
-
-        时间过滤用范围谓词（DATE(created_at)=x 无法走 idx_ct_user_time，流水表随时间无限增长）
-        """
-        day_start = datetime.combine(today, dtime.min)
-        day_end = datetime.combine(today + timedelta(days=1), dtime.min)
-        result = await db.execute(
-            select(func.coalesce(func.sum(CoinTransaction.amount), 0)).where(
-                CoinTransaction.user_id == user_id,
-                CoinTransaction.coin_type == self.COIN_COPPER,
-                CoinTransaction.amount > 0,
-                CoinTransaction.source.in_((self.SOURCE_CHECKIN, self.SOURCE_READING)),
-                CoinTransaction.created_at >= day_start,
-                CoinTransaction.created_at < day_end,
-            )
-        )
-        return int(result.scalar_one() or 0)
-
-    async def _credit(
-        self,
-        db: AsyncSession,
-        user_id: int,
+    def _credit_item(
+        coin_type: int,
         amount: int,
         source: str,
         source_id: str,
         remark: str,
-    ) -> dict[str, int]:
-        """
-        铜币入账 + 自动进位兑换 + 流水（不 commit，由调用方统一提交保证原子性）
-        - FOR UPDATE 锁账户行防并发丢失更新；首笔发放时建户
-        - 满额进位产生成对增减流水（铜 -100 / 银 +1；银 -100 / 金 +1）
-        :return: 入账后余额字典（供调用方直接返回，免 commit 后重查账户）
-        """
-        result = await db.execute(
-            select(CoinAccount).where(CoinAccount.user_id == user_id).with_for_update()
-        )
-        account = result.scalar_one_or_none()
-        if account is None:
-            account = CoinAccount(user_id=user_id)
-            db.add(account)
-            await db.flush()
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """构造 auth /internal/currency/credit 单条入账项（自然幂等键，不含 user_id）"""
+        return {
+            "coin_type": coin_type,
+            "amount": amount,
+            "source": source,
+            "source_id": source_id,
+            "remark": remark,
+            "idempotency_key": idempotency_key,
+        }
 
-        def _flow(
-            coin_type: int,
-            flow_amount: int,
-            flow_remark: str,
-            flow_source: str,
-            flow_source_id: str,
-        ) -> None:
-            db.add(
-                CoinTransaction(
-                    user_id=user_id,
-                    coin_type=coin_type,
-                    amount=flow_amount,
-                    source=flow_source,
-                    source_id=flow_source_id,
-                    remark=flow_remark,
-                )
-            )
+    @staticmethod
+    def _auth_balance(data: dict[str, Any]) -> dict[str, int]:
+        """从 auth 入账/汇总响应提取余额字典（缺省全 0）"""
+        raw = data.get("balance") or {}
+        return {
+            "gold": int(raw.get("gold") or 0),
+            "silver": int(raw.get("silver") or 0),
+            "copper": int(raw.get("copper") or 0),
+        }
 
-        account.copper += amount
-        _flow(self.COIN_COPPER, amount, remark, source, source_id)
-        while account.copper >= self.COPPER_PER_SILVER:
-            account.copper -= self.COPPER_PER_SILVER
-            account.silver += 1
-            _flow(
-                self.COIN_COPPER,
-                -self.COPPER_PER_SILVER,
-                "100 铜币自动兑换 1 银币",
-                self.SOURCE_EXCHANGE,
-                "",
-            )
-            _flow(self.COIN_SILVER, 1, "100 铜币自动兑换 1 银币", self.SOURCE_EXCHANGE, "")
-        while account.silver >= self.SILVER_PER_GOLD:
-            account.silver -= self.SILVER_PER_GOLD
-            account.gold += 1
-            _flow(
-                self.COIN_SILVER,
-                -self.SILVER_PER_GOLD,
-                "100 银币自动兑换 1 金币",
-                self.SOURCE_EXCHANGE,
-                "",
-            )
-            _flow(self.COIN_GOLD, 1, "100 银币自动兑换 1 金币", self.SOURCE_EXCHANGE, "")
-        return {"gold": account.gold, "silver": account.silver, "copper": account.copper}
+    @staticmethod
+    def _auth_today_gained(data: dict[str, Any]) -> int:
+        """从 auth 响应提取今日已获铜币（B 口径：当日 bai 全部正向铜币入账）"""
+        return int(data.get("today_gained_copper") or 0)
+
+    # ==================== 业务派生 ====================
 
     def _week_monday(self, today: date) -> date:
         """本周周一日期（自然周口径）"""
         return today - timedelta(days=today.weekday())
-
-    async def debit_gold(
-        self,
-        db: AsyncSession,
-        user_id: int,
-        amount: int,
-        source_id: str,
-        remark: str,
-    ) -> dict[str, int]:
-        """
-        金币支出（不 commit，由调用方统一提交保证原子性）
-        - FOR UPDATE 锁账户行防并发超扣；无账户行或余额不足抛 BusinessError
-        - 金币为最高币种，扣减不产生进位/兑换流水，仅写一条负流水
-        :return: 扣减后余额字典
-        """
-        if amount <= 0:
-            raise BusinessError("扣减数额无效")
-        result = await db.execute(
-            select(CoinAccount).where(CoinAccount.user_id == user_id).with_for_update()
-        )
-        account = result.scalar_one_or_none()
-        if account is None or account.gold < amount:
-            raise BusinessError("金币余额不足")
-        account.gold -= amount
-        db.add(
-            CoinTransaction(
-                user_id=user_id,
-                coin_type=self.COIN_GOLD,
-                amount=-amount,
-                source=self.SOURCE_CONSUME,
-                source_id=source_id,
-                remark=remark,
-            )
-        )
-        return {"gold": account.gold, "silver": account.silver, "copper": account.copper}
-
-    async def refund_gold(
-        self,
-        db: AsyncSession,
-        user_id: int,
-        amount: int,
-        source_id: str,
-        remark: str,
-    ) -> None:
-        """金币退款补偿（购买失败回滚；独立事务即时提交）"""
-        if amount <= 0:
-            raise BusinessError("退款数额无效")
-        result = await db.execute(
-            select(CoinAccount).where(CoinAccount.user_id == user_id).with_for_update()
-        )
-        account = result.scalar_one_or_none()
-        if account is None:
-            account = CoinAccount(user_id=user_id)
-            db.add(account)
-            await db.flush()
-        account.gold += amount
-        db.add(
-            CoinTransaction(
-                user_id=user_id,
-                coin_type=self.COIN_GOLD,
-                amount=amount,
-                source=self.SOURCE_CONSUME,
-                source_id=source_id,
-                remark=remark,
-            )
-        )
-        await db.commit()
 
     def _weekend_reward(self, weekday: int, missed_days: int) -> int:
         """周末签到奖励：按本周（周一~昨日）漏签天数顺延递减（周六漏 ≥1 天降至 +5；周日 0 漏 +20 / 1 漏 +10 / ≥2 漏 +5 保底）"""
@@ -270,12 +135,15 @@ class RewardService:
     # ==================== 查询 ====================
 
     async def get_summary(self, db: AsyncSession, user_id: int) -> dict[str, Any]:
-        """活动页聚合数据：余额 / 今日已获 / 阅读统计 / 本周签到 / 今日档位状态"""
+        """活动页聚合数据：余额 / 今日已获 / 阅读统计 / 本周签到 / 今日档位状态
+
+        auth 不可用时向上抛错，由路由返回失败响应（前端保留上次余额显示）。
+        """
         today = TimezoneUtil.today()
         monday = self._week_monday(today)
 
-        acc_row = await db.execute(select(CoinAccount).where(CoinAccount.user_id == user_id))
-        balance = self.balance_to_dict(acc_row.scalar_one_or_none())
+        summary = await auth_client.get_currency_summary(user_id)
+        balance = self._auth_balance(summary)
 
         # 本周签到记录（周一 ~ 今日）
         rec_rows = await db.execute(
@@ -332,7 +200,7 @@ class RewardService:
 
         return {
             "balance": balance,
-            "today_gained": await self._today_gained_copper(db, user_id, today),
+            "today_gained": self._auth_today_gained(summary),
             "reading": stats,
             "checkin": {
                 "streak_days": self._streak_days(checkin_dates, today),
@@ -361,6 +229,7 @@ class RewardService:
         """
         今日签到发放铜币，返回奖励、连续天数与最新余额
         - 周一~周六按基准档发放；周日按本周（周一~昨日）漏签天数顺延递减（满勤 +20 / 漏 1 +10 / 漏 ≥2 +5）
+        - 先调 auth 入账（自然幂等键 checkin:{date}）→ 再写本地签到记录并提交
         """
         today = TimezoneUtil.today()
         exists = await db.execute(
@@ -386,18 +255,30 @@ class RewardService:
             )
         else:
             reward = self.CHECKIN_REWARDS[today.weekday()]
+
+        credit = await auth_client.credit_coins(
+            user_id,
+            [
+                self._credit_item(
+                    self.COIN_COPPER,
+                    reward,
+                    self.SOURCE_CHECKIN,
+                    today.isoformat(),
+                    "每日签到",
+                    f"checkin:{today.isoformat()}",
+                )
+            ],
+        )
+        balance = self._auth_balance(credit)
+        today_gained = self._auth_today_gained(credit)
+
         record = CheckinRecord(user_id=user_id, checkin_date=today, reward=reward)
         db.add(record)
         try:
-            await db.flush()  # 取记录 id 供流水关联；唯一约束兜底并发双击
+            await db.commit()
         except IntegrityError:
             await db.rollback()
             raise BusinessError("今日已签到")
-
-        balance = await self._credit(
-            db, user_id, reward, self.SOURCE_CHECKIN, str(record.id), "每日签到"
-        )
-        await db.commit()
 
         dates = set(dates_before)
         dates.add(today)
@@ -406,7 +287,7 @@ class RewardService:
             "streak_days": self._streak_days(dates, today),
             "checked_today": True,
             "balance": balance,
-            "today_gained": await self._today_gained_copper(db, user_id, today),
+            "today_gained": today_gained,
         }
 
     # ==================== 会员补签 ====================
@@ -464,20 +345,31 @@ class RewardService:
 
         # 奖励按被补日期星期基准档（周一~五 +5 / 周六 +10 / 周日 +20）
         reward = self.CHECKIN_REWARDS[makeup_date.weekday()]
+        credit = await auth_client.credit_coins(
+            user_id,
+            [
+                self._credit_item(
+                    self.COIN_COPPER,
+                    reward,
+                    self.SOURCE_CHECKIN,
+                    makeup_date.isoformat(),
+                    "会员补签",
+                    f"checkin:{makeup_date.isoformat()}",
+                )
+            ],
+        )
+        balance = self._auth_balance(credit)
+        today_gained = self._auth_today_gained(credit)
+
         record = CheckinRecord(
             user_id=user_id, checkin_date=makeup_date, reward=reward, is_makeup=1
         )
         db.add(record)
         try:
-            await db.flush()  # 取记录 id 供流水关联；唯一约束 (user_id, checkin_date) 兜底并发重复补签
+            await db.commit()
         except IntegrityError:
             await db.rollback()
             raise BusinessError("该日已签到")
-
-        balance = await self._credit(
-            db, user_id, reward, self.SOURCE_CHECKIN, str(record.id), "会员补签"
-        )
-        await db.commit()
 
         rows = await db.execute(
             select(CheckinRecord.checkin_date).where(
@@ -493,7 +385,7 @@ class RewardService:
             "makeup_left": self.MAKEUP_QUOTA_PER_MONTH - used - 1,
             "streak_days": self._streak_days(dates, today),
             "balance": balance,
-            "today_gained": await self._today_gained_copper(db, user_id, today),
+            "today_gained": today_gained,
         }
 
     # ==================== 阅读档位奖励 ====================
@@ -511,6 +403,7 @@ class RewardService:
         - today_minutes：调用方已持有当日分钟数时传入以免重查（自动发放链路），
           手动领取端点不传由本方法自查
         - day：结算日期（跨零点回溯发放历史日档位用），缺省今日
+        - 先调 auth 入账（自然幂等键 reading:{date}:{tier}）→ 再写本地领取记录并提交
         返回领取额、档位状态与最新余额
         """
         tier = next((t for t in self.READING_TIERS if t[0] == tier_minutes), None)
@@ -541,54 +434,70 @@ class RewardService:
             raise BusinessError("阅读时长未达标，还不能领取")
 
         reward = base + bonus
+        credit = await auth_client.credit_coins(
+            user_id,
+            [
+                self._credit_item(
+                    self.COIN_COPPER,
+                    reward,
+                    self.SOURCE_READING,
+                    f"{settle_day.isoformat()}:{tier_minutes}",
+                    f"阅读 {tier_minutes} 分钟奖励",
+                    f"reading:{settle_day.isoformat()}:{tier_minutes}",
+                )
+            ],
+        )
+        balance = self._auth_balance(credit)
+        today_gained = self._auth_today_gained(credit)
+
         record = ReadingRewardClaim(
             user_id=user_id, claim_date=settle_day, tier_minutes=tier_minutes, reward=reward
         )
         db.add(record)
         try:
-            await db.flush()  # 取记录 id 供流水关联；唯一约束兜底并发重复领取
+            await db.commit()
         except IntegrityError:
             await db.rollback()
             raise BusinessError("该档位奖励已领取")
-
-        balance = await self._credit(
-            db,
-            user_id,
-            reward,
-            self.SOURCE_READING,
-            str(record.id),
-            f"阅读 {tier_minutes} 分钟奖励",
-        )
-        await db.commit()
 
         return {
             "tier_minutes": tier_minutes,
             "reward": reward,
             "balance": balance,
-            # 今日已获铜币恒按日历今日口径（与结算日无关）
-            "today_gained": await self._today_gained_copper(db, user_id, TimezoneUtil.today()),
+            # 今日已获铜币恒按日历今日口径（与结算日无关，auth B 口径）
+            "today_gained": today_gained,
         }
 
     async def auto_claim_reached(
         self, db: AsyncSession, user_id: int, today_minutes: int | None = None
     ) -> dict[str, Any]:
         """
-        自动领取今日已达成且未领取的全部阅读档位奖励（时长上报确认后调用，无需手动领取），
-        发生自动发放时顺带自动签到（当日已签到则静默跳过）
+        自动领取今日已达成且未领取的全部阅读档位奖励（时长上报确认后调用，无需手动领取）；
+        今日达到最低档且未签到时尝试自动签到（已签到静默跳过，auth 失败记日志下次重试）
         - today_minutes：调用方（/reading/minutes）刚更新过当日统计行时传入以免重查，未传时自查
         - 返回 {"claimed": 本次实际发放清单, "checkin": 本次自动签到结果}，供前端提示到账；
           checkin 为 None 表示未发生发放或当日已签到
         """
-        issued = await self._claim_reached_for_day(
-            db, user_id, TimezoneUtil.today(), today_minutes
-        )
+        today = TimezoneUtil.today()
+        if today_minutes is None:
+            minutes_row = await db.execute(
+                select(ReadingDailyStat.minutes).where(
+                    ReadingDailyStat.user_id == user_id,
+                    ReadingDailyStat.stat_date == today,
+                )
+            )
+            today_minutes = int(minutes_row.scalar_one_or_none() or 0)
+        issued = await self._claim_reached_for_day(db, user_id, today, today_minutes)
         checkin_result: dict[str, Any] | None = None
-        if issued:
-            # 发生自动发放时顺带自动签到（每日首次即 5 分钟档达成）；已签到抛业务异常静默跳过
+        # 今日达到最低档即尝试自动签到（幂等：已签到在 checkin 内抛业务异常静默跳过；
+        # auth 失败仅记日志，不阻塞本次已发阅读奖励返回，下次上报重试）
+        if today_minutes >= self.READING_TIERS[0][0]:
             try:
                 checkin_result = await self.checkin(db, user_id)
             except BusinessError:
                 pass
+            except Exception:
+                logger.exception("阅读上报自动签到失败（下次上报重试）user_id=%s", user_id)
         return {"claimed": issued, "checkin": checkin_result}
 
     async def auto_claim_for_day(
@@ -605,7 +514,7 @@ class RewardService:
         self, db: AsyncSession, user_id: int, day: date, day_minutes: int | None
     ) -> list[dict[str, int]]:
         """档位自动发放按日核心：低于最低档直接返回不再查领取记录；
-        可领档位批量发放（领取记录 + 铜币流水一次提交，见 _issue_reading_rewards）"""
+        可领档位批量入账（一次调 auth）+ 批量写本地领取记录"""
         if day_minutes is None:
             minutes_row = await db.execute(
                 select(ReadingDailyStat.minutes).where(
@@ -639,11 +548,24 @@ class RewardService:
         day_minutes: int,
     ) -> list[dict[str, int]]:
         """
-        批量发放阅读档位奖励：全部领取记录 + 铜币入账单事务一次提交（免逐档提交与逐档锁账户）
-        - 每档独立铜币流水（source_id 关联各自领取记录），账户行同事务内复用同一把锁
-        - 并发重复领取由唯一约束兜底：整批回滚后降级逐档发放（复用 claim_reading_reward，
-          单档冲突不拖累其余档位）
+        批量发放阅读档位奖励：先批量调 auth 入账（逐档自然幂等键，统一进位），
+        再批量写本地领取记录并提交（免逐档提交与逐档锁账户）
+        - 本地唯一约束兜底并发重复领取：整批回滚后降级逐档发放（复用 claim_reading_reward，
+          单档冲突不拖累其余档位；auth 入账幂等不会重复发币）
         """
+        items = [
+            self._credit_item(
+                self.COIN_COPPER,
+                base + bonus,
+                self.SOURCE_READING,
+                f"{day.isoformat()}:{tier_minutes}",
+                f"阅读 {tier_minutes} 分钟奖励",
+                f"reading:{day.isoformat()}:{tier_minutes}",
+            )
+            for tier_minutes, base, bonus in claimable
+        ]
+        await auth_client.credit_coins(user_id, items)
+
         records = [
             ReadingRewardClaim(
                 user_id=user_id, claim_date=day, tier_minutes=tier_minutes, reward=base + bonus
@@ -653,7 +575,7 @@ class RewardService:
         for record in records:
             db.add(record)
         try:
-            await db.flush()  # 取记录 id 供流水关联；唯一约束兜底并发重复领取
+            await db.commit()  # 唯一约束兜底并发重复领取
         except IntegrityError:
             await db.rollback()
             issued: list[dict[str, int]] = []
@@ -666,19 +588,10 @@ class RewardService:
                     continue  # 已领取（并发）/未达标（统计滞后）等业务异常，跳过待下次
                 issued.append({"tier_minutes": tier_minutes, "reward": int(result["reward"])})
             return issued
-        issued = []
-        for record, (tier_minutes, _base, _bonus) in zip(records, claimable):
-            await self._credit(
-                db,
-                user_id,
-                record.reward,
-                self.SOURCE_READING,
-                str(record.id),
-                f"阅读 {tier_minutes} 分钟奖励",
-            )
-            issued.append({"tier_minutes": tier_minutes, "reward": record.reward})
-        await db.commit()
-        return issued
+        return [
+            {"tier_minutes": tier_minutes, "reward": base + bonus}
+            for tier_minutes, base, bonus in claimable
+        ]
 
 
 # 模块级单例

@@ -327,7 +327,7 @@
 		}, (e: Error) => {
 			paying.value = false
 			uni.showToast({ title: e.message, icon: 'none' })
-			// 授权失败金币已自动退款，重新拉取余额回正
+			// 购买失败不会扣币，重新拉取余额回正
 			fetchActivitySummary().then((res: ApiResponse) => {
 				applyGoldBalance(res)
 			}, (_e: Error) => {

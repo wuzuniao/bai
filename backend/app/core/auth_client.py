@@ -15,6 +15,9 @@ auth 服务客户端（bai → auth 服务间通信封装，面向对象：AuthC
 3. （已下线）账号删除上报/合并协同：账号别名与合并改造（2026-10-01）后，账号合并与
    删号标记完全收敛在 auth 内部，业务库残留数据永久接受，撤销增量按本项目认识的
    identity id 比对
+4. 货币钱包与会员金币购买：余额/今日已获查询、铜币入账（签到/阅读，自然幂等键）、
+   会员金币购买单事务（扣金币 + 授权 + 落购买记录）均经 auth /internal/currency/*
+   与 /internal/membership/purchase 完成；auth 不可用时余额展示降级由前端保留上次值
 
 说明：邮箱/openid 查询依赖具体业务数据，待 bai 业务功能落地后按需扩展。
 
@@ -24,6 +27,7 @@ auth 服务客户端（bai → auth 服务间通信封装，面向对象：AuthC
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -38,6 +42,16 @@ from ..utils.timezone import TimezoneUtil
 from .config import settings
 
 
+class AuthServiceError(Exception):
+    """auth 服务调用异常（business=True 表示 auth 返回的业务校验错误，如金币余额不足）"""
+
+    def __init__(self, message: str, business: bool = False, status: int | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.business = business
+        self.status = status
+
+
 class AuthClient:
     """auth 服务间通信客户端（JWKS 公钥管理 / 撤销增量同步 / 服务间写调用）"""
 
@@ -49,6 +63,9 @@ class AuthClient:
 
     # HTTP 调用超时（秒）
     HTTP_TIMEOUT: float = 10.0
+
+    # 货币余额/汇总读取超时（秒）：auth 不可用时尽快降级，避免活动页长时间等待
+    CURRENCY_SUMMARY_TIMEOUT: float = 5.0
 
     def __init__(self) -> None:
         # 内存缓存：kid -> RSAPublicKey 公钥对象
@@ -100,6 +117,65 @@ class AuthClient:
         )
         resp.raise_for_status()
         return resp.json()
+
+    @staticmethod
+    def _extract_error_detail(resp: httpx.Response) -> str:
+        """解析 auth 错误响应 detail（字符串或 Pydantic 校验错误数组）为可读文案"""
+        try:
+            body = resp.json()
+        except Exception:
+            return f"auth 服务响应异常（{resp.status_code}）"
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if isinstance(detail, str) and detail:
+            return detail
+        if isinstance(detail, list):
+            msgs = [
+                str(item.get("msg"))
+                for item in detail
+                if isinstance(item, dict) and item.get("msg")
+            ]
+            if msgs:
+                return "；".join(msgs)
+        msg = body.get("msg") if isinstance(body, dict) else None
+        if isinstance(msg, str) and msg:
+            return msg
+        return f"auth 服务响应异常（{resp.status_code}）"
+
+    async def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json_body: dict | None = None,
+        timeout: float | None = None,
+    ) -> dict:
+        """调用 auth 内部接口：网络异常、4xx/5xx 与 code!=0 抛出带业务标记的 AuthServiceError"""
+        try:
+            resp = await self._http.request(
+                method,
+                self._auth_url(path),
+                params=params,
+                json=json_body if method != "GET" else None,
+                headers=self._service_headers(),
+                timeout=timeout if timeout is not None else self.HTTP_TIMEOUT,
+            )
+        except httpx.HTTPError as e:
+            raise AuthServiceError(f"auth 服务不可用：{e}") from e
+        if resp.status_code >= 400:
+            detail = self._extract_error_detail(resp)
+            raise AuthServiceError(
+                detail,
+                business=resp.status_code in (400, 404, 409, 422),
+                status=resp.status_code,
+            )
+        try:
+            data = resp.json()
+        except Exception as e:
+            raise AuthServiceError(f"auth 响应解析失败：{e}", status=resp.status_code) from e
+        if data.get("code") != 0:
+            raise AuthServiceError(str(data.get("msg") or "auth 服务返回错误"))
+        return data
 
     # ==================== JWKS 公钥管理 ====================
 
@@ -256,9 +332,41 @@ class AuthClient:
                 result[int(uid)] = str(item.get("username") or "")
         return result
 
-    # ==================== 会员购买授权（服务间写调用） ====================
+    # ==================== 货币钱包与会员金币购买（服务间调用） ====================
 
-    async def grant_membership(
+    async def get_currency_summary(self, user_id: int) -> dict:
+        """查询共享钱包余额与今日已获铜币（GET /internal/currency/summary）
+
+        :return: {balance: {gold, silver, copper}, today_gained_copper}
+        :raises AuthServiceError: auth 业务错误/不可用（由调用方决定降级）
+        """
+        data = await self._request_json(
+            "GET",
+            "/internal/currency/summary",
+            params={"client_id": settings.AUTH_CLIENT_ID, "user_id": user_id},
+            timeout=self.CURRENCY_SUMMARY_TIMEOUT,
+        )
+        return data.get("data") or {}
+
+    async def credit_coins(self, user_id: int, items: list[dict]) -> dict:
+        """请求 auth 入账（POST /internal/currency/credit，items 支持 1~N 条，逐条幂等）
+
+        :param items: [{coin_type, amount, source, source_id, remark, idempotency_key}]
+        :return: {balance, today_gained_copper, items: [{idempotency_key, duplicated, ...}]}
+        :raises AuthServiceError: auth 业务错误/不可用
+        """
+        data = await self._request_json(
+            "POST",
+            "/internal/currency/credit",
+            json_body={
+                "client_id": settings.AUTH_CLIENT_ID,
+                "user_id": user_id,
+                "items": items,
+            },
+        )
+        return data.get("data") or {}
+
+    async def purchase_membership(
         self,
         user_id: int,
         role_code: str,
@@ -266,30 +374,35 @@ class AuthClient:
         order_no: str,
         amount: float,
         currency: str,
+        remark: str = "",
     ) -> dict:
+        """请求 auth 会员金币购买（POST /internal/membership/purchase，单事务扣金币+授权）
+
+        - 网络/服务端异常时用同一 order_no 重试一次（auth 按订单号幂等，不会重复扣币）
+        - auth 业务校验失败（如金币余额不足）不重试，直接抛出 business=True 的异常
+        :return: {duplicated, role_code, expires_at, balance}
         """
-        请求 auth 服务授予会员角色（金币支付成功后调用；POST /internal/membership/grant）
-        - 计价与时长由本项目服务端下发（前端不可传价格），order_no 幂等防重放
-        - auth 侧续费顺延、落账购买记录并扇出令牌撤销（本项目撤销同步拉取后
-          旧令牌 401，客户端静默刷新即携带新角色）
-        :return: auth 响应 data（{duplicated, role_code, expires_at}）
-        :raises RuntimeError: auth 业务错误（code != 0）或网络异常（由调用方补偿退款）
-        """
-        data = await self._post_json(
-            "/internal/membership/grant",
-            {
-                "user_id": user_id,
-                "role_code": role_code,
-                "duration_days": duration_days,
-                "client_id": settings.AUTH_CLIENT_ID,
-                "order_no": order_no,
-                "amount": amount,
-                "currency": currency,
-            },
-        )
-        if data.get("code") != 0:
-            raise RuntimeError(f"auth 授权失败：{data.get('msg', '未知错误')}")
-        return data.get("data") or {}
+        payload = {
+            "user_id": user_id,
+            "role_code": role_code,
+            "duration_days": duration_days,
+            "client_id": settings.AUTH_CLIENT_ID,
+            "order_no": order_no,
+            "amount": amount,
+            "currency": currency,
+            "remark": remark,
+        }
+        for attempt in range(2):
+            try:
+                data = await self._request_json(
+                    "POST", "/internal/membership/purchase", json_body=payload
+                )
+                return data.get("data") or {}
+            except AuthServiceError as e:
+                if e.business or attempt == 1:
+                    raise
+            await asyncio.sleep(0.2)
+        raise AuthServiceError("auth 服务不可用")
 
     # ==================== 云接口配额预检（服务间调用，fail-open） ====================
 

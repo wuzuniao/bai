@@ -100,33 +100,9 @@ CREATE TABLE IF NOT EXISTS `user_preferences` (
 ) COMMENT='用户阅读偏好';
 
 -- =============================================================
--- 活动奖励表（货币 / 签到 / 阅读档位；业务规则见 app/services/reward_service.py 常量）
+-- 活动奖励表（签到 / 阅读档位；业务规则见 app/services/reward_service.py 常量）
+-- 货币账户与流水已迁移至 auth（person 全局共享钱包），本库不再保留 coin_* 表
 -- =============================================================
-
--- 6. 货币账户（金银铜余额；铜/银满 100 自动进位，余额恒 0-99）
-CREATE TABLE IF NOT EXISTS `coin_accounts` (
-  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
-  `user_id` BIGINT NOT NULL COMMENT '业务用户 id（JWT sub）',
-  `copper` INT NOT NULL DEFAULT 0 COMMENT '铜币余额（进位后恒 0-99）',
-  `silver` INT NOT NULL DEFAULT 0 COMMENT '银币余额（进位后恒 0-99）',
-  `gold` INT NOT NULL DEFAULT 0 COMMENT '金币余额',
-  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  UNIQUE KEY `uk_ca_user` (`user_id`)
-) COMMENT='货币账户（金银铜余额）';
-
--- 7. 货币流水（全部金银铜变动明细；「今日已获铜币」=当日 checkin/reading 铜币入账汇总）
-CREATE TABLE IF NOT EXISTS `coin_transactions` (
-  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
-  `user_id` BIGINT NOT NULL,
-  `coin_type` TINYINT(1) NOT NULL COMMENT '币种 0=铜 1=银 2=金',
-  `amount` INT NOT NULL COMMENT '变动量（正=入账 负=扣减；自动兑换产生成对增减流水）',
-  `source` VARCHAR(32) NOT NULL COMMENT '来源 checkin=每日签到 / reading=阅读档位奖励 / exchange=自动兑换 / consume=商城消费',
-  `source_id` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '来源单据 id（签到/领取记录 id；兑换为空）',
-  `remark` VARCHAR(100) NOT NULL DEFAULT '' COMMENT '变动说明',
-  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  KEY `idx_ct_user_time` (`user_id`, `created_at`)
-) COMMENT='货币流水';
 
 -- 8. 每日签到记录（一人一日一行；连续天数由本周记录推导，不落冗余字段；
 --    会员补签行 is_makeup=1，奖励按被补日星期基准档发放）

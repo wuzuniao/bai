@@ -21,6 +21,7 @@ from ...core.response import response_service
 from ...schemas.reading import MinutesReport, RankingQuery, ReportQuery, SessionsReport
 from ...services.reading_service import reading_service as svc
 from ...services.reward_service import reward_service as reward_svc
+from ...utils.logger import logger
 from ...utils.timezone import TimezoneUtil
 
 router = APIRouter(prefix="/reading", tags=["reading"])
@@ -35,15 +36,26 @@ async def report_minutes(
     """单次阅读结算上报（跨零点会话以 0 点截断分日入账，按日封顶 1440 并经节奏校验）；
     随后自动发放今日已达成的阅读档位奖励（发放时顺带自动签到），今日之外的历史日增量
     回溯发放当日档位奖励（不含签到，签到保持今日口径）"""
-    started = (
-        datetime.strptime(data.started_at, "%Y-%m-%d %H:%M:%S") if data.started_at else None
-    )
+    started = datetime.strptime(data.started_at, "%Y-%m-%d %H:%M:%S") if data.started_at else None
     stats, credited = await svc.add_minutes(db, user_id, data.minutes, started)
-    auto = await reward_svc.auto_claim_reached(db, user_id, stats["today_minutes"])
-    claimed = list(auto["claimed"])
+    auto_claimed: list = []
+    checkin_result = None
+    # auth 不可用时自动领取失败只记日志（本地时长已保存），下次上报按自然幂等键重试
+    try:
+        auto = await reward_svc.auto_claim_reached(db, user_id, stats["today_minutes"])
+        auto_claimed = list(auto["claimed"])
+        checkin_result = auto["checkin"]
+    except Exception:
+        logger.exception("阅读上报自动领取奖励失败（时长已保存，下次上报重试）user_id=%s", user_id)
+    claimed = auto_claimed
     for day, mins in sorted(credited.items()):
-        claimed.extend(await reward_svc.auto_claim_for_day(db, user_id, day, mins))
-    return response_service.ok({**stats, "claimed": claimed, "checkin": auto["checkin"]})
+        try:
+            claimed.extend(await reward_svc.auto_claim_for_day(db, user_id, day, mins))
+        except Exception:
+            logger.exception(
+                "阅读历史日档位自动领取失败（时长已保存）user_id=%s day=%s", user_id, day
+            )
+    return response_service.ok({**stats, "claimed": claimed, "checkin": checkin_result})
 
 
 @router.post("/sessions")
