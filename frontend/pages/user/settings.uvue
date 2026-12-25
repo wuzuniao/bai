@@ -43,7 +43,7 @@
 				</view>
 
 				<!-- 会员引导卡片（H5/安卓/鸿蒙渠道且已登录的普通用户可见；已登录黑铁及以上会员
-				     隐藏，微信小程序端任何情况下不显示。H5 端引导金币支付，App 端为法币展示
+				     隐藏，微信小程序端任何情况下不显示。H5 端引导灵石支付，App 端为法币展示
 				     （应用商店内购待接入）；样式与内容为纯前端静态展示，支付相关保留原配色） -->
 				<view v-if="showMemberCard" class="settings-page__member-card">
 					<view class="settings-page__member-glow"></view>

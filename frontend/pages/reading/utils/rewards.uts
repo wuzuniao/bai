@@ -14,11 +14,11 @@ import './locales/rewards.uts'
 import type { RewardTier } from './rewardsDefs.ts'
 
 export const REWARD_TIERS: RewardTier[] = [
-	{ minutes: 5, badge: "5'", title: 'rewards.tierTitle5', base: 1, bonus: 0 } as RewardTier,
-	{ minutes: 30, badge: "30'", title: 'rewards.tierTitle30', base: 6, bonus: 0 } as RewardTier,
-	{ minutes: 120, badge: '2h', title: 'rewards.tierTitle120', base: 24, bonus: 10 } as RewardTier,
-	{ minutes: 360, badge: '6h', title: 'rewards.tierTitle360', base: 72, bonus: 30 } as RewardTier,
-	{ minutes: 720, badge: '12h', title: 'rewards.tierTitle720', base: 144, bonus: 60 } as RewardTier,
+	{ minutes: 5, badge: "5'", title: 'rewards.tierTitle5', base: 10, bonus: 0 } as RewardTier,
+	{ minutes: 30, badge: "30'", title: 'rewards.tierTitle30', base: 60, bonus: 0 } as RewardTier,
+	{ minutes: 120, badge: '2h', title: 'rewards.tierTitle120', base: 240, bonus: 100 } as RewardTier,
+	{ minutes: 360, badge: '6h', title: 'rewards.tierTitle360', base: 720, bonus: 300 } as RewardTier,
+	{ minutes: 720, badge: '12h', title: 'rewards.tierTitle720', base: 1440, bonus: 600 } as RewardTier,
 ]
 
 /** 档位领取总额（基础 + 额外赠送） */

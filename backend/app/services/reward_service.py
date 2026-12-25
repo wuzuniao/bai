@@ -4,12 +4,13 @@
 - 货币钱包已迁移至 auth（person 全局共享、进位规则收口 auth）：
   本服务只保留业务规则与本地领取记录，余额读取/入账全部经 auth_client 调用 auth
 - 业务规则：
-  - 签到：自然周口径，周一~周五 +5 铜币、周六 +10、周日大礼 +20；
+  - 签到：自然周口径，周一~周五 +50 铜币、周六 +100、周日大礼 +200；
     「已连续签到」= 本周从周一起的连续签到天数（断签从缺口次日重计，
     新的一周自然重计，与「断签或领奖后重新计算」文案一致）
-  - 阅读档位：按日独立领取，5'/30'/120'/360'/720' 五档，档内奖励=基础+额外赠送；
-    时长上报确认后自动发放已达成的未领取档位（auto_claim_reached），无需手动领取；
-    今日达到最低档且未签到时顺带自动签到（已签到则静默跳过）
+  - 阅读档位：按日独立领取，5'/30'/120'/360'/720' 五档，档内奖励=基础+额外赠送
+    （档位数额已统一 ×10）；时长上报确认后自动发放已达成的未领取档位
+    （auto_claim_reached），无需手动领取；今日达到最低档且未签到时顺带自动签到
+    （已签到则静默跳过）
   - 领取记录按 (user, date, tier) 唯一——余额被兑换/消费扣除后不影响
     当日领取状态，不会随阅读时长重复发放
 - 跨服务一致性：先调 auth 入账（自然幂等键：checkin:{date} / reading:{date}:{tier}）
@@ -36,20 +37,20 @@ from .reading_service import reading_service
 class RewardService:
     """活动奖励服务（签到 / 补签 / 阅读档位奖励，钱包读写委托 auth）"""
 
-    # 每日签到基准奖励（索引 0=周一 ... 6=周日满勤大礼；周末两天的实际发放额按本周漏签天数顺延递减）
-    CHECKIN_REWARDS: list[int] = [5, 5, 5, 5, 5, 10, 20]
+    # 每日签到基准奖励（索引 0=周一 ... 6=周日满勤大礼；周末两天的实际发放额按本周漏签天数顺延递减；已统一 ×10）
+    CHECKIN_REWARDS: list[int] = [50, 50, 50, 50, 50, 100, 200]
 
-    # 周末奖励按本周（周一~昨日）漏签天数顺延递减：周六漏 0 天 +10、漏 ≥1 天 +5；
-    # 周日漏 0 天 +20、漏 1 天 +10、漏 ≥2 天 +5 保底（键=weekday，5=周六 6=周日）
-    WEEKEND_REWARDS_BY_MISS: dict[int, list[int]] = {5: [10, 5], 6: [20, 10, 5]}
+    # 周末奖励按本周（周一~昨日）漏签天数顺延递减：周六漏 0 天 +100、漏 ≥1 天 +50；
+    # 周日漏 0 天 +200、漏 1 天 +100、漏 ≥2 天 +50 保底（键=weekday，5=周六 6=周日）
+    WEEKEND_REWARDS_BY_MISS: dict[int, list[int]] = {5: [100, 50], 6: [200, 100, 50]}
 
-    # 阅读档位（阈值分钟, 基础奖励, 额外赠送）——档位数额与 frontend/utils/rewards.uts 双份同步维护
+    # 阅读档位（阈值分钟, 基础奖励, 额外赠送）——档位数额与 frontend/utils/rewards.uts 双份同步维护（已统一 ×10）
     READING_TIERS: list[tuple[int, int, int]] = [
-        (5, 1, 0),
-        (30, 6, 0),
-        (120, 24, 10),
-        (360, 72, 30),
-        (720, 144, 60),
+        (5, 10, 0),
+        (30, 60, 0),
+        (120, 240, 100),
+        (360, 720, 300),
+        (720, 1440, 600),
     ]
 
     # 币种编码（与 auth 一致：0=铜 1=银 2=金；本服务只入账铜币）
@@ -92,6 +93,7 @@ class RewardService:
         """从 auth 入账/汇总响应提取余额字典（缺省全 0）"""
         raw = data.get("balance") or {}
         return {
+            "lingshi": int(raw.get("lingshi") or 0),
             "gold": int(raw.get("gold") or 0),
             "silver": int(raw.get("silver") or 0),
             "copper": int(raw.get("copper") or 0),
@@ -109,7 +111,7 @@ class RewardService:
         return today - timedelta(days=today.weekday())
 
     def _weekend_reward(self, weekday: int, missed_days: int) -> int:
-        """周末签到奖励：按本周（周一~昨日）漏签天数顺延递减（周六漏 ≥1 天降至 +5；周日 0 漏 +20 / 1 漏 +10 / ≥2 漏 +5 保底）"""
+        """周末签到奖励：按本周（周一~昨日）漏签天数顺延递减（周六漏 ≥1 天降至 +50；周日 0 漏 +200 / 1 漏 +100 / ≥2 漏 +50 保底）"""
         ladder = self.WEEKEND_REWARDS_BY_MISS[weekday]
         return ladder[min(missed_days, len(ladder) - 1)]
 
@@ -228,7 +230,7 @@ class RewardService:
     async def checkin(self, db: AsyncSession, user_id: int) -> dict[str, Any]:
         """
         今日签到发放铜币，返回奖励、连续天数与最新余额
-        - 周一~周六按基准档发放；周日按本周（周一~昨日）漏签天数顺延递减（满勤 +20 / 漏 1 +10 / 漏 ≥2 +5）
+        - 周一~周六按基准档发放；周日按本周（周一~昨日）漏签天数顺延递减（满勤 +200 / 漏 1 +100 / 漏 ≥2 +50）
         - 先调 auth 入账（自然幂等键 checkin:{date}）→ 再写本地签到记录并提交
         """
         today = TimezoneUtil.today()
@@ -343,7 +345,7 @@ class RewardService:
         if used >= self.MAKEUP_QUOTA_PER_MONTH:
             raise BusinessError("本月补签次数已用完")
 
-        # 奖励按被补日期星期基准档（周一~五 +5 / 周六 +10 / 周日 +20）
+        # 奖励按被补日期星期基准档（周一~五 +50 / 周六 +100 / 周日 +200）
         reward = self.CHECKIN_REWARDS[makeup_date.weekday()]
         credit = await auth_client.credit_coins(
             user_id,

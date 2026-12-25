@@ -25,17 +25,21 @@
 					</view>
 					<view class="asset-total">
 						<text class="asset-total-label">{{ tr('reward.totalAssets') }}</text>
+						<view v-if="lingshiNum > 0" class="coin-item">
+							<image class="coin-icon" src="/static/icons/coin-lingshi.svg" />
+							<text class="coin-num">{{ lingshiNum }}</text>
+						</view>
 						<view class="coin-item">
-							<text class="coin-num">{{ goldNum }}</text>
 							<image class="coin-icon" src="/static/icons/coin-gold.svg" />
+							<text class="coin-num">{{ goldNum }}</text>
 						</view>
 						<view class="coin-item">
-							<text class="coin-num">{{ silverNum }}</text>
 							<image class="coin-icon" src="/static/icons/coin-silver.svg" />
+							<text class="coin-num">{{ silverNum }}</text>
 						</view>
 						<view class="coin-item">
-							<text class="coin-num">{{ copperNum }}</text>
 							<image class="coin-icon" src="/static/icons/coin-copper.svg" />
+							<text class="coin-num">{{ copperNum }}</text>
 						</view>
 					</view>
 				</view>
@@ -161,14 +165,15 @@
 		const idx = weekday >= 1 && weekday <= 7 ? weekday : 7
 		return tr('reward.week' + idx.toString())
 	}
-	/** 每日签到奖励档（周一~周五 +5、周六 +10、周日大礼 +20；与后端 CHECKIN_REWARDS 同步维护，未登录兜底展示用） */
-	const DEFAULT_WEEK_REWARDS: number[] = [5, 5, 5, 5, 5, 10, 20]
+	/** 每日签到奖励档（周一~周五 +50、周六 +100、周日大礼 +200；与后端 CHECKIN_REWARDS 同步维护，未登录兜底展示用） */
+	const DEFAULT_WEEK_REWARDS: number[] = [50, 50, 50, 50, 50, 100, 200]
 	/** 进度条满档分钟数（12h 最高档） */
 	const FULL_DAY_MINUTES = 720
 
 	// ==================== 页面状态 ====================
 
 	const todayGained = ref(0)
+	const lingshiNum = ref(0)
 	const goldNum = ref(0)
 	const silverNum = ref(0)
 	const copperNum = ref(0)
@@ -268,6 +273,7 @@
 		const balanceRaw = data['balance']
 		if (balanceRaw != null) {
 			const b = balanceRaw as UTSJSONObject
+			lingshiNum.value = b.getNumber('lingshi') ?? 0
 			goldNum.value = b.getNumber('gold') ?? 0
 			silverNum.value = b.getNumber('silver') ?? 0
 			copperNum.value = b.getNumber('copper') ?? 0
@@ -372,6 +378,7 @@
 		const balanceRaw = d['balance']
 		if (balanceRaw != null) {
 			const b = balanceRaw as UTSJSONObject
+			lingshiNum.value = b.getNumber('lingshi') ?? lingshiNum.value
 			goldNum.value = b.getNumber('gold') ?? goldNum.value
 			silverNum.value = b.getNumber('silver') ?? silverNum.value
 			copperNum.value = b.getNumber('copper') ?? copperNum.value
@@ -481,7 +488,7 @@
 		return 'day-week'
 	}
 
-	/** 圆圈配色按奖励档分色：+20 墨黑圆白字（品牌强调）/ +10 琥珀圆墨字 / +5 灰圆；漏签负向浅红圆 */
+	/** 圆圈配色按奖励档分色：+200 墨黑圆白字（品牌强调）/ +100 琥珀圆墨字 / +50 灰圆；漏签负向浅红圆 */
 	function dayCircleClass(d: DayView) : string {
 		if (d.checked) {
 			return 'day-circle day-circle-dim'
@@ -492,10 +499,10 @@
 		if (isDayMissed(d)) {
 			return 'day-circle day-circle-missed'
 		}
-		if (d.reward >= 20) {
+		if (d.reward >= 200) {
 			return 'day-circle day-circle-ink'
 		}
-		if (d.reward >= 10) {
+		if (d.reward >= 100) {
 			return 'day-circle day-circle-accent'
 		}
 		return 'day-circle day-circle-idle'
@@ -508,16 +515,16 @@
 		if (d.isToday) {
 			return 'day-reward day-reward-bold'
 		}
-		if (d.reward >= 20) {
+		if (d.reward >= 200) {
 			return 'day-reward day-reward-grand'
 		}
-		if (d.reward >= 10) {
+		if (d.reward >= 100) {
 			return 'day-reward day-reward-bold'
 		}
 		return 'day-reward'
 	}
 
-	/** 周末格文案按奖励档统一：+20「大礼」/ +10「双倍」/ +5「待签」（周六周日同映射） */
+	/** 周末格文案按奖励档统一：+200「大礼」/ +100「双倍」/ +50「待签」（周六周日同映射） */
 	function dayStateText(d: DayView) : string {
 		if (d.checked) {
 			return tr('reward.dayChecked')
@@ -529,10 +536,10 @@
 			return tr('reward.dayMissed')
 		}
 		if (d.weekday >= 6) {
-			if (d.reward >= 20) {
+			if (d.reward >= 200) {
 				return tr('reward.dayGrand')
 			}
-			if (d.reward >= 10) {
+			if (d.reward >= 100) {
 				return tr('reward.dayDouble')
 			}
 		}
@@ -549,8 +556,8 @@
 		if (d.isToday) {
 			return 'day-state day-state-amber'
 		}
-		// 周末 +10/+20 档（双保/大礼）用墨色强调，+5 回归默认灰（与圆圈分档一致）
-		if (d.weekday >= 6 && d.reward >= 10) {
+		// 周末 +100/+200 档（双倍/大礼）用墨色强调，+50 回归默认灰（与圆圈分档一致）
+		if (d.weekday >= 6 && d.reward >= 100) {
 			return 'day-state day-state-ink'
 		}
 		return 'day-state'
@@ -901,13 +908,13 @@
 	.coin-item {
 		flex-direction: row;
 		align-items: center;
-		margin-left: 23rpx;
+		margin-left: 18rpx;
 	}
 
 	.coin-icon {
 		width: 31rpx;
 		height: 31rpx;
-		margin-left: 6rpx;
+		margin-right: 6rpx;
 	}
 
 	.coin-num {
@@ -1011,7 +1018,7 @@
 		background-color: $bai-warning;
 	}
 
-	/* +20 大礼圆：墨黑底白字（品牌唯一强调色，区别于 +10 的琥珀圆） */
+	/* +200 大礼圆：墨黑底白字（品牌唯一强调色，区别于 +100 的琥珀圆） */
 	.day-circle-ink {
 		background-color: $bai-ink;
 	}
@@ -1042,7 +1049,7 @@
 		color: $bai-ink;
 	}
 
-	/* +20 奖励额：墨黑圆上的白色粗体 */
+	/* +200 奖励额：墨黑圆上的白色粗体 */
 	.day-reward-grand {
 		font-weight: 700;
 		color: $bai-on-primary;

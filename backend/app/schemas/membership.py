@@ -6,6 +6,6 @@ from pydantic import BaseModel, Field
 
 
 class MembershipPurchaseRequest(BaseModel):
-    """金币购买黑铁会员（POST /membership/purchase）"""
+    """灵石购买黑铁会员（POST /membership/purchase）"""
 
     months: int = Field(gt=0, le=12, description="购买月数（1~12）")

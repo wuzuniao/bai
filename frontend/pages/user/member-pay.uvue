@@ -107,13 +107,13 @@
 				<view class="pay-sheet__row">
 					<text class="pay-sheet__label">{{ t('memberpay.amountLabel') }}</text>
 					<view class="pay-sheet__amount">
-						<image class="pay-sheet__coin-icon" src="/static/icons/coin-gold.svg" mode="aspectFit" />
+						<image class="pay-sheet__coin-icon" src="/static/icons/coin-lingshi.svg" mode="aspectFit" />
 						<text class="pay-sheet__amount-num">{{ tf('memberpay.coinsN', [months.toString()]) }}</text>
 					</view>
 				</view>
 				<view class="pay-sheet__row">
 					<text class="pay-sheet__label">{{ t('memberpay.methodLabel') }}</text>
-					<text class="pay-sheet__value">{{ tf('memberpay.balanceN', [balanceGold.toString()]) }}</text>
+					<text class="pay-sheet__value">{{ tf('memberpay.balanceN', [balanceLingshi.toString()]) }}</text>
 				</view>
 				<view class="pay-sheet__btn" hover-class="pay-sheet__btn--hover" :hover-stay-time="70" @click="confirmPay">
 					<text class="pay-sheet__btn-text">{{ payBtnText }}</text>
@@ -136,7 +136,7 @@
 					</view>
 					<view class="pay-success__row">
 						<text class="pay-success__label">{{ t('memberpay.successAmountLabel') }}</text>
-						<text class="pay-success__value pay-success__value-accent">{{ tf('memberpay.successCoinsN', [successGold.toString()]) }}</text>
+						<text class="pay-success__value pay-success__value-accent">{{ tf('memberpay.successCoinsN', [successLingshi.toString()]) }}</text>
 					</view>
 					<view class="pay-success__row">
 						<text class="pay-success__label">{{ t('memberpay.successUntilLabel') }}</text>
@@ -158,11 +158,11 @@
 	 * 会员支付页（member-pay.uvue）
 	 * --------------------------------------------------------------------------
 	 * - APP 端（安卓/鸿蒙）：法币支付——纯静态展示（权益卡/价格/订阅按钮），应用商店内购待接入
-	 * - Web/H5 端：金币支付通道——「立即订阅」弹出支付确认卡，确认后调
-	 *   POST /api/v1/membership/purchase（计价 1 金币/月、单月按 31 天计为服务端真源，
-	 *   后端扣金币并调 auth 授 iron 角色续费顺延）
+	 * - Web/H5 端：灵石支付通道——「立即订阅」弹出支付确认卡，确认后调
+	 *   POST /api/v1/membership/purchase（计价 1 灵石/月、单月按 31 天计为服务端真源，
+	 *   后端扣灵石并调 auth 授 iron 角色续费顺延）
 	 * - 微信小程序端：页面不注册（pages.json 条件编译，平台虚拟支付合规），无任何入口
-	 * - 入口：H5/APP「我的」页会员引导卡（仅已登录普通用户可见）+ 活动页金币使用
+	 * - 入口：H5/APP「我的」页会员引导卡（仅已登录普通用户可见）+ 活动页灵石使用
 	 *   按钮/补签提示条「查看」（均 #ifndef MP-WEIXIN）
 	 * - 固定深色皮肤：支付相关区块（含支付确认卡）按约定保留原支付配色
 	 *   （#0e0f0c 页底 / #2f3131 卡底 + #e2e2e2 描边 / #acf67c 亮绿强调，不随 bai 主题令牌更换）
@@ -219,25 +219,25 @@
 	}
 
 	// #ifdef WEB
-	/** 支付确认卡显隐 / 支付进行中锁 / 金币余额（确认卡打开时拉取，支付后以返回值刷新） */
+	/** 支付确认卡显隐 / 支付进行中锁 / 灵石余额（确认卡打开时拉取，支付后以返回值刷新） */
 	const userStore = useUserStore()
 	const paySheetOpen = ref(false)
 	const paying = ref(false)
-	const balanceGold = ref(0)
+	const balanceLingshi = ref(0)
 	/** 购买月数（默认 1，步进范围 1~12，与后端 schema 上限一致） */
 	const months = ref(1)
 	/** 全屏支付成功卡片显隐与订单明细（支付成功后展示，确认后返回活动页） */
 	const successOpen = ref(false)
 	const successMonths = ref(1)
-	const successGold = ref(1)
+	const successLingshi = ref(1)
 	const successExpires = ref('')
 
-	/** 支付按钮文案：支付中 / 金币不足 / 可支付 */
+	/** 支付按钮文案：支付中 / 灵石不足 / 可支付 */
 	const payBtnText = computed((): string => {
 		if (paying.value) {
 			return t('memberpay.paying')
 		}
-		return balanceGold.value >= months.value ? t('memberpay.confirmPay') : t('memberpay.insufficient')
+		return balanceLingshi.value >= months.value ? t('memberpay.confirmPay') : t('memberpay.insufficient')
 	})
 
 	/** 调整购买月数（步进钳位 1~12；支付中不可调） */
@@ -253,29 +253,29 @@
 	}
 
 	/**
-	 * 从活动 summary 响应中提取金币余额并刷新
+	 * 从活动 summary 响应中提取灵石余额并刷新
 	 * uts2js（Web/H5）的 UTSJSONObject 无 getJSONObject 方法，
 	 * 嵌套取值一律索引访问 + 判空 + as 转换（与 request.uts 同构）
 	 */
-	function applyGoldBalance(res: ApiResponse) : void {
+	function applyLingshiBalance(res: ApiResponse) : void {
 		if (res.code == 0 && res.data != null) {
 			const data = res.data!
 			const balanceRaw = data['balance']
 			if (balanceRaw != null) {
 				const b = balanceRaw as UTSJSONObject
-				const gold = b['gold']
-				balanceGold.value = gold == null ? 0 : gold as number
+				const lingshi = b['lingshi']
+				balanceLingshi.value = lingshi == null ? 0 : lingshi as number
 			}
 		}
 	}
 
-	/** 打开支付确认卡（月数重置为 1，同步拉取金币余额展示） */
+	/** 打开支付确认卡（月数重置为 1，同步拉取灵石余额展示） */
 	function openPaySheet() : void {
 		months.value = 1
 		paySheetOpen.value = true
 		paying.value = false
 		fetchActivitySummary().then((res: ApiResponse) => {
-			applyGoldBalance(res)
+			applyLingshiBalance(res)
 		}, (_e: Error) => {
 			// 余额拉取失败保持当前值；确认支付时服务端仍强校验余额
 		})
@@ -289,12 +289,12 @@
 		paySheetOpen.value = false
 	}
 
-	/** 确认支付：金币购买黑铁会员（月数×单价，价格/时长服务端真源） */
+	/** 确认支付：灵石购买黑铁会员（月数×单价，价格/时长服务端真源） */
 	function confirmPay() : void {
 		if (paying.value) {
 			return
 		}
-		if (balanceGold.value < months.value) {
+		if (balanceLingshi.value < months.value) {
 			uni.showToast({ title: t('memberpay.insufficientToast'), icon: 'none' })
 			return
 		}
@@ -302,7 +302,7 @@
 		purchaseMembership(months.value).then((res: ApiResponse) => {
 			paying.value = false
 			if (res.code == 0 && res.data != null) {
-				applyGoldBalance(res)
+				applyLingshiBalance(res)
 				// 授权成功（auth 已授 iron）同步本地角色：返回设置页后会员引导卡隐藏、
 				// 资料卡切换会员版式（store 响应式），无需等待重新登录
 				const info = userStore.userInfo
@@ -319,7 +319,7 @@
 				const expiresAtRaw = data['expires_at']
 				const expiresAt = expiresAtRaw == null ? '' : expiresAtRaw as string
 				successMonths.value = data.getNumber('months') ?? months.value
-				successGold.value = data.getNumber('amount_gold') ?? months.value
+				successLingshi.value = data.getNumber('amount_lingshi') ?? months.value
 				successExpires.value = expiresAt.length >= 10 ? expiresAt.substring(0, 10) : ''
 				paySheetOpen.value = false
 				successOpen.value = true
@@ -329,7 +329,7 @@
 			uni.showToast({ title: e.message, icon: 'none' })
 			// 购买失败不会扣币，重新拉取余额回正
 			fetchActivitySummary().then((res: ApiResponse) => {
-				applyGoldBalance(res)
+				applyLingshiBalance(res)
 			}, (_e: Error) => {
 			})
 		})

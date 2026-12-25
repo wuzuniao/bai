@@ -15,8 +15,8 @@ auth 服务客户端（bai → auth 服务间通信封装，面向对象：AuthC
 3. （已下线）账号删除上报/合并协同：账号别名与合并改造（2026-10-01）后，账号合并与
    删号标记完全收敛在 auth 内部，业务库残留数据永久接受，撤销增量按本项目认识的
    identity id 比对
-4. 货币钱包与会员金币购买：余额/今日已获查询、铜币入账（签到/阅读，自然幂等键）、
-   会员金币购买单事务（扣金币 + 授权 + 落购买记录）均经 auth /internal/currency/*
+4. 货币钱包与会员灵石购买：余额/今日已获查询、铜币入账（签到/阅读，自然幂等键）、
+   会员灵石购买单事务（扣灵石 + 授权 + 落购买记录）均经 auth /internal/currency/*
    与 /internal/membership/purchase 完成；auth 不可用时余额展示降级由前端保留上次值
 
 说明：邮箱/openid 查询依赖具体业务数据，待 bai 业务功能落地后按需扩展。
@@ -43,7 +43,7 @@ from .config import settings
 
 
 class AuthServiceError(Exception):
-    """auth 服务调用异常（business=True 表示 auth 返回的业务校验错误，如金币余额不足）"""
+    """auth 服务调用异常（business=True 表示 auth 返回的业务校验错误，如灵石余额不足）"""
 
     def __init__(self, message: str, business: bool = False, status: int | None = None) -> None:
         super().__init__(message)
@@ -332,12 +332,12 @@ class AuthClient:
                 result[int(uid)] = str(item.get("username") or "")
         return result
 
-    # ==================== 货币钱包与会员金币购买（服务间调用） ====================
+    # ==================== 货币钱包与会员灵石购买（服务间调用） ====================
 
     async def get_currency_summary(self, user_id: int) -> dict:
         """查询共享钱包余额与今日已获铜币（GET /internal/currency/summary）
 
-        :return: {balance: {gold, silver, copper}, today_gained_copper}
+        :return: {balance: {lingshi, gold, silver, copper}, today_gained_copper}
         :raises AuthServiceError: auth 业务错误/不可用（由调用方决定降级）
         """
         data = await self._request_json(
@@ -376,10 +376,10 @@ class AuthClient:
         currency: str,
         remark: str = "",
     ) -> dict:
-        """请求 auth 会员金币购买（POST /internal/membership/purchase，单事务扣金币+授权）
+        """请求 auth 会员灵石购买（POST /internal/membership/purchase，单事务扣灵石+授权）
 
         - 网络/服务端异常时用同一 order_no 重试一次（auth 按订单号幂等，不会重复扣币）
-        - auth 业务校验失败（如金币余额不足）不重试，直接抛出 business=True 的异常
+        - auth 业务校验失败（如灵石余额不足）不重试，直接抛出 business=True 的异常
         :return: {duplicated, role_code, expires_at, balance}
         """
         payload = {
