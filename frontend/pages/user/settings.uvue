@@ -42,9 +42,10 @@
 					</view>
 				</view>
 
-				<!-- 会员引导卡片（H5/安卓/鸿蒙渠道且已登录的普通用户可见；已登录黑铁及以上会员
-				     隐藏，微信小程序端任何情况下不显示。H5 端引导灵石支付，App 端为法币展示
-				     （应用商店内购待接入）；样式与内容为纯前端静态展示，支付相关保留原配色） -->
+				<!-- #ifndef MP-WEIXIN -->
+				<!-- 会员引导卡片（已登录的普通用户可见；已登录黑铁及以上会员或管理员隐藏。
+				     H5 端引导灵石支付，App 端为法币展示（应用商店内购待接入）；样式与内容为纯前端静态展示，
+				     支付相关保留原配色。微信小程序端经条件编译整块剔除（平台虚拟支付合规）） -->
 				<view v-if="showMemberCard" class="settings-page__member-card">
 					<view class="settings-page__member-glow"></view>
 					<view class="settings-page__member-info">
@@ -75,6 +76,7 @@
 						<text class="settings-page__member-btn-text">{{ t('settings.memberBuy') }}</text>
 					</view>
 				</view>
+				<!-- #endif -->
 
 				<!-- 公告管理已随「公告管理迁移 auth」（2026-10-02）下线：管理员经 auth 前端管理公告 -->
 
@@ -277,13 +279,6 @@
 		return handleRootPageBackPress(options.from, belowRoute)
 	})
 
-	// 会员引导卡片渠道可见性：H5 / 安卓 / 鸿蒙渠道可见（微信小程序端任何情况下不显示，
-	// 平台虚拟支付合规）。渠道包细分（google 等）待后续上架时再接入。
-	let memberChannelVisible = false
-	// #ifndef MP-WEIXIN
-	memberChannelVisible = true
-	// #endif
-
 	// 是否为管理员（roles 含 admin）
 	const isAdmin = computed((): boolean => {
 		const info = userStore.userInfo
@@ -316,11 +311,14 @@
 		return isAdmin.value || memberLevel.value >= 2
 	})
 
-	// 是否显示会员引导卡片：允许的分发渠道 + 已登录 + 普通用户（黑铁及以上会员或管理员隐藏，
+	// #ifndef MP-WEIXIN
+	// 是否显示会员引导卡片：已登录 + 普通用户（黑铁及以上会员或管理员隐藏，
 	// 口径与 reward/bookshelf 共用 hasMembershipRole，后端动作时实时复核）
+	// 微信小程序端经条件编译整块剔除（平台虚拟支付合规）
 	const showMemberCard = computed((): boolean => {
-		return memberChannelVisible && userStore.userInfo != null && !hasMembershipRole(userStore.userInfo)
+		return userStore.userInfo != null && !hasMembershipRole(userStore.userInfo)
 	})
+	// #endif
 
 	// 会员档位名（资料卡横幅徽标文案）：管理员显示「管理员」，其余按档位取名（不含「会员」后缀）
 	const memberTierName = computed((): string => {
@@ -383,9 +381,11 @@
 		})
 	}
 
+	// #ifndef MP-WEIXIN
 	function goMemberPay() : void {
 		uni.navigateTo({ url: '/pages/user/member-pay' })
 	}
+	// #endif
 
 	/** 笔记入口：进入阅读分包下的笔记子页（书架书籍形式展示有笔记的书籍） */
 	function goNotes() : void {
@@ -607,6 +607,7 @@
 		overflow: hidden;
 	}
 
+	/* #ifndef MP-WEIXIN */
 	/* ===== 会员卡片（支付相关区块：保留原绿色配色，不随主题令牌更换） ===== */
 	.settings-page__member-card {
 		position: relative;
@@ -727,6 +728,7 @@
 		line-height: 48rpx;
 		font-weight: 400;
 	}
+	/* #endif */
 
 	/* ===== 朗读音色行与就地展开的音色选择面板 ===== */
 	.settings-page__voice-value {

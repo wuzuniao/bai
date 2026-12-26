@@ -6,6 +6,8 @@ import { registerDict } from '../../../utils/i18n'
 
 const zh = new Map<string, string>([
 	['settings.shareTitle', '设置'],
+	// #ifndef MP-WEIXIN
+	// 会员引导卡片微信小程序端经条件编译整块剔除，词典条目随之裁剪
 	['settings.memberBadge', '会员专享权益'],
 	['settings.memberTitle', '解锁离线畅读与纯净阅读体验'],
 	['settings.memberOriginal', '原价 ¥36'],
@@ -13,6 +15,7 @@ const zh = new Map<string, string>([
 	['settings.coinUnit', '灵石'],
 	['settings.memberUnit', '/ 每月'],
 	['settings.memberBuy', '立即抢购'],
+	// #endif
 	['settings.notes', '笔记'],
 	['settings.ttsVoice', '朗读音色'],
 	['settings.ttsVoiceDefault', '默认音色'],
@@ -31,6 +34,8 @@ const zh = new Map<string, string>([
 
 const en = new Map<string, string>([
 	['settings.shareTitle', 'Settings'],
+	// #ifndef MP-WEIXIN
+	// 会员引导卡片微信小程序端经条件编译整块剔除，词典条目随之裁剪
 	['settings.memberBadge', 'Member Benefits'],
 	['settings.memberTitle', 'Unlock offline reading and a distraction-free experience'],
 	['settings.memberOriginal', 'List price ¥36'],
@@ -38,6 +43,7 @@ const en = new Map<string, string>([
 	['settings.coinUnit', 'lingshi'],
 	['settings.memberUnit', '/ month'],
 	['settings.memberBuy', 'Buy Now'],
+	// #endif
 	['settings.notes', 'Notes'],
 	['settings.ttsVoice', 'Reading Voice'],
 	['settings.ttsVoiceDefault', 'Default'],

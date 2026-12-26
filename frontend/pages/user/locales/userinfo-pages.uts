@@ -40,12 +40,15 @@ const zh = new Map<string, string>([
 	['help.faqSyncText3', '书籍正文文件默认仅保存在本设备。'],
 	['help.faqSyncText4', '黑铁及以上会员可在书架「+」菜单使用「云端同步」，将正文文件备份到云端并在设备间互补差异。'],
 	['help.faqSyncText5', '删除书籍时也可勾选「同时删除云端数据」一并清理。'],
+	// #ifndef MP-WEIXIN
+	// 会员 FAQ 卡（含 H5 会员支付地址）微信小程序端整块剔除，词典条目随之裁剪
 	['help.faqMemberTitle', '如何成为会员？'],
 	['help.faqMemberText1', '可搜索【无足鸟古诗词学习助手】微信小程序，在里面进行阅读领铜币。'],
 	['help.faqMemberText2', '积攒 10 个金币并兑换 1 个灵石后，可在H5端兑换一个月黑铁会员。'],
 	['help.faqMemberText3', '无足鸟古诗词学习助手：是一个本地书籍阅读器，供你阅读任意本地书籍，无限制。'],
 	['help.faqMemberLinkLabel', 'H5端地址：'],
 	['help.copied', '链接已复制'],
+	// #endif
 	['delete.title', '账号删除与数据说明'],
 	['delete.desc', '了解如何删除您的账号及与之相关的数据处理方式。本说明页无需登录即可访问。'],
 	['delete.shareTitle', '账号删除与数据说明'],
@@ -109,12 +112,15 @@ const en = new Map<string, string>([
 	['help.faqSyncText3', 'Book files themselves are kept on the device only.'],
 	['help.faqSyncText4', 'Iron members or above can use "Cloud Sync" in the "+" menu on the bookshelf to back book files up to the cloud and keep devices in sync.'],
 	['help.faqSyncText5', 'When deleting a book, you can also choose to delete its cloud data at the same time.'],
+	// #ifndef MP-WEIXIN
+	// 会员 FAQ 卡（含 H5 会员支付地址）微信小程序端整块剔除，词典条目随之裁剪
 	['help.faqMemberTitle', 'How do I become a member?'],
 	['help.faqMemberText1', 'Search for the "Wuzuniao Poetry Learning Assistant" WeChat mini program and read there to earn copper coins.'],
 	['help.faqMemberText2', 'Once you save up 10 gold coins and exchange them for 1 lingshi, you can redeem a one-month Iron membership on the H5 (web) version.'],
 	['help.faqMemberText3', 'Wuzuniao Poetry Learning Assistant: a local-book reader for reading any of your local books without limits.'],
 	['help.faqMemberLinkLabel', 'H5 (web) address:'],
 	['help.copied', 'Link copied'],
+	// #endif
 	['delete.title', 'Account Deletion & Data'],
 	['delete.desc', 'Learn how to delete your account and how related data is handled. This page is accessible without signing in.'],
 	['delete.shareTitle', 'Account Deletion & Data'],

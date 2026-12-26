@@ -19,7 +19,8 @@
 		},
 		/* DOCX 富文本 WebView、.doc 转换宿主与 MOBI/AZW3/EPUB/Markdown 富文本 WebView（含 vendor 解析库）仅 App/H5 使用；
 		 * 微信只走文本模式，打包时忽略 static/docx、static/kindle、static/epub、static/md，
-		 * 避免纯 App/H5 静态资源挤占小程序体积（主包只保留首页，阅读相关已拆入 pages/reading 分包） */
+		 * 避免纯 App/H5 静态资源挤占小程序体积（主包只保留首页，阅读相关已拆入 pages/reading 分包）；
+		 * static/sitemap.xml 为 H5 SEO 站点地图（注释含会员支付说明），微信端无意义，一并忽略 */
 		"packOptions": {
 			"ignore": [{
 					"type": "folder",
@@ -36,6 +37,10 @@
 				{
 					"type": "folder",
 					"value": "static/md"
+				},
+				{
+					"type": "file",
+					"value": "static/sitemap.xml"
 				}
 			]
 		},
