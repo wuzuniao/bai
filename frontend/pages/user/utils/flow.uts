@@ -5,6 +5,7 @@
 
 import { Ref } from 'vue'
 import { t } from '@/utils/i18n.uts'
+import { requireWechatPrivacy } from '@/utils/privacy.uts'
 import { goRootTab, isRootTabRoute } from '@/utils/rootnav.uts'
 
 /**
@@ -30,8 +31,11 @@ export function confirmAgreement(content : string, agreeRef : Ref<boolean>, onCo
 		cancelText: t('common.cancel'),
 		success: (res) => {
 			if (res.confirm) {
-				agreeRef.value = true
-				onConfirmed()
+				// 弹窗确认同样视为同意小程序《用户隐私保护指引》：小程序端先同步微信隐私授权状态，同意后再置位并重入
+				requireWechatPrivacy(() : void => {
+					agreeRef.value = true
+					onConfirmed()
+				})
 			}
 		}
 	})

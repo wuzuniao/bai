@@ -59,7 +59,7 @@
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
 	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX } from '@/utils/layout.uts'
-	import { buildExportImageFileName } from '@/utils/exportFile.uts'
+	import { buildExportImageFileName, saveImageToAlbum } from '@/utils/exportFile.uts'
 	// #ifdef WEB
 	import { staticAssetUrl } from '@/pages/reading/utils/webasset'
 	// #endif
@@ -649,15 +649,11 @@
 					uploadCover(res2.tempFilePath, coverSign)
 					return
 				}
-				uni.saveImageToPhotosAlbum({
-					filePath: res2.tempFilePath,
-					success: () => {
-						emit('toast', t('sel.savedAlbum'))
-						finishSaveSuccess()
-					},
-					fail: () => {
-						emit('toast', t('sel.saveFailPerm'))
-					}
+				saveImageToAlbum(res2.tempFilePath, () : void => {
+					emit('toast', t('sel.savedAlbum'))
+					finishSaveSuccess()
+				}, () : void => {
+					emit('toast', t('sel.saveFailPerm'))
 				})
 			},
 			// err 为平台边界对象（errMsg 形态随端而定），显式 any 取真实失败原因

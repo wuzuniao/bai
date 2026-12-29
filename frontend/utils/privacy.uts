@@ -1,0 +1,28 @@
+/**
+ * 微信小程序隐私授权辅助（仅 MP-WEIXIN 生效；其他端直接放行）
+ * --------------------------------------------------------------------------
+ * 背景：微信小程序调用隐私接口（剪切板、相册写入、选中的文件等）前需已同步用户同意
+ * 《用户隐私保护指引》。自绘协议勾选（AgreementCheckbox）与未勾选确认弹窗
+ * （pages/user/utils/flow.uts 的 confirmAgreement）置位前经本函数调用
+ * wx.requirePrivacyAuthorize 同步授权：用户未同意时微信弹出官方隐私授权弹窗，同意后放行；
+ * 已同意则立即放行；拒绝则提示并不置位。基础库 < 2.32.3 无该接口时直接放行；
+ * 其他隐私入口（复制、保存图片、选书等）由微信官方隐私弹窗兜底。
+ */
+import { t } from './i18n'
+
+export function requireWechatPrivacy(onAgreed : () => void) : void {
+	// #ifdef MP-WEIXIN
+	if (typeof wx.requirePrivacyAuthorize == 'function') {
+		wx.requirePrivacyAuthorize({
+			success: () => {
+				onAgreed()
+			},
+			fail: () => {
+				uni.showToast({ title: t('agree.privacyNeeded'), icon: 'none' })
+			}
+		})
+		return
+	}
+	// #endif
+	onAgreed()
+}

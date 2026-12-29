@@ -29,7 +29,11 @@ const zh = new Map<string, string>([
 	['agree.and', '和'],
 	['agree.privacy', '《隐私政策》'],
 	['agree.privacyContract', '《用户隐私保护指引》'],
-	['agree.privacyFail', '无法打开隐私保护指引，可在小程序右上角菜单中查看']
+	['agree.privacyFail', '无法打开隐私保护指引，可在小程序右上角菜单中查看'],
+	['agree.privacyNeeded', '请先同意《用户隐私保护指引》'],
+	['common.albumAuthTitle', '需要相册权限'],
+	['common.albumAuthContent', '请在小程序设置页开启「添加到相册」权限，开启后将自动保存图片'],
+	['common.albumAuthConfirm', '去设置']
 ])
 
 const en = new Map<string, string>([
@@ -57,7 +61,11 @@ const en = new Map<string, string>([
 	['agree.and', 'and'],
 	['agree.privacy', 'Privacy Policy'],
 	['agree.privacyContract', 'User Privacy Protection Guidelines'],
-	['agree.privacyFail', 'Cannot open the guidelines. View them via the menu in the top-right corner of the mini program']
+	['agree.privacyFail', 'Cannot open the guidelines. View them via the menu in the top-right corner of the mini program'],
+	['agree.privacyNeeded', 'Please agree to the User Privacy Protection Guidelines first'],
+	['common.albumAuthTitle', 'Album permission needed'],
+	['common.albumAuthContent', 'Enable photo album access in the mini program settings. The image will be saved automatically after access is enabled'],
+	['common.albumAuthConfirm', 'Settings']
 ])
 
 registerDict(zh, en)

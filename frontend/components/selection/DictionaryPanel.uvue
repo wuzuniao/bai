@@ -183,7 +183,7 @@
 	import { enqueue, stopTts } from '@/uni_modules/wz-tts'
 	import { subscribeTtsEvent, unsubscribeTtsEvent, startTtsEngine, TTS_ENQUEUE_STREAM } from '@/utils/ttsHub.uts'
 	import { canvasScale, canvasLayoutW, CONTENT_CAP_PX, rpxToPx, winBottomInset } from '@/utils/layout.uts'
-	import { buildExportImageFileName } from '@/utils/exportFile.uts'
+	import { buildExportImageFileName, saveImageToAlbum } from '@/utils/exportFile.uts'
 	import { getAccessToken } from '@/utils/request.uts'
 	import { API_BASE_URL } from '@/utils/config.uts'
 	// #ifdef WEB
@@ -1856,14 +1856,10 @@
 					uploadCover(res2.tempFilePath, coverSign)
 					return
 				}
-				uni.saveImageToPhotosAlbum({
-					filePath: res2.tempFilePath,
-					success: () => {
-						emit('toast', t('dict.savedAlbum'))
-					},
-					fail: () => {
-						emit('toast', t('dict.saveFailPerm'))
-					}
+				saveImageToAlbum(res2.tempFilePath, () : void => {
+					emit('toast', t('dict.savedAlbum'))
+				}, () : void => {
+					emit('toast', t('dict.saveFailPerm'))
 				})
 			},
 			fail: (err : any) => {

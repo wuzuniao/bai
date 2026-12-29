@@ -43,8 +43,7 @@
 						<text class="help-page__card-text">{{ t('help.faqSyncText4') }}</text>
 						<text class="help-page__card-text">{{ t('help.faqSyncText5') }}</text>
 					</view>
-					<!-- #ifndef MP-WEIXIN -->
-					<!-- 会员 FAQ 卡（含 H5 会员支付地址）：微信小程序端整块剔除（平台虚拟支付合规） -->
+					<!-- 会员 FAQ 卡：说明文案与 H5 会员支付地址全端展示（微信端地址行点击为复制链接） -->
 					<view class="help-page__card">
 						<text class="help-page__card-title">{{ t('help.faqMemberTitle') }}</text>
 						<text class="help-page__card-text">{{ t('help.faqMemberText1') }}</text>
@@ -55,7 +54,6 @@
 							<text class="help-page__card-link" @click="openMemberPayUrl">{{ MEMBER_PAY_URL }}</text>
 						</view>
 					</view>
-					<!-- #endif -->
 					</view>
 	</PageShell>
 </template>
@@ -67,10 +65,8 @@
 	import '@/pages/user/locales/userinfo-pages.uts'
 	import '@/utils/locales/common.uts'
 
-	// #ifndef MP-WEIXIN
-	/** 会员兑换 H5 端地址（本项目会员支付页 pages/user/member-pay 的生产 H5 URL；App 端无法直接打开外部 H5，故展示浏览器地址） */
+	/** 会员兑换 H5 端地址（本项目会员支付页 pages/user/member-pay 的生产 H5 URL；App/微信端无法直接打开外部 H5，故展示地址并复制到剪贴板） */
 	const MEMBER_PAY_URL = 'https://bai.wuzuniao.com/h5/pages/user/member-pay'
-	// #endif
 
 	/** 书籍格式支持表单行 */
 	type FormatRow = {
@@ -97,8 +93,7 @@
 		]
 	})
 
-	// #ifndef MP-WEIXIN
-	/** 打开会员兑换地址：Web 端新标签打开，App 端复制到剪贴板 */
+	/** 打开会员兑换地址：Web 端新标签打开，其余端（App/微信小程序）复制到剪贴板 */
 	function openMemberPayUrl() : void {
 		// #ifdef WEB
 		window.open(MEMBER_PAY_URL, '_blank')
@@ -112,7 +107,6 @@
 		})
 		// #endif
 	}
-	// #endif
 
 	// 微信小程序分享：转发好友与朋友圈（封面统一 /static/share-cover.png，复制自 yao 项目）
 	// #ifdef MP-WEIXIN
@@ -218,7 +212,6 @@
 		font-weight: 400;
 	}
 
-	/* #ifndef MP-WEIXIN */
 	/* H5端地址行：前缀与链接并列一行，链接放不下时整体折行 */
 	.help-page__link-row {
 		flex-direction: row;
@@ -239,5 +232,4 @@
 		word-break: break-all;
 		/* #endif */
 	}
-	/* #endif */
 </style>

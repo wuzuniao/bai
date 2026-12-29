@@ -1,8 +1,10 @@
 /**
- * 导出图片文件名构建（分享卡 / 词典卡共用）
+ * 导出图片工具（分享卡 / 词典卡共用）
  * --------------------------------------------------------------------------
- * 命名格式：品牌全名_卡片类型_内容_日期_时间.png（内容为空或清洗后为空时省略该段）
- * 适用：H5 浏览器下载文件名；鸿蒙缓存文件名（存相册后最终名称仍由系统决定，其余端平台不提供自定义命名能力）。
+ * - 文件名构建：品牌全名_卡片类型_内容_日期_时间.png（内容为空或清洗后为空时省略该段）
+ *   适用：H5 浏览器下载文件名；鸿蒙缓存文件名（存相册后最终名称仍由系统决定，其余端平台不提供自定义命名能力）。
+ * - 保存相册：封装保存图片与微信端相册写入授权（scope.writePhotosAlbum）被拒后的恢复引导
+ *   （用户拒绝过授权后微信不再自动弹授权框，需引导至小程序设置页开启后重试）。
  */
 import { t } from './i18n'
 
@@ -65,4 +67,77 @@ export function buildExportImageFileName(typeLabelKey : string, subject : string
 		name += '_' + part
 	}
 	return name + '_' + exportFileTimestamp() + '.png'
+}
+
+// #ifdef MP-WEIXIN
+/** 微信端单次保存图片到相册（不处理授权拒绝，供首次尝试与设置页返回后的重试共用） */
+function saveImageToAlbumOnce(filePath : string, onSuccess : () => void, onFail : () => void) : void {
+	wx.saveImageToPhotosAlbum({
+		filePath: filePath,
+		success: () => {
+			onSuccess()
+		},
+		fail: () => {
+			onFail()
+		}
+	})
+}
+// #endif
+
+/**
+ * 保存图片到手机相册（微信端带相册写入授权被拒后的恢复引导）
+ * - 微信端：保存失败时查 wx.getSetting，若 scope.writePhotosAlbum 为明确拒绝（false），
+ *   说明用户此前拒绝过授权（微信不会再自动弹授权框），弹窗引导前往小程序设置页开启
+ *   「添加到相册」后自动重试一次；用户取消引导弹窗则静默结束
+ * - 其余端：直接经 uni.saveImageToPhotosAlbum 保存，失败走 onFail
+ */
+export function saveImageToAlbum(filePath : string, onSuccess : () => void, onFail : () => void) : void {
+	// #ifdef MP-WEIXIN
+	saveImageToAlbumOnce(filePath, onSuccess, () : void => {
+		// 设置结果为平台边界对象，显式 any 取授权状态（与 wx.openDocument 等微信端直接调用同口径）
+		wx.getSetting({
+			success: (res : any) => {
+				const auth = res != null ? (res.authSetting as UTSJSONObject | null) : null
+				if (auth != null && auth['scope.writePhotosAlbum'] == false) {
+					uni.showModal({
+						title: t('common.albumAuthTitle'),
+						content: t('common.albumAuthContent'),
+						confirmText: t('common.albumAuthConfirm'),
+						cancelText: t('common.cancel'),
+						success: (modalRes) => {
+							if (!modalRes.confirm) {
+								return
+							}
+							wx.openSetting({
+								success: () => {
+									// 设置页返回后自动重试一次：仍未开启则单次保存直接走 onFail（不再进入引导，无循环）
+									saveImageToAlbumOnce(filePath, onSuccess, onFail)
+								},
+								fail: () => {
+									onFail()
+								}
+							})
+						}
+					})
+					return
+				}
+				onFail()
+			},
+			fail: () => {
+				onFail()
+			}
+		})
+	})
+	// #endif
+	// #ifndef MP-WEIXIN
+	uni.saveImageToPhotosAlbum({
+		filePath: filePath,
+		success: () => {
+			onSuccess()
+		},
+		fail: () => {
+			onFail()
+		}
+	})
+	// #endif
 }
