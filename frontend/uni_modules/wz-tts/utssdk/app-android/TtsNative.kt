@@ -41,14 +41,15 @@ import java.util.Locale
  * - 通知/音频焦点丢失/服务被系统回收时记录 stoppedAtMs/stopReason 并回传 nativeStop 事件；
  * - 文件播放无逐字回调，字级进度由页面按文本估算兜底（与鸿蒙等无 range 引擎同口径）；
  *   合成/写缓存失败时回退系统直接播报（无缓存，保留 start/range 回调），避免整段无法播放；
- * - enqueue 第 4 参 mode：0=合成落盘缓存（听书），1=流式系统直接播报（短文本，首字更快、不落缓存）；
- *   缓存段播放期间后台预合成队列下一段（播放中预取），当前段播完直接命中缓存续播，预合成失败静默回退常规合成；
+ * - enqueue 第 4 参 mode：0=听书（合成落盘缓存；播放中后台预合成队列下一段，播完命中缓存续播），
+ *   1=短文本（先系统直接播报，播完/中断后静默合成写缓存；再次播放命中缓存直接播文件，不请求合成）；
  * - 事件串协议见插件根 index.uts；所有状态变更/事件派发在主线程串行执行。
  */
 object TtsNative {
 
     private data class Segment(val id: String, val text: String, val title: String, val stream: Boolean)
     private data class PrefetchTask(val segId: String, val text: String, val tmp: File, val cache: File, val utteranceId: String)
+    private data class CacheWriteTask(val utteranceId: String, val tmp: File, val cache: File)
 
     private const val NOTIFY_PERMISSION_REQUEST = 1002
     // 用字面量而非 Manifest.permission.POST_NOTIFICATIONS：HBuilderX 自带 android.jar 可能低于 API 33
@@ -100,6 +101,11 @@ object TtsNative {
     private var prefetchSeq = 0
     /** 当前段命中在途预合成：等预合成完成后直接播放 */
     private var waitingPrefetch = false
+
+    /** 短文本（流式段）先播后缓存：播完/中断后静默合成写缓存文件（独立 utteranceId 前缀 __cw_，不播报不发事件） */
+    private var cacheWrite: CacheWriteTask? = null
+    private var cacheWriteSeq = 0
+    private var pendingCacheWriteText = ""
 
     private fun emit(event: String) {
         val l = listener ?: return
@@ -311,6 +317,11 @@ object TtsNative {
             override fun onDone(utteranceId: String?) {
                 val id = utteranceId ?: return
                 main.post {
+                    val cw = cacheWrite
+                    if (cw != null && id == cw.utteranceId) {
+                        handleCacheWriteDone(cw)
+                        return@post
+                    }
                     val pf = prefetch
                     if (pf != null && id == pf.utteranceId) {
                         handlePrefetchDone(pf)
@@ -318,6 +329,7 @@ object TtsNative {
                     }
                     if (directMode && id == currentId) {
                         directMode = false
+                        val finished = current
                         emit("done|$id")
                         releasePlayer()
                         current = null
@@ -328,6 +340,10 @@ object TtsNative {
                             startNext()
                         } else {
                             finishDrained()
+                        }
+                        // 短文本播完：后台静默合成写缓存（再次点击命中缓存直接播）
+                        if (finished != null && finished.stream) {
+                            requestStreamCacheWrite(finished.text)
                         }
                         return@post
                     }
@@ -628,6 +644,109 @@ object TtsNative {
         }
     }
 
+    /** 短文本写缓存请求：登记待写文本，引擎空闲时串行合成落盘（不播报、不发事件） */
+    private fun requestStreamCacheWrite(text: String) {
+        if (text.isEmpty()) {
+            return
+        }
+        val ctx = appCtx ?: return
+        val dir = ensureCacheDir(ctx)
+        val cacheFile = File(dir, cacheKey(text) + ".wav")
+        if (cacheFile.exists() && cacheFile.length() > 44L) {
+            return
+        }
+        pendingCacheWriteText = text
+        pumpCacheWrite()
+    }
+
+    /** 空闲时消费待写缓存文本 */
+    private fun pumpCacheWrite() {
+        if (pendingCacheWriteText.isEmpty() || cacheWrite != null || prefetch != null) {
+            return
+        }
+        if (synthMode || directMode || waitingPrefetch) {
+            return
+        }
+        if (current != null) {
+            return
+        }
+        if (!ttsReady) {
+            return
+        }
+        startCacheWrite()
+    }
+
+    /** 启动一次静默合成写缓存（utteranceId 以 __cw_ 前缀，与播放/预取任务区分） */
+    private fun startCacheWrite() {
+        val text = pendingCacheWriteText
+        if (text.isEmpty()) {
+            return
+        }
+        pendingCacheWriteText = ""
+        val t = tts ?: return
+        val ctx = appCtx ?: return
+        val dir = ensureCacheDir(ctx)
+        val cacheFile = File(dir, cacheKey(text) + ".wav")
+        if (cacheFile.exists() && cacheFile.length() > 44L) {
+            return
+        }
+        cacheWriteSeq++
+        val seq = cacheWriteSeq
+        val utteranceId = "__cw_" + seq.toString()
+        val tmp = File(dir, cacheFile.name + "." + seq.toString() + ".tmp.wav")
+        val task = CacheWriteTask(utteranceId, tmp, cacheFile)
+        cacheWrite = task
+        val params = Bundle()
+        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+        val result = try {
+            t.synthesizeToFile(text, params, tmp, utteranceId)
+        } catch (e: Exception) {
+            TextToSpeech.ERROR
+        }
+        if (result != TextToSpeech.SUCCESS) {
+            cacheWrite = null
+            try {
+                tmp.delete()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** 静默写缓存完成：临时文件转正并治理缓存容量，随后继续消费队列中的待写文本 */
+    private fun handleCacheWriteDone(cw: CacheWriteTask) {
+        if (cacheWrite !== cw) {
+            return
+        }
+        cacheWrite = null
+        var ok = false
+        try {
+            if (cw.tmp.exists() && cw.tmp.length() > 44L) {
+                if (cw.cache.exists()) {
+                    cw.cache.delete()
+                }
+                if (!cw.tmp.renameTo(cw.cache)) {
+                    cw.tmp.copyTo(cw.cache, true)
+                    cw.tmp.delete()
+                }
+                cw.cache.setLastModified(System.currentTimeMillis())
+                ok = true
+            }
+        } catch (e: Exception) {
+            ok = false
+        }
+        if (!ok) {
+            try {
+                cw.tmp.delete()
+            } catch (e: Exception) {
+            }
+        } else {
+            Thread {
+                cleanupCache(cw.cache)
+            }.start()
+        }
+        pumpCacheWrite()
+    }
+
     /** 预合成失败：清理临时文件并静默；若当前段正等它则回退系统直接播报 */
     private fun handlePrefetchError(pf: PrefetchTask) {
         if (prefetch !== pf) {
@@ -731,7 +850,18 @@ object TtsNative {
         startBackground()
         requestAudioFocus()
         if (seg.stream) {
-            // 流式短文本：系统引擎直接播报（首字更快，不落缓存）
+            // 短文本：命中缓存直接播放（再次点击读缓存）；未命中先直接播报，播完/中断后静默写缓存
+            val dirStream = ensureCacheDir(ctx)
+            val streamCache = File(dirStream, cacheKey(seg.text) + ".wav")
+            if (streamCache.exists() && streamCache.length() > 44L) {
+                try {
+                    streamCache.setLastModified(System.currentTimeMillis())
+                } catch (e: Exception) {
+                }
+                playFile(streamCache)
+                schedulePrefetch()
+                return
+            }
             fallbackDirectSpeak()
             return
         }
@@ -895,6 +1025,16 @@ object TtsNative {
     /** 合成失败不直接中止会话：回退系统直接播报（本段无缓存）；播放阶段错误按异常结束 */
     private fun handleUtteranceError(id: String, code: String) {
         main.post {
+            val cw = cacheWrite
+            if (cw != null && id == cw.utteranceId) {
+                cacheWrite = null
+                try {
+                    cw.tmp.delete()
+                } catch (e: Exception) {
+                }
+                pumpCacheWrite()
+                return@post
+            }
             val pf = prefetch
             if (pf != null && id == pf.utteranceId) {
                 handlePrefetchError(pf)
@@ -948,10 +1088,13 @@ object TtsNative {
         abandonAudioFocus()
         stopBackground(true)
         emit("drained")
+        pumpCacheWrite()
     }
 
     private fun stopLocked() {
         val t = tts
+        val seg = current
+        val interruptedStream = seg != null && seg.stream && seg.id == currentId
         releasePlayer()
         cleanupPendingSynth()
         cleanupPrefetch()
@@ -969,6 +1112,10 @@ object TtsNative {
         }
         abandonAudioFocus()
         stopBackground(true)
+        // 短文本被中断（再次点击停止/切页）：仍写缓存（下次点击命中缓存）
+        if (interruptedStream && seg != null) {
+            requestStreamCacheWrite(seg.text)
+        }
     }
 
     fun stopTts() {
@@ -980,6 +1127,15 @@ object TtsNative {
     fun releaseTts() {
         main.post {
             stopLocked()
+            val cw = cacheWrite
+            cacheWrite = null
+            pendingCacheWriteText = ""
+            if (cw != null) {
+                try {
+                    cw.tmp.delete()
+                } catch (e: Exception) {
+                }
+            }
             try {
                 tts?.shutdown()
             } catch (e: Exception) {
@@ -1018,6 +1174,8 @@ object TtsNative {
             return
         }
         val t = tts
+        val seg = current
+        val interruptedStream = seg != null && seg.stream && seg.id == currentId
         releasePlayer()
         cleanupPendingSynth()
         cleanupPrefetch()
@@ -1036,6 +1194,9 @@ object TtsNative {
         abandonAudioFocus()
         stopBackground(true)
         emit("nativeStop|$reason|$stoppedAtMs")
+        if (interruptedStream && seg != null) {
+            requestStreamCacheWrite(seg.text)
+        }
     }
 
     private fun startBackground() {

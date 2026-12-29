@@ -546,6 +546,7 @@
 	import ReaderFooterBar from '@/pages/reading/components/reader/ReaderFooterBar.uvue'
 	import ReaderToast from '@/components/reader/ReaderToast.uvue'
 	import { t } from '@/utils/i18n.uts'
+	import { getAccessToken } from '@/utils/request.uts'
 	// #ifdef WEB
 	import { goRootTab, TAB_ROUTE_BOOKSHELF } from '@/utils/rootnav.uts'
 	// #endif
@@ -6044,8 +6045,8 @@
 		if (bookId.value != VIRTUAL_BOOK_ID) {
 			updateBookReading(bookId.value, scrollMode.value ? anchorCid : currentChapterId.value)
 		}
-		// 页面可见且非卸载/关闭页：恢复普通阅读钟（听书期间普通钟未运行，无重复计数）
-		if (pageShown && reason != 'unload' && reason != 'pagehide') {
+		// 页面可见且非卸载/关闭/切后台页：恢复普通阅读钟（听书期间普通钟未运行，无重复计数）
+		if (pageShown && reason != 'unload' && reason != 'pagehide' && reason != 'hide') {
 			readingClock.onShown()
 		}
 	}
@@ -6112,10 +6113,6 @@
 		}
 		// 先结算普通阅读钟（听书期间普通钟停用）
 		readingClock.settle(bookId.value, false)
-		// #ifdef MP-WEIXIN
-		// 微信端不做听书（保持占位提示，不启动引擎/计时）
-		return
-		// #endif
 		listening.value = true
 		listenPreparing.value = true
 		pageShown = true
@@ -6253,11 +6250,24 @@
 		handleListenWebHidden(quiet)
 	}
 
+	// #ifdef MP-WEIXIN
+	/** 微信端切后台/锁屏：立即停止听书（不后台续播、回前台不自动续播，用户需重新点“听”；走停止结算流程） */
+	const onWxAppHideListen = () : void => {
+		if (listenStopEntry != null) {
+			listenStopEntry!('hide')
+		}
+	}
+	wx.onAppHide(onWxAppHideListen)
+	// #endif
+
 	onUnload(() => {
 		// 听书清理必须在页面级定时器清理之前（停止引擎/释放控制器）
 		if (listenUnloadEntry != null) {
 			listenUnloadEntry!()
 		}
+		// #ifdef MP-WEIXIN
+		wx.offAppHide(onWxAppHideListen)
+		// #endif
 		// 页面级定时器统一作废：卸载后回调仍可能触发（如卷曲预热会在 canvas dispose 后重建上下文、重排会再测量）
 		if (relayoutTimer >= 0) {
 			clearTimeout(relayoutTimer)
@@ -6308,12 +6318,14 @@
 		flushProgress()
 		recordReadingSession()
 	})
-	/** 听书悬浮球点击：点击“听”直接开始播放当前内容（不弹出面板），听书态点“停”停止；微信端保持现有占位提示 */
+	/** 听书悬浮球点击：点击“听”直接开始播放当前内容（不弹出面板），听书态点“停”停止（微信端未登录先跳登录页） */
 	function onListenTap() : void {
 		// #ifdef MP-WEIXIN
-		showToast(t('reader.listenTodo'))
+		if (!listening.value && getAccessToken().length == 0) {
+			uni.navigateTo({ url: '/pages/user/login' })
+			return
+		}
 		// #endif
-		// #ifndef MP-WEIXIN
 		if (listening.value) {
 			if (listenStopEntry != null) {
 				listenStopEntry!('user')
@@ -6321,7 +6333,6 @@
 		} else {
 			startListening()
 		}
-		// #endif
 	}
 </script>
 

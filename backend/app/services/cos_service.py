@@ -24,7 +24,6 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import datetime, timezone
 from urllib.parse import quote
 from xml.etree import ElementTree
 
@@ -32,6 +31,7 @@ import httpx
 
 from ..core.config import settings
 from ..core.exceptions import BusinessError
+from ..core.tencent_api import TencentApiClient
 from ..schemas.reading import BookFormats
 from ..utils.logger import logger
 
@@ -118,10 +118,6 @@ class CosService:
         }
         return json.dumps(policy, separators=(",", ":"), ensure_ascii=False)
 
-    @staticmethod
-    def _sha256_hex(data: bytes) -> str:
-        return hashlib.sha256(data).hexdigest()
-
     async def issue_temp_credentials(self, user_dir: str) -> dict[str, str]:
         """
         调用 STS GetFederationToken 换取限定 user_dir 的临时密钥（内存缓存复用）
@@ -133,78 +129,22 @@ class CosService:
             return cached[0]
         self._require_config()
 
-        host = "sts.tencentcloudapi.com"
-        service = "sts"
-        version = "2018-08-13"
-        now = int(time.time())
-        date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        body = json.dumps(
-            {
+        resp_body = await TencentApiClient.post_json(
+            host="sts.tencentcloudapi.com",
+            service="sts",
+            version="2018-08-13",
+            action="GetFederationToken",
+            secret_id=settings.COS_SECRET_ID,
+            secret_key=settings.COS_SECRET_KEY,
+            region=settings.COS_REGION,
+            payload={
                 "Name": "baiCosSync",
                 "Policy": self._build_policy(user_dir),
                 "DurationSeconds": settings.COS_CRED_SECONDS,
             },
-            ensure_ascii=False,
-        ).encode("utf-8")
-
-        # TC3 规范请求（POST JSON：content-type + host 两头参与签名）
-        canonical_request = "\n".join(
-            [
-                "POST",
-                "/",
-                "",
-                f"content-type:application/json\nhost:{host}\n",
-                "content-type;host",
-                self._sha256_hex(body),
-            ]
+            fail_message="云存储凭证服务暂不可用，请稍后重试",
+            log_context=f"STS 临时凭证换取（user_dir={user_dir}）",
         )
-        string_to_sign = "\n".join(
-            [
-                "TC3-HMAC-SHA256",
-                str(now),
-                f"{date}/{service}/tc3_request",
-                self._sha256_hex(canonical_request.encode("utf-8")),
-            ]
-        )
-        k_date = hmac.new(
-            ("TC3" + settings.COS_SECRET_KEY).encode("utf-8"), date.encode("utf-8"), hashlib.sha256
-        ).digest()
-        k_signing = hmac.new(
-            hmac.new(k_date, service.encode("utf-8"), hashlib.sha256).digest(),
-            b"tc3_request",
-            hashlib.sha256,
-        ).digest()
-        signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
-
-        headers = {
-            "Content-Type": "application/json",
-            "X-TC-Action": "GetFederationToken",
-            "X-TC-Version": version,
-            "X-TC-Timestamp": str(now),
-            "X-TC-Region": settings.COS_REGION,
-            "Authorization": (
-                f"TC3-HMAC-SHA256 Credential={settings.COS_SECRET_ID}/{date}/{service}/tc3_request, "
-                f"SignedHeaders=content-type;host, Signature={signature}"
-            ),
-        }
-        try:
-            async with httpx.AsyncClient() as client:
-                resp = await client.post(
-                    f"https://{host}/", content=body, headers=headers, timeout=self.HTTP_TIMEOUT
-                )
-                resp.raise_for_status()
-                data = resp.json()
-        except Exception as e:
-            logger.warning(f"STS 临时凭证换取失败（user_dir={user_dir}）：{e}")
-            raise BusinessError("云存储凭证服务暂不可用，请稍后重试")
-
-        resp_body = data.get("Response") or {}
-        err = resp_body.get("Error")
-        if err:
-            logger.warning(
-                f"STS 返回错误（user_dir={user_dir}）：{err.get('Code')} {err.get('Message')}"
-            )
-            raise BusinessError("云存储凭证服务暂不可用，请稍后重试")
         cred = resp_body.get("Credentials") or {}
         expired = int(resp_body.get("ExpiredTime") or 0)
         creds = {

@@ -528,13 +528,18 @@ function pushPreferencesQuiet() : void {
 		ttsVoices['web'] = vw as string
 		hasTtsVoice = true
 	}
+	const vx = uni.getStorageSync('tts_voice_weixin')
+	if (typeof vx == 'string' && (vx as string).length > 0) {
+		ttsVoices['weixin'] = vx as string
+		hasTtsVoice = true
+	}
 	if (hasTtsVoice) {
 		prefs['ttsVoice'] = ttsVoices
 	}
 	syncQuiet(savePreferences(prefs))
 }
 
-/** 当前端朗读音色存储键（微信端不支持 TTS 返回空串） */
+/** 当前端朗读音色存储键（微信端为腾讯云音色，其余端为系统音色） */
 function ttsVoiceStorageKey() : string {
 	let key = ''
 	// #ifdef APP-ANDROID
@@ -548,6 +553,9 @@ function ttsVoiceStorageKey() : string {
 	// #endif
 	// #ifdef WEB
 	key = 'tts_voice_web'
+	// #endif
+	// #ifdef MP-WEIXIN
+	key = 'tts_voice_weixin'
 	// #endif
 	return key
 }
@@ -832,6 +840,10 @@ export function applyCloudPreferences(prefs : UTSJSONObject | null) : void {
 		const vw = ttsVoice.getString('web')
 		if (vw != null) {
 			uni.setStorageSync('tts_voice_web', vw)
+		}
+		const vx = ttsVoice.getString('weixin')
+		if (vx != null) {
+			uni.setStorageSync('tts_voice_weixin', vx)
 		}
 	}
 }

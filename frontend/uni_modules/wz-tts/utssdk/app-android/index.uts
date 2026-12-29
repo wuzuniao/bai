@@ -52,3 +52,10 @@ export function requestTtsVoices(): void {
 export function setTtsVoice(voiceId: string): void {
 	TtsNative.setVoice(voiceId)
 }
+
+/** 扩展导出（仅微信小程序端使用，Android 端空实现） */
+export function setTtsCredentialProvider(_provider: any): void {
+}
+
+export function setTtsVoiceListProvider(_provider: any): void {
+}

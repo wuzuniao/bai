@@ -169,6 +169,7 @@
 	import { t } from '@/utils/i18n.uts'
 	import { enqueue, stopTts } from '@/uni_modules/wz-tts'
 	import { subscribeTtsEvent, unsubscribeTtsEvent, startTtsEngine, TTS_ENQUEUE_STREAM } from '@/utils/ttsHub.uts'
+	import { getAccessToken } from '@/utils/request.uts'
 	// #ifdef MP-WEIXIN
 	import { buildShareAppContent } from '@/utils/shareCover.uts'
 	// #endif
@@ -2386,7 +2387,12 @@
 		}
 		if (kind == 'initfail' || kind == 'langmissing') {
 			stopPoemSpeech()
+			// #ifdef MP-WEIXIN
+			showToast(t('dict.speakFail'))
+			// #endif
+			// #ifndef MP-WEIXIN
 			showToast(t('dict.speakUnsupported'))
+			// #endif
 			return
 		}
 		if (kind == 'error') {
@@ -2396,15 +2402,17 @@
 		}
 	}
 
-	/** 点击标题喇叭：未播放时朗读诗文正文，播放中再次点击停止（微信端无系统 TTS 提示不支持） */
+	/** 点击标题喇叭：未播放时朗读诗文正文，播放中再次点击停止（微信端需登录，未登录跳登录页） */
 	function togglePoemSpeech() : void {
 		if (poemSpeaking.value || poemPreparing.value) {
 			stopPoemSpeech()
 			return
 		}
 		// #ifdef MP-WEIXIN
-		showToast(t('dict.speakUnsupported'))
-		return
+		if (getAccessToken().length == 0) {
+			uni.navigateTo({ url: '/pages/user/login' })
+			return
+		}
 		// #endif
 		const text = poemSpeechText()
 		if (text.length == 0) {

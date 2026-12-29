@@ -9,13 +9,18 @@
  *     下次订阅时自动重新绑定；
  *   - 各订阅者自行按事件里的片段 id 过滤归属（不同业务 id 前缀不同即可互不干扰）；
  *   - enqueue 第 4 参模式口径在此唯一约定（缓存文件/流式直读），调用方勿散写字面量。
+ *   - 微信小程序端：本模块向插件注册凭证/音色列表提供者（均经统一请求封装，自动带登录令牌与
+ *     401 静默刷新）；凭证仅存内存不落盘，过期前 2 分钟刷新；仅用户点击语音入口（startTtsEngine）
+ *     或点击音色行（requestTtsVoices）时才触发后端请求；切后台（wx.onAppHide）停止前台播放。
  */
-import { onTtsEvent, initTts, setTtsVoice } from '@/uni_modules/wz-tts'
+import { onTtsEvent, initTts, setTtsVoice, stopTts, setTtsCredentialProvider, setTtsVoiceListProvider } from '@/uni_modules/wz-tts'
 import { loadTtsVoiceId } from './readerTypes.uts'
+import { request, apiOpts } from './request.uts'
+import type { ApiResponse } from './requestDefs.ts'
 
-/** enqueue 模式：0=合成落盘缓存（听书，支持下一句预合成/后台/锁屏） */
+/** enqueue 模式：0=听书（App 三端合成落缓存目录；微信端不落缓存目录，合成写临时文件播完即删） */
 export const TTS_ENQUEUE_CACHE = 0
-/** enqueue 模式：1=流式直接播报（字头/喇叭等短文本，首字出声更快、不落缓存） */
+/** enqueue 模式：1=短文本直接播报（App 三端播完/中断后写缓存，再次点击命中缓存直接播；微信端合成写缓存目录） */
 export const TTS_ENQUEUE_STREAM = 1
 
 /** 以当前端已选朗读音色启动/确保 TTS 引擎（听书/首页喇叭/字典字头共用的唯一初始化入口） */
@@ -76,3 +81,100 @@ export function unsubscribeTtsEvent(token: number) : void {
 export function resetTtsEventBinding() : void {
 	bound = false
 }
+
+/** ===== 微信小程序端：TTS 临时凭证 / 音色列表提供者（其他端不编译该块） ===== */
+// #ifdef MP-WEIXIN
+// 凭证缓存（仅内存、不落 storage；expired_time 为 Unix 秒，提前 120 秒刷新；并发调用共享同一在途请求）
+let ttsCredCacheJson = ''
+let ttsCredCacheExpireMs = 0
+let ttsCredPromise: Promise<string> | null = null
+
+/** 获取 TTS 临时凭证（返回 JSON 字符串：{secretId, secretKey, token, expiredTime}） */
+function fetchTtsCredential(forceRefresh: boolean) : Promise<string> {
+	const now = Date.now()
+	if (!forceRefresh && ttsCredCacheJson.length > 0 && now < ttsCredCacheExpireMs - 120000) {
+		return Promise.resolve(ttsCredCacheJson)
+	}
+	if (ttsCredPromise != null) {
+		return ttsCredPromise as Promise<string>
+	}
+	const p = new Promise<string>((resolve, reject) => {
+		request(apiOpts('/api/v1/tts/credential', 'POST', null, 15000)).then((res: ApiResponse) : void => {
+			const d = res.data
+			if (d == null) {
+				reject(new Error('tts credential empty'))
+				return
+			}
+			const sid = d.getString('secret_id') ?? ''
+			const skey = d.getString('secret_key') ?? ''
+			const token = d.getString('token') ?? ''
+			const exp = d.getNumber('expired_time') ?? 0
+			if (sid.length == 0 || skey.length == 0 || exp <= 0) {
+				reject(new Error('tts credential invalid'))
+				return
+			}
+			const obj = {} as UTSJSONObject
+			obj['secretId'] = sid
+			obj['secretKey'] = skey
+			obj['token'] = token
+			obj['expiredTime'] = exp
+			const json = JSON.stringify(obj)
+			ttsCredCacheJson = json
+			ttsCredCacheExpireMs = exp * 1000
+			resolve(json)
+		}, (err: any) : void => {
+			const msg = err != null && err.message != null ? (err.message as string) : 'tts credential fail'
+			reject(new Error(msg))
+		})
+	})
+	ttsCredPromise = p
+	p.then((_v: string) : void => {
+		ttsCredPromise = null
+	}, (_e: any) : void => {
+		ttsCredPromise = null
+	})
+	return p
+}
+
+/** 获取基础/精品音色列表（返回 voices 事件负载格式：行分隔 id\t显示名称） */
+function fetchTtsVoiceList() : Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		request(apiOpts('/api/v1/tts/voices', 'GET', null, 15000)).then((res: ApiResponse) : void => {
+			const d = res.data
+			let out = ''
+			if (d != null) {
+				const list = d.getArray<UTSJSONObject>('list')
+				if (list != null) {
+					for (let i = 0; i < list.length; i++) {
+						const item = list[i]
+						const id = item.getString('id') ?? ''
+						const name = item.getString('name') ?? ''
+						if (id.length == 0) {
+							continue
+						}
+						if (out.length > 0) {
+							out += '\n'
+						}
+						out += id + '\t' + (name.length > 0 ? name : id)
+					}
+				}
+			}
+			resolve(out)
+		}, (err: any) : void => {
+			const msg = err != null && err.message != null ? (err.message as string) : 'tts voices fail'
+			reject(new Error(msg))
+		})
+	})
+}
+
+setTtsCredentialProvider((forceRefresh: boolean) : Promise<string> => {
+	return fetchTtsCredential(forceRefresh)
+})
+setTtsVoiceListProvider(() : Promise<string> => {
+	return fetchTtsVoiceList()
+})
+// 切后台/锁屏/退出小程序：立即停止前台语音播放（听书停止由阅读页监听 wx.onAppHide 走停止结算流程）
+wx.onAppHide(() : void => {
+	stopTts()
+})
+// #endif

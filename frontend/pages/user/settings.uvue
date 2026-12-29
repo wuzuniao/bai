@@ -121,6 +121,7 @@
 	import { canvasStyleOf, initWindowMetrics, syncWindowMetrics } from '@/utils/layout.uts'
 	import { loadTtsVoiceId, saveTtsVoiceId } from '@/utils/readerTypes.uts'
 	import { subscribeTtsEvent, unsubscribeTtsEvent } from '@/utils/ttsHub.uts'
+	import { getAccessToken } from '@/utils/request.uts'
 	import { requestTtsVoices } from '@/uni_modules/wz-tts'
 	// 词典注册（settings 页文案 + 公共段）
 	import '@/pages/user/locales/settings.uts'
@@ -141,14 +142,9 @@
 	// 方法名为字符串，组件内方法改名时需同步此处。
 	const noticeRef = ref<ComponentPublicInstance | null>(null)
 
-	// ===== 朗读音色（仅支持朗读的端显示：微信小程序无 TTS 不显示；点击行就地展开各端可选音色） =====
+	// ===== 朗读音色（全端显示：Android/iOS/Harmony/Web 为系统音色，微信端为后端基础/精品音色列表；点击行就地展开） =====
 	const ttsVoiceSupported = computed((): boolean => {
-		// #ifdef MP-WEIXIN
-		return false
-		// #endif
-		// #ifndef MP-WEIXIN
 		return true
-		// #endif
 	})
 
 	type TtsVoiceOption = {
@@ -231,6 +227,13 @@
 	}
 
 	function toggleVoicePanel() : void {
+		// #ifdef MP-WEIXIN
+		// 微信端音色列表需登录：未登录点击入口再跳登录页（进入设置页不提示）
+		if (getAccessToken().length == 0) {
+			uni.navigateTo({ url: '/pages/user/login' })
+			return
+		}
+		// #endif
 		const next = !voicePanelOpen.value
 		voicePanelOpen.value = next
 		if (next) {
@@ -266,8 +269,13 @@
 	onShow(() => {
 		noticeRef.value?.$callMethod('refresh')
 		selectedVoiceId.value = loadTtsVoiceId()
-		// 已有选择时补拉音色列表以解析显示名称（未选择时展示默认音色，不提前初始化 TTS 引擎）
-		if (selectedVoiceId.value.length > 0) {
+		// 已有选择时补拉音色列表以解析显示名称（未选择时展示默认音色，不提前初始化 TTS 引擎）；
+		// 微信端音色列表需登录：未登录不请求（进入设置页不提示，点击音色行再跳登录）
+		let needVoices = selectedVoiceId.value.length > 0
+		// #ifdef MP-WEIXIN
+		needVoices = needVoices && getAccessToken().length > 0
+		// #endif
+		if (needVoices) {
 			requestVoiceList()
 		}
 	})

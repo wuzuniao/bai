@@ -785,7 +785,12 @@
 		}
 		if (kind == 'initfail' || kind == 'langmissing') {
 			stopDictSpeech()
+			// #ifdef MP-WEIXIN
+			emit('toast', t('dict.speakFail'))
+			// #endif
+			// #ifndef MP-WEIXIN
 			emit('toast', t('dict.speakUnsupported'))
+			// #endif
 			return
 		}
 		if (kind == 'error') {
@@ -796,7 +801,7 @@
 	}
 
 	/** 点击字头语音按钮：按字头当前选中的读音播报（播放/预热中再次点击立即停止，下一次点击重新播放；
-	 *  选中读音的播报文本为后端同音汉字映射（中文汉字，缺失时回退字头原文）；微信端无系统 TTS 提示不支持） */
+	 *  选中读音的播报文本为后端同音汉字映射（中文汉字，缺失时回退字头原文）；微信端需登录，未登录跳登录页） */
 	function speakCurrentWord() : void {
 		const word = currentCard.value.word.trim()
 		if (word.length == 0) {
@@ -808,8 +813,10 @@
 			return
 		}
 		// #ifdef MP-WEIXIN
-		emit('toast', t('dict.speakUnsupported'))
-		return
+		if (getAccessToken().length == 0) {
+			uni.navigateTo({ url: '/pages/user/login' })
+			return
+		}
 		// #endif
 		const opts = pinyinOptions.value
 		const sel = pinyinSelectedIndex.value

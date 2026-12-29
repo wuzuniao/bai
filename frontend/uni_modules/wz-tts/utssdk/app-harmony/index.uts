@@ -12,7 +12,8 @@
  *     实测返回 3（是 soundChannel 场景通道号而非声道数），若原样写入 WAV 头会被 AVPlayer 按 3 声道
  *     错误解交错播放成 3 倍速（2026-12-20 鸿蒙模拟器实测）；
  *   - createEngine extraParams 带 isBackStage: true；播放期间申请 AUDIO_PLAYBACK 长时任务与通知；
- *   - enqueue 第 4 参 mode：0=合成落盘缓存（听书），1=流式直接播报（playType=1，短文本首字更快、不落缓存）；
+ *   - enqueue 第 4 参 mode：0=听书（合成落盘缓存；播放中预合成下一段），1=短文本（先直接播报 playType=1，
+ *     播完/中断后静默合成写缓存；再次播放命中缓存直接播文件）；
  *     缓存段播放期间后台预合成队列下一段（播放中预取），当前段播完直接命中缓存续播，预合成失败回退流式直读；
  *   - 停止/错误/卸载时停引擎、停播放器并 stopBackgroundRunning，避免长时任务与通知残留；
  *   - 长时任务与通知须在工程 module.json5 声明 KEEP_BACKGROUND_RUNNING + backgroundModes audioPlayback。
@@ -90,6 +91,13 @@ let prefetchSegId = ''
 let prefetchCachePath = ''
 let prefetchChunks: Map<number, ArrayBuffer> = new Map<number, ArrayBuffer>()
 let waitingPrefetch = false
+
+// 短文本先播后缓存：播完/中断后静默合成写缓存（独立 requestId 前缀 wzcw_，不播报不发事件）
+let cwActive = false
+let cwRequestId = ''
+let cwCachePath = ''
+let cwChunks: Map<number, ArrayBuffer> = new Map<number, ArrayBuffer>()
+let pendingCacheWriteText = ''
 
 function emit(event: string): void {
 	const l = listener
@@ -523,6 +531,7 @@ function finishDrained(): void {
 	stopReason = 'complete'
 	stopBackground()
 	emit('drained')
+	pumpCacheWrite()
 }
 
 function handleError(code: string): void {
@@ -644,7 +653,7 @@ function saveSynthAndPlay(): void {
 	schedulePrefetch()
 }
 
-/** 直接播报（playType=1）：流式短文本（stream）走此路径，写缓存失败时也作回退 */
+/** 直接播报（playType=1）：短文本（stream）走此路径；写缓存失败时也作回退 */
 function startDirectSpeak(seg: TtsSegment): void {
 	const eng = engine
 	if (!engineReady || eng == null) {
@@ -672,6 +681,106 @@ function startDirectSpeak(seg: TtsSegment): void {
 	} catch (e) {
 		handleError('speak_failed')
 	}
+}
+
+/** 短文本写缓存请求：登记待写文本，引擎空闲时串行合成写入缓存（不播报、不发事件） */
+function requestStreamCacheWrite(seg: TtsSegment): void {
+	if (seg.text.length == 0) {
+		return
+	}
+	pendingCacheWriteText = seg.text
+	pumpCacheWrite()
+}
+
+/** 空闲时消费待写缓存文本 */
+function pumpCacheWrite(): void {
+	if (pendingCacheWriteText.length == 0 || cwActive) {
+		return
+	}
+	if (generating || synthMode || directMode || prefetchActive || waitingPrefetch) {
+		return
+	}
+	if (current != null || audioPlayer != null) {
+		return
+	}
+	if (!engineReady || engine == null) {
+		return
+	}
+	startCacheWrite()
+}
+
+/** 启动一次静默合成写缓存（playType=0，requestId 前缀 wzcw_） */
+function startCacheWrite(): void {
+	const text = pendingCacheWriteText
+	if (text.length == 0) {
+		return
+	}
+	pendingCacheWriteText = ''
+	const eng = engine
+	if (!engineReady || eng == null) {
+		return
+	}
+	const dir = ensureCacheDir()
+	if (dir.length == 0) {
+		return
+	}
+	const path = dir + '/' + cacheKey(text) + '.wav'
+	try {
+		if (fs.statSync(path).size > 44) {
+			return
+		}
+	} catch (e) {
+	}
+	cwActive = true
+	cwCachePath = path
+	cwChunks.clear()
+	requestSeq++
+	cwRequestId = 'wzcw_' + requestSeq.toString()
+	const extra: Record<string, Object> = {
+		'queueMode': 0,
+		'speed': rateValue,
+		'volume': 2,
+		'pitch': pitchValue,
+		'languageContext': 'zh-CN',
+		'audioType': 'pcm',
+		'playType': 0
+	}
+	const params: textToSpeech.SpeakParams = {
+		requestId: cwRequestId,
+		extraParams: extra
+	}
+	const reqId = cwRequestId
+	try {
+		eng.speak(text, params)
+	} catch (e) {
+		if (cwActive && cwRequestId == reqId) {
+			cwActive = false
+			cwRequestId = ''
+			cwCachePath = ''
+			cwChunks.clear()
+		}
+	}
+}
+
+/** 静默写缓存收尾：写 WAV 缓存并治理容量（失败静默） */
+function settleCacheWrite(failed: boolean): void {
+	const path = cwCachePath
+	const reqId = cwRequestId
+	let ok = false
+	if (!failed) {
+		const pcm = mergeChunks(cwChunks)
+		if (pcm != null && pcm.byteLength > 0 && path.length > 0) {
+			ok = writeCacheFile(path, buildWav(pcm), reqId)
+		}
+	}
+	cwActive = false
+	cwRequestId = ''
+	cwCachePath = ''
+	cwChunks.clear()
+	if (ok) {
+		cleanupCache(path)
+	}
+	pumpCacheWrite()
 }
 
 /** 预合成收尾：完成按 PCM 写 WAV 缓存；失败静默；若当前段在等它续播则命中即播、失败回退流式直读 */
@@ -767,7 +876,19 @@ function startNext(): void {
 	}
 	startBackground()
 	if (seg.stream) {
-		// 流式短文本：引擎直接播报（playType=1，不写缓存）
+		// 短文本：命中缓存直接播放（再次点击读缓存）；未命中先直接播报（播完/中断后静默写缓存）
+		const dirS = ensureCacheDir()
+		if (dirS.length > 0) {
+			const pathS = dirS + '/' + cacheKey(seg.text) + '.wav'
+			try {
+				if (fs.statSync(pathS).size > 44) {
+					playFile(pathS, seg.id)
+					schedulePrefetch()
+					return
+				}
+			} catch (e) {
+			}
+		}
 		startDirectSpeak(seg)
 		return
 	}
@@ -811,6 +932,8 @@ function clearPlaybackState(): void {
 
 function stopLocked(): void {
 	const eng = engine
+	const seg = current
+	const interruptedStream = seg != null && seg.stream && seg.id == currentId
 	clearPlaybackState()
 	status = 'idle'
 	stoppedAtMs = 0
@@ -822,6 +945,10 @@ function stopLocked(): void {
 		}
 	}
 	stopBackground()
+	// 短文本被中断（再次点击停止/切页）：仍写缓存（下次点击命中缓存）
+	if (interruptedStream && seg != null) {
+		requestStreamCacheWrite(seg)
+	}
 }
 
 function stopFromNative(reason: string): void {
@@ -830,6 +957,8 @@ function stopFromNative(reason: string): void {
 	}
 	const eng = engine
 	const ms = Date.now()
+	const seg = current
+	const interruptedStream = seg != null && seg.stream && seg.id == currentId
 	clearPlaybackState()
 	status = 'stopped'
 	stoppedAtMs = ms
@@ -842,6 +971,9 @@ function stopFromNative(reason: string): void {
 	}
 	stopBackground()
 	emit('nativeStop|' + reason + '|' + ms)
+	if (interruptedStream && seg != null) {
+		requestStreamCacheWrite(seg)
+	}
 }
 
 export function onTtsEvent(callback: (event: string) => void): void {
@@ -989,6 +1121,14 @@ export function initTts(rate: number, pitch: number): void {
 						prefetchChunks.set(seq, ab)
 						return
 					}
+					if (cwActive && requestId == cwRequestId) {
+						const seq = response.sequence
+						const ab = new ArrayBuffer(audio.byteLength)
+						const copy = new Uint8Array(ab)
+						copy.set(new Uint8Array(audio))
+						cwChunks.set(seq, ab)
+						return
+					}
 					if (!synthMode || requestId != currentRequestId) {
 						return
 					}
@@ -1002,6 +1142,13 @@ export function initTts(rate: number, pitch: number): void {
 				onComplete: (requestId: string, response: textToSpeech.CompleteResponse) => {
 					if (prefetchActive && requestId == prefetchRequestId) {
 						settlePrefetch(response.type, false)
+						return
+					}
+					if (cwActive && requestId == cwRequestId) {
+						if (response.type != 0) {
+							return
+						}
+						settleCacheWrite(false)
 						return
 					}
 					if (requestId != currentRequestId) {
@@ -1022,6 +1169,7 @@ export function initTts(rate: number, pitch: number): void {
 							return
 						}
 						const id = currentId
+						const finished = current
 						directMode = false
 						currentRequestId = ''
 						emit('done|' + id)
@@ -1034,6 +1182,10 @@ export function initTts(rate: number, pitch: number): void {
 						} else {
 							finishDrained()
 						}
+						// 短文本播完：后台静默合成写缓存（再次点击命中缓存直接播）
+						if (finished != null && finished.stream) {
+							requestStreamCacheWrite(finished)
+						}
 					}
 				},
 				onStop: (_requestId: string, _response: textToSpeech.StopResponse) => {
@@ -1042,6 +1194,10 @@ export function initTts(rate: number, pitch: number): void {
 					if (prefetchActive && requestId == prefetchRequestId) {
 						// 预合成失败静默：若当前段正等它续播则回退流式直读
 						settlePrefetch(0, true)
+						return
+					}
+					if (cwActive && requestId == cwRequestId) {
+						settleCacheWrite(true)
 						return
 					}
 					if (requestId != currentRequestId) {
@@ -1136,6 +1292,11 @@ export function stopTts(): void {
 
 export function releaseTts(): void {
 	stopLocked()
+	cwActive = false
+	cwRequestId = ''
+	cwCachePath = ''
+	cwChunks.clear()
+	pendingCacheWriteText = ''
 	const eng = engine
 	engine = null
 	engineReady = false
@@ -1152,4 +1313,11 @@ export function releaseTts(): void {
 
 export function getTtsState(): string {
 	return status + '|' + currentId + '|' + rangeStart + '|' + rangeEnd + '|' + queue.length + '|' + stoppedAtMs + '|' + stopReason
+}
+
+/** 扩展导出（仅微信小程序端使用，鸿蒙端空实现） */
+export function setTtsCredentialProvider(_provider: any): void {
+}
+
+export function setTtsVoiceListProvider(_provider: any): void {
 }

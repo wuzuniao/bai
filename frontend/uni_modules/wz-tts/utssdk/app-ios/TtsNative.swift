@@ -13,8 +13,8 @@ import UIKit
  * - AVAudioSession .playback + Info.plist UIBackgroundModes audio：锁屏/后台持续朗读；
  * - MPRemoteCommandCenter 停止命令 + MPNowPlayingInfoCenter 锁屏信息；来电等音频中断按停止处理；
  * - 文件播放无逐字回调，字级进度由页面按文本估算兜底；回退直接播报时保留 willSpeakRange 精确回调；
- * - enqueue 第 4 参 mode：0=合成落盘缓存（听书），1=流式直接播报（短文本，首字更快、不落缓存）；
- *   缓存段播放期间后台预合成队列下一段（播放中预取），当前段播完直接命中缓存续播，预合成失败回退直接播报；
+ * - enqueue 第 4 参 mode：0=听书（合成落盘缓存；播放中后台预合成队列下一段，播完命中缓存续播），
+ *   1=短文本（先直接播报，播完/中断后静默合成写缓存；再次播放命中缓存直接播文件，不请求合成）；
  * - 事件串协议见插件根 index.uts；状态字段读取与回前台同步走 getState。
  */
 class TtsNative {
@@ -108,6 +108,10 @@ class TtsNative {
         private var pfTempURL: URL?
         private var pfCacheURL: URL?
         private var waitingPrefetch = false
+        // 短文本先播后缓存：播完/中断后静默合成写缓存（独立代次 cwGen，不播报不发事件）
+        private var cwGen = 0
+        private var cwWriting = false
+        private var pendingCacheWrite: Item?
 
         private let cacheMaxBytes: Int64 = 32 * 1024 * 1024
         private let cacheMaxFiles = 300
@@ -397,8 +401,9 @@ class TtsNative {
             }
         }
 
-        /** 把文本合成写入临时音频文件；完成时主线程回调是否成功；代次失效（被停止/作废）时静默丢弃 */
-        private func beginWrite(_ text: String, tempURL: URL, gen: Int, isPrefetch: Bool, onFinish: @escaping (Bool) -> Void) {
+        /** 把文本合成写入临时音频文件；完成时主线程回调是否成功；代次失效（被停止/作废）时静默丢弃。
+         *  kind：0=播放合成（writeGen）/ 1=听书预取（pfGen）/ 2=短文本写缓存（cwGen） */
+        private func beginWrite(_ text: String, tempURL: URL, gen: Int, kind: Int, onFinish: @escaping (Bool) -> Void) {
             let fm = FileManager.default
             try? fm.removeItem(at: tempURL)
             let state = WriteState()
@@ -409,7 +414,7 @@ class TtsNative {
                         return
                     }
                     self.synthQueue.async {
-                        let valid = isPrefetch ? (gen == self.pfGen) : (gen == self.writeGen)
+                        let valid = kind == 1 ? (gen == self.pfGen) : (kind == 2 ? (gen == self.cwGen) : (gen == self.writeGen))
                         if !valid {
                             return
                         }
@@ -419,7 +424,7 @@ class TtsNative {
                         if pcm.frameLength == 0 {
                             state.file = nil
                             DispatchQueue.main.async {
-                                let stillValid = isPrefetch ? (gen == self.pfGen) : (gen == self.writeGen)
+                                let stillValid = kind == 1 ? (gen == self.pfGen) : (kind == 2 ? (gen == self.cwGen) : (gen == self.writeGen))
                                 if !stillValid {
                                     return
                                 }
@@ -483,7 +488,7 @@ class TtsNative {
                 pfItem = next
                 pfTempURL = tempURL
                 pfCacheURL = cacheURL
-                beginWrite(next.text, tempURL: tempURL, gen: gen, isPrefetch: true) { [weak self] ok in
+                beginWrite(next.text, tempURL: tempURL, gen: gen, kind: 1) { [weak self] ok in
                     guard let self = self else {
                         return
                     }
@@ -561,7 +566,14 @@ class TtsNative {
             configureAudioSession()
             updateNowPlaying()
             if item.stream {
-                // 流式短文本：系统引擎直接播报（首字更快，不落缓存）
+                // 短文本：命中缓存直接播放（再次点击读缓存）；未命中先直接播报，播完/中断后静默写缓存
+                if let streamCache = cacheFileURL(for: item), let fmS = try? FileManager.default.attributesOfItem(atPath: streamCache.path),
+                   let sizeS = fmS[.size] as? NSNumber, sizeS.int64Value > 0 {
+                    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: streamCache.path)
+                    playFile(streamCache, item: item)
+                    schedulePrefetch()
+                    return
+                }
                 fallbackDirectSpeak(item)
                 return
             }
@@ -589,7 +601,7 @@ class TtsNative {
             writeGen += 1
             let gen = writeGen
             if #available(iOS 13.0, *) {
-                beginWrite(item.text, tempURL: tempURL, gen: gen, isPrefetch: false) { [weak self] ok in
+                beginWrite(item.text, tempURL: tempURL, gen: gen, kind: 0) { [weak self] ok in
                     guard let self = self else {
                         return
                     }
@@ -621,6 +633,80 @@ class TtsNative {
                 writing = false
                 currentTempURL = nil
                 fallbackDirectSpeak(item)
+            }
+        }
+
+        /** 短文本写缓存请求：登记待写文本，合成器空闲时串行写入缓存（不播报、不发事件） */
+        private func requestStreamCacheWrite(_ item: Item) {
+            if item.text.isEmpty {
+                return
+            }
+            pendingCacheWrite = item
+            pumpCacheWrite()
+        }
+
+        /** 空闲时消费待写缓存文本 */
+        private func pumpCacheWrite() {
+            guard let item = pendingCacheWrite else {
+                return
+            }
+            if cwWriting || writing || pfWriting {
+                return
+            }
+            if current != nil || audioPlayer != nil || directUtterance != nil {
+                return
+            }
+            if status == "error" {
+                return
+            }
+            guard let cacheURL = cacheFileURL(for: item) else {
+                pendingCacheWrite = nil
+                return
+            }
+            let fm = FileManager.default
+            if let attrs = try? fm.attributesOfItem(atPath: cacheURL.path),
+               let size = attrs[.size] as? NSNumber,
+               size.int64Value > 0 {
+                pendingCacheWrite = nil
+                return
+            }
+            pendingCacheWrite = nil
+            if #available(iOS 13.0, *) {
+                cwGen += 1
+                let gen = cwGen
+                let tempURL = cacheURL.deletingPathExtension().appendingPathExtension("cwtmp.caf")
+                cwWriting = true
+                beginWrite(item.text, tempURL: tempURL, gen: gen, kind: 2) { [weak self] ok in
+                    guard let self = self else {
+                        return
+                    }
+                    if gen != self.cwGen {
+                        return
+                    }
+                    self.cwWriting = false
+                    let fm2 = FileManager.default
+                    var finalOK = ok
+                    if finalOK {
+                        do {
+                            if fm2.fileExists(atPath: cacheURL.path) {
+                                try? fm2.removeItem(at: cacheURL)
+                            }
+                            try fm2.moveItem(at: tempURL, to: cacheURL)
+                            try? fm2.setAttributes([.modificationDate: Date()], ofItemAtPath: cacheURL.path)
+                        } catch {
+                            try? fm2.removeItem(at: tempURL)
+                            finalOK = false
+                        }
+                    } else {
+                        try? fm2.removeItem(at: tempURL)
+                    }
+                    if finalOK {
+                        self.cleanupCacheBackground(keep: cacheURL)
+                    }
+                    self.pumpCacheWrite()
+                }
+            } else {
+                cwWriting = false
             }
         }
 
@@ -674,6 +760,7 @@ class TtsNative {
             clearNowPlaying()
             deactivateAudioSession()
             emit("drained")
+            pumpCacheWrite()
         }
 
         private func clearPlayback() {
@@ -718,12 +805,18 @@ class TtsNative {
         }
 
         func stopLocked() {
+            let seg = current
+            let interruptedStream = seg != nil && seg!.stream && seg!.id == currentId
             clearPlayback()
             status = "idle"
             stoppedAtMs = 0
             stopReason = ""
             clearNowPlaying()
             deactivateAudioSession()
+            // 短文本被中断（再次点击停止/切页）：仍写缓存（下次点击命中缓存）
+            if interruptedStream, let s = seg {
+                requestStreamCacheWrite(s)
+            }
         }
 
         private func stopFromNative(reason: String) {
@@ -731,6 +824,8 @@ class TtsNative {
                 return
             }
             let ms = nowMs()
+            let seg = current
+            let interruptedStream = seg != nil && seg!.stream && seg!.id == currentId
             clearPlayback()
             status = "stopped"
             stoppedAtMs = ms
@@ -738,6 +833,9 @@ class TtsNative {
             clearNowPlaying()
             deactivateAudioSession()
             emit("nativeStop|\(reason)|\(ms)")
+            if interruptedStream, let s = seg {
+                requestStreamCacheWrite(s)
+            }
         }
 
         func getState() -> String {
@@ -746,6 +844,9 @@ class TtsNative {
 
         func releaseEngine() {
             stopLocked()
+            cwGen += 1
+            cwWriting = false
+            pendingCacheWrite = nil
             removeRemoteCommands()
             synth.delegate = nil
             listener = nil
@@ -808,6 +909,7 @@ class TtsNative {
                 return
             }
             let id = directId
+            let finished = current
             directUtterance = nil
             directId = ""
             if currentId == id {
@@ -821,6 +923,10 @@ class TtsNative {
                 startNext()
             } else {
                 finishDrained()
+            }
+            // 短文本播完：后台静默合成写缓存（再次点击命中缓存直接播）
+            if let f = finished, f.stream {
+                requestStreamCacheWrite(f)
             }
         }
 

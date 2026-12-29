@@ -63,6 +63,14 @@ class Settings(BaseSettings):
     # 留空回退桶默认域名。COS 签名不含 Host 头，换域名不影响预签名校验）
     COS_CUSTOM_DOMAIN: str = ""
 
+    # ==================== 腾讯云语音合成（微信小程序端直连 TTS） ====================
+    # 永久密钥仅存后端（复制自 COS 子账号，严禁下发前端）；前端点击语音入口时后端经 STS
+    # GetFederationToken 签发「仅 name/tts:TextToVoice」的最小权限临时凭证，小程序持证直连
+    # tts.tencentcloudapi.com 合成音频；音色列表由后端持永久密钥代查 DescribeVoices 缓存
+    TTS_SECRET_ID: str = ""
+    TTS_SECRET_KEY: str = ""
+    TTS_CRED_SECONDS: int = 1800  # STS 临时凭证有效期（秒）
+
     # ==================== 转发封面临时存储（划词分享卡片） ====================
     # 微信真机不接受本地临时文件路径作转发封面 imageUrl（开发者工具正常），封面
     # PNG 上传后端经 URL 提供；目录按 TTL 轮询清理（main.py 后台任务每日一轮）。

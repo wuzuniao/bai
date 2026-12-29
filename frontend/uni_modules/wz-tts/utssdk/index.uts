@@ -9,7 +9,8 @@
  *   initTts(rate, pitch)            初始化引擎（异步就绪经事件 ready / initfail / langmissing 通知）
  *   setMeta(bookTitle, chapterTitle) 设置媒体展示标题（通知/锁屏）
  *   enqueue(id, text, chapterTitle, mode) 追加待播片段（原生/端侧队列串行播放；
- *                                    mode=0 合成落盘缓存（听书，支持下一句预合成），mode=1 流式直接播报（短文本）
+ *                                    mode=0 听书（App 三端合成落盘缓存并预合成下一段，微信端写临时目录不落缓存），
+ *                                    mode=1 短文本（App 三端先直接播报、播完/中断后静默写缓存，再次播放命中缓存直接播；微信端合成写缓存目录））
  *   stopTts()                       停止当前并清空队列
  *   releaseTts()                    停止并释放引擎
  *   getTtsState()                   返回状态串：status|currentId|rangeStart|rangeEnd|queueRemaining|stoppedAtMs|stopReason
@@ -67,4 +68,11 @@ export function requestTtsVoices(): void {
 }
 
 export function setTtsVoice(_voiceId: string): void {
+}
+
+/** 扩展导出（仅微信小程序端使用，其余端空实现）：凭证提供者与音色列表提供者由 ttsHub 注册 */
+export function setTtsCredentialProvider(_provider: any): void {
+}
+
+export function setTtsVoiceListProvider(_provider: any): void {
 }
