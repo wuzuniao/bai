@@ -865,9 +865,10 @@ generate_backend_env() {
 
   local env_file="$INSTALL_DIR/backend/.env"
 
-  # 保留已有的 微信 / auth / COS 配置（若 .env 已存在）
+  # 保留已有的 微信 / auth / COS / TTS 配置（若 .env 已存在）
   local wx_appid="" wx_secret="" auth_token=""
   local cos_secret_id="" cos_secret_key="" cos_bucket="" cos_region="" cos_appid="" cos_custom_domain=""
+  local tts_secret_id="" tts_secret_key="" tts_cred_seconds=""
   local project_name="" api_v1=""
   if [[ -f "$env_file" ]]; then
     project_name=$(grep -E "^PROJECT_NAME=" "$env_file" 2>/dev/null | cut -d= -f2- || true)
@@ -881,14 +882,21 @@ generate_backend_env() {
     cos_region=$(grep -E "^COS_REGION="               "$env_file" 2>/dev/null | cut -d= -f2- || true)
     cos_appid=$(grep -E "^COS_APPID="                 "$env_file" 2>/dev/null | cut -d= -f2- || true)
     cos_custom_domain=$(grep -E "^COS_CUSTOM_DOMAIN=" "$env_file" 2>/dev/null | cut -d= -f2- || true)
+    tts_secret_id=$(grep -E "^TTS_SECRET_ID="        "$env_file" 2>/dev/null | cut -d= -f2- || true)
+    tts_secret_key=$(grep -E "^TTS_SECRET_KEY="      "$env_file" 2>/dev/null | cut -d= -f2- || true)
+    tts_cred_seconds=$(grep -E "^TTS_CRED_SECONDS="  "$env_file" 2>/dev/null | cut -d= -f2- || true)
     cp "$env_file" "${env_file}.bak.$(date +%s)"
-    log_info "已备份原 .env，并保留 微信 / auth / COS 配置"
+    log_info "已备份原 .env，并保留 微信 / auth / COS / TTS 配置"
   fi
 
   # 项目基本信息：与 .env.example / config.py 字段对齐，缺失时填代码默认值
   : "${project_name:=无足鸟古诗词学习助手}"
   : "${api_v1:=/api/v1}"
   : "${cos_region:=ap-guangzhou}"
+  # TTS 永久密钥缺失时沿用 COS 子账号密钥（该子账号已授予 QcloudTTSFullAccess）
+  : "${tts_secret_id:=$cos_secret_id}"
+  : "${tts_secret_key:=$cos_secret_key}"
+  : "${tts_cred_seconds:=1800}"
 
   # 服务间通信令牌：复用已有令牌 → 回读 auth 服务 .env 的 SERVICE_TOKEN → 新生成
   # （跨服务自动对齐：auth 侧部署脚本同样回读本服务 .env，任一先部署均收敛为同一令牌；
@@ -942,6 +950,11 @@ COS_REGION=${cos_region}
 COS_APPID=${cos_appid}
 COS_CRED_SECONDS=1800
 COS_CUSTOM_DOMAIN=${cos_custom_domain}
+
+# 腾讯云语音合成（微信小程序端直连 TTS；永久密钥仅存后端）
+TTS_SECRET_ID=${tts_secret_id}
+TTS_SECRET_KEY=${tts_secret_key}
+TTS_CRED_SECONDS=${tts_cred_seconds}
 
 # CORS 跨域配置（生产不放行本地开发源；开发环境经 CORS_ALLOW_LOCALHOST=true 开启 localhost 放行）
 CORS_ALLOW_ORIGINS=https://bai.wuzuniao.com
